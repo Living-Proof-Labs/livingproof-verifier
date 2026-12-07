@@ -10,9 +10,17 @@ permissions:
   contents: read
 jobs:
   verify:
+    permissions:
+      contents: read
+      checks: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Run repository Task verification when configured
         if: hashFiles('Taskfile.yml') != ''
         uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
@@ -22,6 +30,35 @@ jobs:
         run: |
           task setup
           task verify
+      - name: Publish test results
+        id: report
+        if: ${{ !cancelled() && hashFiles('artifacts/tests.xml') != '' }}
+        uses: dorny/test-reporter@a43b3a5f7366b97d083190328d2c652e1a8b6aa2 # v3.0.0
+        with:
+          name: Verifier tests
+          path: artifacts/tests.xml
+          reporter: java-junit
+          fail-on-error: true
+          fail-on-empty: true
+      - name: Retain the JUnit report
+        if: ${{ !cancelled() && hashFiles('artifacts/tests.xml') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junit-report-${{ github.event.pull_request.head.sha || github.sha }}
+          path: artifacts/tests.xml
+          retention-days: 30
+          if-no-files-found: error
+      - name: Summarize test results
+        if: ${{ !cancelled() && steps.report.outcome != 'skipped' }}
+        run: |
+          {
+            echo "### Verifier tests"
+            echo "Passed: ${{ steps.report.outputs.passed }}"
+            echo "Failed: ${{ steps.report.outputs.failed }}"
+            echo "Skipped: ${{ steps.report.outputs.skipped }}"
+            echo "Check: ${{ steps.report.outputs.url }}"
+            echo "Raw JUnit report retained for 30 days as artifact junit-report-${{ github.event.pull_request.head.sha || github.sha }}."
+          } >> "$GITHUB_STEP_SUMMARY"
   release-candidate:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     permissions:
