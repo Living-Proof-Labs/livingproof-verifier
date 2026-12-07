@@ -1,5 +1,7 @@
 # livingproof-verifier
 
+Status: design only. Agreed in discussion on 2026-12-07 and not yet approved to build. Nothing described here is built, released or installable.
+
 ## Scope
 
 Run a configured robot trial, call its declared evaluators, and write versioned JSON results with evidence references. No rendering, history, or CI integration.
@@ -10,7 +12,7 @@ Python, versioned JSON.
 
 ## Role in Living Proof
 
-Verifier runs a trial and writes one run JSON per run, wherever it is told. It knows nothing about stores, folders or where its output ends up. A recorded FAIL is a result. A run that couldn't execute is a different outcome and stays distinct from a FAIL.
+Verifier will run a trial and write one run JSON per run, wherever it is told. It will know nothing about stores, folders or where its output ends up. A recorded FAIL will be a result. A run that couldn't execute will be a different outcome and will stay distinct from a FAIL.
 
 ```mermaid
 flowchart LR
@@ -29,29 +31,35 @@ flowchart LR
 
 ## Contracts
 
-- **Run result** (produced): one JSON file per run that validates against a versioned JSON Schema. It holds:
+- **Run result** (to produce): one JSON file per run that will validate against a versioned JSON Schema. It will hold:
   - `id`, a UUIDv7 that orders runs by time;
   - what ran and its verdict;
   - provenance: the commit, the config ref or hash, the verifier and evaluator versions, start and end times, and an optional CI run URL.
 
-  It never says where the file is stored.
-- **Evaluator results** (consumed): each evaluator owns its schema in its own versioned package, such as livingproof-evaluator-run and livingproof-evaluator-scenario.
+  It will never say where the file is stored.
+- **Evaluator results** (to consume): each evaluator owns its schema in its own versioned package, such as livingproof-evaluator-run and livingproof-evaluator-scenario. That part exists today; how evaluator results will sit inside a run result is still open.
 
 Where the run-result schema package lives is still an open question. It could be here, as the producer, matching how the evaluators own their schemas, or in Results.
 
-## Connections
+## Relationships
 
-- [Results](https://github.com/Living-Proof-Labs/livingproof-results) takes over the run file once Verifier has written it.
-- [Verify Action](https://github.com/Living-Proof-Labs/verify-action) runs Verifier in CI through the coordinator. It only reads, and it never posts to pull requests.
-- [Living Proof](https://github.com/Living-Proof-Labs/livingproof) is the coordinator. It discovers this package's command through the `livingproof.capability.commands` Python entry point ([plugin docs](https://github.com/Living-Proof-Labs/livingproof/blob/main/docs/plugins.md)). It runs the steps in order, and it refuses contract versions that don't match. This package never imports the umbrella CLI. CI workflows call the same commands.
+[Living Proof](https://github.com/Living-Proof-Labs/livingproof) runs Verifier and hands its output to [Results](https://github.com/Living-Proof-Labs/livingproof-results).
+
+In the planned design:
+
+- [Results](https://github.com/Living-Proof-Labs/livingproof-results) will take over the run file once Verifier has written it.
+- [Verify Action](https://github.com/Living-Proof-Labs/verify-action) will run Verifier in CI through the coordinator. It will only read, and it will never post to pull requests.
+- [Living Proof](https://github.com/Living-Proof-Labs/livingproof) will be the coordinator. It will discover this package's command through the `livingproof.capability.commands` Python entry point ([plugin docs](https://github.com/Living-Proof-Labs/livingproof/blob/main/docs/plugins.md)), once this repo's #1 adds it. It will run the steps in order and refuse contract versions that don't match. This package will never import the umbrella CLI, and CI workflows will call the same commands.
 
 ## Design decisions
 
-These were agreed in discussion on 2026-12-07. They are the intended design. Not all of it is built yet.
+These were agreed in discussion on 2026-12-07. They are the intended design. None of it is built yet.
 
-- **The results folder is the interface.** It is also the default store, and it uses only the filesystem: `runs/<id>.json`, plus an `index.json` derived from the runs. The index can be rebuilt at any time, so it is never the source of truth.
-- **Each run has a UUIDv7 id.** UUIDv7 ids are ordered by time, so runs sort without a lookup. A run file says what ran and its provenance, but never where it is stored. The results tool turns the id into a location.
-- **Adapters push and pull.** Every non-filesystem store is an adapter with two jobs: push a folder's new runs up, and pull runs back down into the same folder layout. Both are keyed by id, so repeating either is safe.
-- **The viewer is static.** The viewer and the evaluator views are static files in the Living Proof image. An assembly step puts them and the results folder into one directory. The CLI serves that directory over HTTP for local viewing, because a browser can't fetch JSON over `file://`. The report Action publishes the same directory to Pages. There is no server-side code.
-- **Verify and report are separate.** Verify is read-only, and report deploys Pages. Workflows never request `pull-requests: write`, and results never go into PR comments.
-- **CI wrappers stay thin.** CI integrations only call tested package code, because they will be rewritten for GitLab, CircleCI and others. Contracts ship as versioned packages with JSON Schemas. The `livingproof` coordinator refuses mismatched contract versions. `>=` floors state true minimums, and only `uv.lock` moves.
+- **The results folder is the interface.** It will also be the default store, using only the filesystem: `runs/<id>.json`, plus an `index.json` derived from the runs. Results code will build and rebuild `index.json` from `runs/`, and both pull and assemble will call it. Because the index can be rebuilt at any time, it will never be the source of truth.
+- **Each run will have a UUIDv7 id.** UUIDv7 ids are ordered by time, so runs will sort without a lookup. A run file will say what ran and its provenance, but never where it is stored. The results tool will turn the id into a location.
+- **Adapters will push and pull.** Every non-filesystem store will be an adapter with two jobs: push a folder's new runs up, and pull runs back down into the same folder layout. Both will be keyed by id, so repeating either will be safe.
+- **The viewer will be static.** The viewer and the evaluator views will be static files in the Living Proof image, delivered as release tarballs rather than npm packages. An assemble step, run through the `livingproof` CLI, will copy them and the results folder into one directory, and will call Results code to write `index.json`. The CLI will serve that directory over HTTP for local viewing, because a browser can't fetch JSON over `file://`. The report Action will publish the same directory to Pages. There will be no server-side code.
+- **Verify and report will be separate.** Verify will be read-only, and report will deploy Pages. Workflows will never request `pull-requests: write`, and results will never go into PR comments.
+- **CI wrappers will stay thin.** CI integrations will only call tested package code, because they will be rewritten for GitLab, CircleCI and others. Contracts will ship as versioned packages with JSON Schemas. The `livingproof` coordinator will refuse mismatched contract versions. (It has no version check today.)
+
+The standing org rule also applies: `>=` floors state true minimums, and only `uv.lock` moves.
