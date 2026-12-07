@@ -10,6 +10,7 @@ jobs:
   verify:
     permissions:
       contents: read
+      checks: write
     uses: ./.github/workflows/verify.yml
   release:
     needs: verify
@@ -19,3 +20,66 @@ jobs:
     permissions:
       contents: write
     uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release.yml@v1.3.2
+    with:
+      draft-release: true
+  package:
+    needs: release
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.release.outputs.draft-created == 'true' &&
+      needs.release.outputs.git-tag == format('v{0}', needs.release.outputs.version) &&
+      needs.release.outputs.commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.assets.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.release.outputs.git-tag }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Build tagged wheel, source archive, and checksums
+        run: |
+          uv build --out-dir dist
+          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS)
+      - id: assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verifier-release-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    needs: [release, package]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.package.result == 'success' &&
+      needs.release.outputs.commit == github.sha &&
+      needs.package.outputs.artifact-id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
+          path: dist/
+          merge-multiple: true
+      - name: Verify wheel and source checksums
+        working-directory: dist
+        run: sha256sum --strict -c SHA256SUMS
+      - name: Attach assets and publish draft release
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@d8192d8af6d671de422b9ea2ae0105ab43bf877f # v9.21.3
+        with:
+          asset-policy: strict
+          tag: ${{ needs.release.outputs.git-tag }}
+          assets: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS
