@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Publish verified Verifier distributions to PyPI
+run-name: PyPI ${{ inputs.release_tag }} @ ${{ inputs.source_sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing immutable Verifier release tag (vX.Y.Z)
+        required: true
+        type: string
+      source_sha:
+        description: Exact source commit of the verified release
+        required: true
+        type: string
+      release_run_id:
+        description: Trusted same-repository dispatch workflow run
+        required: true
+        type: string
+permissions: {}
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'Living-Proof-Labs/livingproof-verifier' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.retain.outputs.artifact-id }}
+      checksums: ${{ steps.stage.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Authenticate the upstream handoff and terminal GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/pypi_handoff.py authenticate
+          tag="$TAG"
+          VERSION="${tag#v}"
+          printf 'VERSION=%s\n' "$VERSION" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/verifier-release.json"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern "livingproof_verifier-${VERSION}-py3-none-any.whl" \
+            --pattern "livingproof_verifier-${VERSION}.tar.gz" \
+            --pattern SHA256SUMS --dir "$RUNNER_TEMP/verifier-release"
+      - name: Stage exact authenticated Verifier distributions
+        id: stage
+        env:
+          TAG: ${{ inputs.release_tag }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          python3 tools/pypi_handoff.py stage \
+            --release-json "$RUNNER_TEMP/verifier-release.json" \
+            --downloads "$RUNNER_TEMP/verifier-release" \
+            --output pypi-dist
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Check staged metadata against the uploader runtime
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/check-pypi-metadata@d8192d8af6d671de422b9ea2ae0105ab43bf877f # v9.21.3
+        with:
+          packages-dir: pypi-dist/
+      - name: Validate clean installs from the original distributions
+        run: |
+          set -euo pipefail
+          for dist_file in pypi-dist/*.whl pypi-dist/*.tar.gz; do
+            uv venv --clear --python 3.12 "$RUNNER_TEMP/check-venv"
+            uv pip install --python "$RUNNER_TEMP/check-venv/bin/python" --no-cache "$dist_file"
+            "$RUNNER_TEMP/check-venv/bin/livingproof-verifier" --version
+            "$RUNNER_TEMP/check-venv/bin/livingproof-verifier" --help
+            "$RUNNER_TEMP/check-venv/bin/livingproof-verifier" run --help
+            "$RUNNER_TEMP/check-venv/bin/python" -c "from importlib.metadata import entry_points; eps = [e for e in entry_points(group='livingproof.capability.commands') if e.name == 'verify']; assert len(eps) == 1, eps"
+          done
+      - name: Retain only passing Python distributions
+        id: retain
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verifier-pypi-distributions-${{ github.run_attempt }}
+          path: pypi-dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  pypi:
+    needs: prepare
+    if: >-
+      github.repository == 'Living-Proof-Labs/livingproof-verifier' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: verifier-pypi-${{ inputs.source_sha }}
+      cancel-in-progress: false
+    environment:
+      name: pypi
+      url: https://pypi.org/project/livingproof-verifier/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact-id }}
+          path: pypi-dist/
+          merge-multiple: true
+      - name: Recheck transferred bytes before publication
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/verify-pypi@d8192d8af6d671de422b9ea2ae0105ab43bf877f # v9.21.3
+        with:
+          checksums: ${{ needs.prepare.outputs.checksums }}
+      - name: Publish the tested bytes through Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pypi-dist/

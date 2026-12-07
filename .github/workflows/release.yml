@@ -83,3 +83,27 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
             dist/SHA256SUMS
+  queue-pypi:
+    needs: [release, publish]
+    if: >-
+      !cancelled() &&
+      github.repository == 'Living-Proof-Labs/livingproof-verifier' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.event_name == 'push' &&
+      needs.publish.result == 'success' &&
+      needs.release.outputs.git-tag != '' &&
+      needs.release.outputs.commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: queue-pypi-${{ needs.release.outputs.git-tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/dispatch-pypi@d8192d8af6d671de422b9ea2ae0105ab43bf877f # v9.21.3
+        with:
+          tag: ${{ needs.release.outputs.git-tag }}
+          source-sha: ${{ needs.release.outputs.commit }}
