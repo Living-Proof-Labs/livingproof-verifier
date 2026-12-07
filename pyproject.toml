@@ -18,7 +18,7 @@ dependencies = [
 livingproof-verifier = "livingproof_verifier.cli:verify"
 
 [project.entry-points."livingproof.capability.commands"]
-verify = "livingproof_verifier.cli:verify"
+verifier = "livingproof_verifier.cli:verify"
 
 [dependency-groups]
 dev = [

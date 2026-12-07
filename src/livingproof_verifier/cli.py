@@ -9,7 +9,7 @@ from . import __version__
 from .runner import VerificationExecutionError, run_verification
 
 
-@click.group()
+@click.group(name="verifier")
 @click.version_option(version=__version__, prog_name="livingproof-verifier")
 def verify():
     """Run configured robot trials and write versioned verification results."""
