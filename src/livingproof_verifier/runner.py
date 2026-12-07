@@ -311,7 +311,16 @@ def run_verification(
                 )
 
             # Symlinks are never followed: their targets did not come from the evaluator's
-            # output, so the run is refused before anything is copied into it.
+            # output, so the run is refused before anything is copied into it. That includes
+            # the folders themselves: {result_dir}, or the folder holding {result}, replaced
+            # by a link.
+            for folder in (work_dir.parent, work_dir, result_subdir):
+                if folder.is_symlink():
+                    name = "{result_dir}" if folder == result_subdir else "the {result} folder"
+                    raise VerificationExecutionError(
+                        f"Evaluator '{eval_id}' replaced {name} with a symlink, "
+                        "which is not followed."
+                    )
             links = [p for p in (result_file, *result_subdir.rglob("*")) if p.is_symlink()]
             if links:
                 names = ", ".join(
