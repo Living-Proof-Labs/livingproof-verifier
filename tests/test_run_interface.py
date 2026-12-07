@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Behaviour tests for the `livingproof verifier run` interface."""
 
+import inspect
 import json
 from pathlib import Path
 
@@ -9,6 +10,14 @@ from click.testing import CliRunner
 
 from livingproof_verifier.cli import verify
 from livingproof_verifier.runner import CONFIG_FORMAT
+
+
+def _runner() -> CliRunner:
+    """Keep stderr separate on click 8.1 (the declared floor) and on 8.2+, which dropped mix_stderr."""
+    if "mix_stderr" in inspect.signature(CliRunner).parameters:
+        return CliRunner(mix_stderr=False)
+    return CliRunner()
+
 
 EVALUATOR_MODULE = """
 import argparse, json
@@ -65,7 +74,7 @@ def workspace(tmp_path, monkeypatch):
 
 
 def _run(*args: str, env: dict[str, str] | None = None):
-    return CliRunner().invoke(verify, ["run", *args], env=env)
+    return _runner().invoke(verify, ["run", *args], env=env)
 
 
 def _run_json(out: Path) -> dict:
@@ -75,7 +84,7 @@ def _run_json(out: Path) -> dict:
 
 @pytest.mark.parametrize("prog_name", ["livingproof verifier", "livingproof-verifier"])
 def test_help_shows_full_interface(prog_name):
-    result = CliRunner().invoke(verify, ["run", "--help"], prog_name=prog_name)
+    result = _runner().invoke(verify, ["run", "--help"], prog_name=prog_name)
     assert result.exit_code == 0
     assert f"Usage: {prog_name} run" in result.output
     options = ["--config", "--output", "--evaluator", "--scenario", "--robot", "--result-file"]
@@ -95,13 +104,13 @@ def test_config_and_output_are_required(workspace, args, missing):
     args = [a.format(config=workspace["config"]) for a in args]
     result = _run(*args)
     assert result.exit_code == 2
-    assert missing in result.output
+    assert missing in result.stderr
 
 
 def test_config_alone_is_used_without_flags(workspace):
     result = _run("--config", str(workspace["config"]), "--output", str(workspace["out"]))
     assert result.exit_code == 1
-    assert "from-config" in result.output
+    assert "from-config" in result.stderr
     assert not list(workspace["out"].glob("*.json"))
 
 
