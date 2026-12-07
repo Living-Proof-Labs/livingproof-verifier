@@ -1,6 +1,16 @@
 # livingproof-verifier
 
-Status: design only. Agreed in discussion on 2026-12-07 and not yet approved to build. Nothing described here is built, released or installable.
+Status: early. The `run` command under Usage works; the rest of this page is the design agreed on 2026-12-07 and is mostly not built yet.
+
+## Usage
+
+```bash
+livingproof verifier run --config verifier.json --output results/
+```
+
+The same command is available standalone as `livingproof-verifier run`. `--config` is the encouraged way to configure a run, and `--output` is where the run JSON is written. Inline flags win over the config file: `--evaluator PATH` (repeatable) replaces the config's evaluators. `--scenario` and `--robot` are placeholders: they are accepted and print a warning, but have no effect yet.
+
+Exit codes: `0` the run completed and its run JSON was written (whatever the verdict, including FAIL); `1` the run could not execute and no run JSON was written; `2` usage error.
 
 ## Scope
 

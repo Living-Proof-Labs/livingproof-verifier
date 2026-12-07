@@ -182,8 +182,15 @@ def _aggregate_verdict(verdicts: list[str]) -> str:
     return "INCONCLUSIVE"
 
 
-def run_verification(config_path: Path, output_dir: Path) -> RunOutcome:
-    """Execute the configured trial and evaluators and write one versioned run result."""
+def run_verification(
+    config_path: Path,
+    output_dir: Path,
+    evaluators: list[Path] | None = None,
+) -> RunOutcome:
+    """Execute the configured trial and evaluators and write one versioned run result.
+
+    ``evaluators``, when given, are descriptor paths that replace the config's evaluators.
+    """
     config_file = config_path.resolve()
     config = _load_json(config_file, "configuration")
     if not isinstance(config, dict):
@@ -221,6 +228,8 @@ def run_verification(config_path: Path, output_dir: Path) -> RunOutcome:
             optional_paths[opt_key] = str(resolved)
 
     raw_evaluators = config.get("evaluators")
+    if evaluators:
+        raw_evaluators = [{"descriptor": str(Path(p).resolve())} for p in evaluators]
     if not isinstance(raw_evaluators, list) or not raw_evaluators:
         raise VerificationExecutionError("Configuration requires at least one evaluator.")
 
