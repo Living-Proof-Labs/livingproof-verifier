@@ -35,6 +35,8 @@ jobs:
       contents: read
     outputs:
       artifact-id: ${{ steps.assets.outputs.artifact-id }}
+      pypi-artifact-id: ${{ steps.pypi-assets.outputs.artifact-id }}
+      checksums: ${{ steps.checksums.outputs.checksums }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -43,15 +45,35 @@ jobs:
           fetch-tags: true
           persist-credentials: false
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-      - name: Build tagged wheel, source archive, and checksums
+      - name: Build tagged wheel and source archive
+        run: uv build --out-dir pypi-dist
+      - name: Check staged distribution metadata
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/check-pypi-metadata@d8192d8af6d671de422b9ea2ae0105ab43bf877f # v9.21.3
+        with:
+          packages-dir: pypi-dist
+      - name: Generate SHA256SUMS
+        id: checksums
         run: |
-          uv build --out-dir dist
+          mkdir -p dist
+          cp pypi-dist/*.whl pypi-dist/*.tar.gz dist/
           (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS)
+          {
+            echo 'checksums<<EOF'
+            cat dist/SHA256SUMS
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
       - id: assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: verifier-release-${{ github.run_attempt }}
           path: dist/
+          if-no-files-found: error
+          retention-days: 14
+      - id: pypi-assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verifier-pypi-${{ github.run_attempt }}
+          path: pypi-dist/
           if-no-files-found: error
           retention-days: 14
   publish:
@@ -83,3 +105,31 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
             dist/SHA256SUMS
+  publish-pypi:
+    needs: [release, package, publish]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      needs.publish.result == 'success' &&
+      needs.release.outputs.commit == github.sha &&
+      needs.package.outputs.pypi-artifact-id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/livingproof-verifier/
+    permissions:
+      id-token: write
+    concurrency:
+      group: verifier-pypi-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.pypi-artifact-id }}
+          path: pypi-dist/
+          merge-multiple: true
+      - name: Verify and publish distributions to PyPI
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-pypi@d8192d8af6d671de422b9ea2ae0105ab43bf877f # v9.21.3
+        with:
+          checksums: ${{ needs.package.outputs.checksums }}
