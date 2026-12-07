@@ -29,21 +29,25 @@ def _run(args, cwd, expected=0):
     return result.stdout + result.stderr
 
 
-def _declared_floor(wheel_dir: Path, name: str) -> Version:
-    metadata = next(wheel_dir.glob("livingproof_verifier-*.whl"))
-    with zipfile.ZipFile(metadata) as archive:
+def _declared_requirements(wheel: Path) -> list[Requirement]:
+    """Every Requires-Dist of the wheel that applies to this interpreter, from its own METADATA."""
+    with zipfile.ZipFile(wheel) as archive:
         meta = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
         lines = archive.read(meta).decode("utf-8").splitlines()
-    requirement = next(
+    requirements = [
         Requirement(line.split(":", 1)[1].strip())
         for line in lines
-        if line.startswith("Requires-Dist:") and Requirement(line.split(":", 1)[1]).name == name
-    )
+        if line.startswith("Requires-Dist:")
+    ]
+    return [r for r in requirements if r.marker is None or r.marker.evaluate({"extra": ""})]
+
+
+def _floor(requirement: Requirement) -> Version:
     (spec,) = [s for s in requirement.specifier if s.operator == ">="]
     return Version(spec.version)
 
 
-def test_clean_wheel_install_pulls_results_at_its_declared_floor(tmp_path):
+def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_path):
     wheels_dir = tmp_path / "wheels"
     wheels_dir.mkdir()
     for source in (ROOT, ROOT / "tests/fixtures/evaluator"):
@@ -58,7 +62,10 @@ def test_clean_wheel_install_pulls_results_at_its_declared_floor(tmp_path):
     _run(["uv", "venv", "--python", sys.executable, env_dir], tmp_path)
     bin_dir = env_dir / ("Scripts" if os.name == "nt" else "bin")
     python = bin_dir / "python"
-    # Resolve the direct dependencies of the wheel at the lowest versions it declares.
+    # The wheel's own dependency specs are passed as direct requirements, so lowest-direct
+    # resolves each of them to its floor rather than to whatever is newest on the index.
+    requirements = _declared_requirements(verifier_wheel)
+    assert {r.name for r in requirements} >= {"click", "livingproof-results"}
     _run(
         [
             "uv",
@@ -71,20 +78,21 @@ def test_clean_wheel_install_pulls_results_at_its_declared_floor(tmp_path):
             "lowest-direct",
             verifier_wheel,
             evaluator_wheel,
+            *(str(r) for r in requirements),
         ],
         tmp_path,
     )
 
-    floor = _declared_floor(wheels_dir, "livingproof-results")
-    installed = _run(
-        [
-            python,
-            "-c",
-            "from importlib.metadata import version; print(version('livingproof-results'))",
-        ],
-        tmp_path,
-    ).strip()
-    assert Version(installed) == floor
+    for requirement in requirements:
+        installed = _run(
+            [
+                python,
+                "-c",
+                f"from importlib.metadata import version; print(version({requirement.name!r}))",
+            ],
+            tmp_path,
+        ).strip()
+        assert Version(installed) == _floor(requirement), requirement.name
 
     ep_check = _run(
         [

@@ -310,6 +310,19 @@ def run_verification(
                     f"Evaluator '{eval_id}' failed to execute (exit {proc.returncode}){suffix}"
                 )
 
+            # Symlinks are never followed: their targets did not come from the evaluator's
+            # output, so the run is refused before anything is copied into it.
+            links = [p for p in (result_file, *result_subdir.rglob("*")) if p.is_symlink()]
+            if links:
+                names = ", ".join(
+                    "{result}" if p == result_file else p.relative_to(result_subdir).as_posix()
+                    for p in links
+                )
+                raise VerificationExecutionError(
+                    f"Evaluator '{eval_id}' left symlinks in its output, which are not followed: "
+                    f"{names}"
+                )
+
             # (file, trial) pairs: a single {result} file is the evaluator's result for this
             # trial; JSON files in {result_dir} are one result per evaluator trial (file stem).
             result_sources: list[tuple[Path, str]] = []

@@ -177,6 +177,42 @@ def test_unusable_evaluator_id_is_an_execution_error(evaluator_env):
     assert not (evaluator_env / "out").exists()
 
 
+@pytest.mark.parametrize("mode", ["result", "dir"])
+def test_symlink_in_evaluator_output_is_refused_and_output_untouched(evaluator_env, mode):
+    out = evaluator_env / "out"
+    run_verification(_config(evaluator_env / "a"), out)
+    before = {
+        p.relative_to(out).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in out.rglob("*")
+    }
+    secret = evaluator_env / "outside.json"
+    # Valid result JSON, so following the link would silently record bytes from outside.
+    secret.write_text('{"conclusion": "PASS", "from": "outside"}', encoding="utf-8")
+    mods = evaluator_env / "mods"
+    (mods / "link_eval.py").write_text(
+        EVALUATOR_MODULE
+        + f"""
+target = args.out if args.out else args.out_dir / "leak.txt"
+if args.out:
+    target.unlink()
+target.symlink_to({str(secret)!r})
+""",
+        encoding="utf-8",
+    )
+    config = _config(evaluator_env / "b", mode=mode)
+    cfg = json.loads(config.read_text(encoding="utf-8"))
+    cfg["evaluators"][0]["entrypoint"]["module"] = "link_eval"
+    config.write_text(json.dumps(cfg), encoding="utf-8")
+
+    with pytest.raises(VerificationExecutionError, match="symlinks"):
+        run_verification(config, out)
+    after = {
+        p.relative_to(out).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in out.rglob("*")
+    }
+    assert after == before
+
+
 def test_cli_result_file_points_at_run_json_in_the_run_folder(evaluator_env):
     out = evaluator_env / "out"
     result_file = evaluator_env / "result.env"
