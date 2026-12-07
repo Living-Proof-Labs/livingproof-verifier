@@ -38,7 +38,7 @@ def test_verify_run_surfaces_execution_error(monkeypatch, tmp_path):
     config = tmp_path / "config.json"
     config.write_text("{}", encoding="utf-8")
 
-    def boom(cfg, out):
+    def boom(cfg, out, **kwargs):
         raise VerificationExecutionError("evaluator missing")
 
     monkeypatch.setattr("livingproof_verifier.cli.run_verification", boom)
