@@ -13,7 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 # Every test module that drives the CLI through click.testing.
-CLICK_TESTS = ["test_cli.py", "test_run_interface.py", "test_runner.py"]
+CLICK_TESTS = ["test_cli.py", "test_run_folder.py", "test_run_interface.py", "test_runner.py"]
 
 
 def _click_floor() -> str:

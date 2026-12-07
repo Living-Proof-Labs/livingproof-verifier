@@ -10,7 +10,7 @@ livingproof verifier run --config verifier.json --output results/
 
 The same command is available standalone as `livingproof-verifier run`. `--config` is the encouraged way to configure a run, and `--output` is the results folder: each run is written as `runs/<id>/` (a `run.json` plus its files) and the derived `index.json` is updated. Inline flags win over the config file: `--evaluator PATH` (repeatable) replaces the config's evaluators. `--scenario` and `--robot` are placeholders: they are accepted and print a warning, but have no effect yet.
 
-Exit codes: `0` the run completed and its run folder `runs/<id>/` (with `run.json`) was written (whatever the verdict, including FAIL); `1` the run could not execute and no run folder was written, so `--output` is left untouched; `2` usage error. An evaluator that leaves a symlink in `{result}` or `{result_dir}` is refused with exit `1`; links are never followed.
+Exit codes: `0` the run completed and its run folder `runs/<id>/` (with `run.json`) was written (whatever the verdict, including FAIL); `1` the run could not execute and no run folder was written, so `--output` is left untouched; `2` usage error. An evaluator that leaves a symlink in `{result}` or `{result_dir}`, or replaces either folder with one, is refused with exit `1`; links are never followed.
 
 Every option can also come from an environment variable: `LIVINGPROOF_VERIFIER_CONFIG`, `_OUTPUT`, `_EVALUATOR` (space-separated paths), `_SCENARIO`, `_ROBOT` and `_RESULT_FILE`. A flag beats its environment variable.
 

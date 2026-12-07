@@ -213,6 +213,57 @@ target.symlink_to({str(secret)!r})
     assert after == before
 
 
+@pytest.mark.parametrize(
+    ("mode", "up"),
+    [("result", 1), ("dir", 0), ("result", 2)],
+    ids=["result-folder", "result-dir", "evaluators-folder"],
+)
+def test_output_folder_replaced_by_a_symlink_is_refused_and_output_untouched(
+    evaluator_env, mode, up
+):
+    out = evaluator_env / "out"
+    run_verification(_config(evaluator_env / "a"), out)
+    before = {
+        p.relative_to(out).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in out.rglob("*")
+    }
+    outside = evaluator_env / "outside"
+    outside.mkdir()
+    # Valid result JSON under both names, so following the folder link would record it.
+    for name in ("result.json", "t9.json", "0/result.json"):
+        (outside / name).parent.mkdir(exist_ok=True)
+        (outside / name).write_text('{"conclusion": "PASS", "from": "outside"}', encoding="utf-8")
+    mods = evaluator_env / "mods"
+    (mods / "folder_link_eval.py").write_text(
+        EVALUATOR_MODULE
+        + f"""
+import shutil
+folder = args.out.parents[{up} - 1] if args.out else args.out_dir
+shutil.rmtree(folder)
+folder.symlink_to({str(outside)!r}, target_is_directory=True)
+""",
+        encoding="utf-8",
+    )
+    config = _config(evaluator_env / "b", mode=mode)
+    cfg = json.loads(config.read_text(encoding="utf-8"))
+    cfg["evaluators"][0]["entrypoint"]["module"] = "folder_link_eval"
+    config.write_text(json.dumps(cfg), encoding="utf-8")
+
+    with pytest.raises(VerificationExecutionError, match="symlink"):
+        run_verification(config, out)
+    after = {
+        p.relative_to(out).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in out.rglob("*")
+    }
+    assert after == before
+    assert sorted(p.relative_to(outside).as_posix() for p in outside.rglob("*")) == [
+        "0",
+        "0/result.json",
+        "result.json",
+        "t9.json",
+    ]
+
+
 def test_cli_result_file_points_at_run_json_in_the_run_folder(evaluator_env):
     out = evaluator_env / "out"
     result_file = evaluator_env / "result.env"
