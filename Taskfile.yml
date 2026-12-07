@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+version: "3"
+
+tasks:
+  setup:
+    desc: Sync locked dependencies into the project environment
+    cmds:
+      - uv sync --locked --no-python-downloads
+  check:
+    desc: Check Python with locked Ruff
+    cmds:
+      - uv run --locked --no-sync --no-python-downloads ruff check .
+      - uv run --locked --no-sync --no-python-downloads ruff format --check .
+  test:
+    desc: Run locked pytest
+    cmds:
+      - uv run --locked --no-sync --no-python-downloads python -c "import os; os.makedirs('artifacts', exist_ok=True)"
+      - uv run --locked --no-sync --no-python-downloads pytest --junitxml=artifacts/tests.xml {{.CLI_ARGS}}
+  verify:
+    desc: Run checks and tests
+    cmds:
+      - task: check
+      - task: test

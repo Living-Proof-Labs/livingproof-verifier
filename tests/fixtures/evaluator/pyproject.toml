@@ -1,0 +1,9 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "livingproof-fixture-evaluator"
+version = "1.0.0"
+requires-python = ">=3.12"
+py-modules = ["livingproof_fixture_evaluator"]

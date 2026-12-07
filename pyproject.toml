@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling>=1.27.0", "hatch-vcs>=0.5.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "livingproof-verifier"
+dynamic = ["version"]
+description = "Run configured robot trials, invoke declared evaluators, and write versioned run results."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "click>=8.1",
+]
+
+[project.scripts]
+livingproof-verifier = "livingproof_verifier.cli:verify"
+
+[project.entry-points."livingproof.capability.commands"]
+verify = "livingproof_verifier.cli:verify"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.2",
+    "ruff>=0.14.2",
+    "build>=1.6.1",
+    "hatchling>=1.27.0",
+    "hatch-vcs>=0.5.0",
+]
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+local_scheme = "no-local-version"
+fallback_version = "0.1.dev0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/livingproof_verifier"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]

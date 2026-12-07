@@ -1,0 +1,15 @@
+{
+  "format": "livingproof-verifier-config/1.0.0",
+  "trial": {
+    "name": "local-fixture-trial",
+    "evidence_manifest": "evidence/manifest.json"
+  },
+  "provenance": {
+    "commit": "0000000000000000000000000000000000000000"
+  },
+  "evaluators": [
+    {
+      "descriptor": "evaluator.json"
+    }
+  ]
+}
