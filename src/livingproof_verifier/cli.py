@@ -13,13 +13,30 @@ Example:
   livingproof verifier run --config verifier.json --output results/
 
 \b
+Every option can also be set with its LIVINGPROOF_VERIFIER_* environment
+variable (shown next to it). A flag beats its environment variable.
+LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
+
+\b
 Exit codes:
   0  The run completed and its run JSON was written (verdict PASS, FAIL or INCONCLUSIVE).
-  1  The run could not execute; no run JSON was written.
+  1  The run could not execute; no run JSON (or --result-file) was written.
   2  Usage error, such as a missing required option.
 """
 
 PLACEHOLDER = "Placeholder: accepted but not wired yet; a warning is printed and it has no effect."
+ENV_PREFIX = "LIVINGPROOF_VERIFIER_"
+
+
+class _SpaceSeparatedPath(click.Path):
+    """A path type whose environment variable splits on whitespace, not os.pathsep."""
+
+    envvar_list_splitter = None
+
+
+def _write_result_file(path: Path, run_json: Path, run_id: str, verdict: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"run_json={run_json}\nrun_id={run_id}\nverdict={verdict}\n", encoding="utf-8")
 
 
 @click.group(name="verifier")
@@ -32,6 +49,8 @@ def verify():
 @click.option(
     "--config",
     "config_path",
+    envvar=ENV_PREFIX + "CONFIG",
+    show_envvar=True,
     required=True,
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Path to the verification run configuration JSON. The encouraged way to configure "
@@ -40,6 +59,8 @@ def verify():
 @click.option(
     "--output",
     "output_dir",
+    envvar=ENV_PREFIX + "OUTPUT",
+    show_envvar=True,
     required=True,
     type=click.Path(file_okay=False, path_type=Path),
     help="Directory where the run JSON (and later the evidence) is written.",
@@ -47,18 +68,42 @@ def verify():
 @click.option(
     "--evaluator",
     "evaluators",
+    envvar=ENV_PREFIX + "EVALUATOR",
+    show_envvar=True,
     multiple=True,
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    type=_SpaceSeparatedPath(exists=True, dir_okay=False, path_type=Path),
     help="Evaluator descriptor JSON. Repeatable. When given, replaces the config's evaluators.",
 )
-@click.option("--scenario", metavar="TEXT", help=f"Scenario to run. {PLACEHOLDER}")
-@click.option("--robot", metavar="TEXT", help=f"Robot to verify. {PLACEHOLDER}")
+@click.option(
+    "--scenario",
+    envvar=ENV_PREFIX + "SCENARIO",
+    show_envvar=True,
+    metavar="TEXT",
+    help=f"Scenario to run. {PLACEHOLDER}",
+)
+@click.option(
+    "--robot",
+    envvar=ENV_PREFIX + "ROBOT",
+    show_envvar=True,
+    metavar="TEXT",
+    help=f"Robot to verify. {PLACEHOLDER}",
+)
+@click.option(
+    "--result-file",
+    "result_file",
+    envvar=ENV_PREFIX + "RESULT_FILE",
+    show_envvar=True,
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="On a completed run, also write KEY=VALUE lines (run_json, run_id, verdict) here, "
+    "so CI can read the run JSON path and verdict without parsing stdout.",
+)
 def run_command(
     config_path: Path,
     output_dir: Path,
     evaluators: tuple[Path, ...],
     scenario: str | None,
     robot: str | None,
+    result_file: Path | None,
 ):
     """Run the configured trial and evaluators and write one versioned run JSON.
 
@@ -70,8 +115,12 @@ def run_command(
                 f"Warning: {name} is not wired yet; {value!r} was accepted and ignored.",
                 err=True,
             )
+    if result_file is not None:
+        result_file.unlink(missing_ok=True)
     try:
         outcome = run_verification(config_path, output_dir, evaluators=list(evaluators) or None)
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc
+    if result_file is not None:
+        _write_result_file(result_file, outcome.result_path, outcome.run_id, outcome.verdict)
     click.echo(f"Run {outcome.run_id}: {outcome.verdict} -> {outcome.result_path}")

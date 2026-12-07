@@ -64,8 +64,8 @@ def workspace(tmp_path, monkeypatch):
     return {"config": config, "working": working, "out": tmp_path / "out"}
 
 
-def _run(*args: str):
-    return CliRunner().invoke(verify, ["run", *args])
+def _run(*args: str, env: dict[str, str] | None = None):
+    return CliRunner().invoke(verify, ["run", *args], env=env)
 
 
 def _run_json(out: Path) -> dict:
@@ -78,9 +78,11 @@ def test_help_shows_full_interface(prog_name):
     result = CliRunner().invoke(verify, ["run", "--help"], prog_name=prog_name)
     assert result.exit_code == 0
     assert f"Usage: {prog_name} run" in result.output
-    options = ["--config", "--output", "--evaluator", "--scenario", "--robot"]
-    positions = [result.output.index(opt) for opt in options]
-    assert positions[0] == min(positions), "--config is documented first"
+    options = ["--config", "--output", "--evaluator", "--scenario", "--robot", "--result-file"]
+    positions = [result.output.index(f"  {opt} ") for opt in options]
+    assert positions == sorted(positions), "options are documented in interface order"
+    for opt in options:
+        assert f"LIVINGPROOF_VERIFIER_{opt[2:].upper().replace('-', '_')}" in result.output
     assert result.output.count("not wired yet") == 2
     assert "Exit codes:" in result.output
 
@@ -150,5 +152,122 @@ def test_placeholder_flag_is_accepted_with_a_warning(workspace, flag):
         "placeholder-value",
     )
     assert result.exit_code == 0, result.output
-    assert f"{flag} is not wired yet" in result.output
+    assert f"{flag} is not wired yet" in result.stderr
+    assert "not wired yet" not in result.stdout
     assert len(list(workspace["out"].glob("*.json"))) == 1
+
+
+def test_config_and_output_env_vars_are_used(workspace):
+    env = {
+        "LIVINGPROOF_VERIFIER_CONFIG": str(workspace["config"]),
+        "LIVINGPROOF_VERIFIER_OUTPUT": str(workspace["out"]),
+        "LIVINGPROOF_VERIFIER_EVALUATOR": str(workspace["working"]),
+    }
+    result = _run(env=env)
+    assert result.exit_code == 0, result.output
+    assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag"]
+
+
+def test_evaluator_env_var_is_space_separated(workspace, tmp_path):
+    second = _descriptor(tmp_path / "second.json", "second", "iface_eval")
+    second.write_text(
+        second.read_text(encoding="utf-8").replace('"robot"', '"none"'), encoding="utf-8"
+    )
+    env = {"LIVINGPROOF_VERIFIER_EVALUATOR": f"{workspace['working']} {second}"}
+    result = _run("--config", str(workspace["config"]), "--output", str(workspace["out"]), env=env)
+    assert result.exit_code == 0, result.output
+    assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag", "second"]
+
+
+@pytest.mark.parametrize("name", ["SCENARIO", "ROBOT"])
+def test_placeholder_env_vars_are_accepted_with_a_warning(workspace, name):
+    env = {f"LIVINGPROOF_VERIFIER_{name}": "from-env"}
+    result = _run(
+        "--config",
+        str(workspace["config"]),
+        "--output",
+        str(workspace["out"]),
+        "--evaluator",
+        str(workspace["working"]),
+        env=env,
+    )
+    assert result.exit_code == 0, result.output
+    assert f"--{name.lower()} is not wired yet; 'from-env'" in result.stderr
+
+
+def test_flags_beat_env_vars(workspace, tmp_path):
+    env_out = tmp_path / "env-out"
+    env = {
+        "LIVINGPROOF_VERIFIER_CONFIG": str(tmp_path / "missing.json"),
+        "LIVINGPROOF_VERIFIER_OUTPUT": str(env_out),
+        "LIVINGPROOF_VERIFIER_EVALUATOR": str(tmp_path / "from-config.json"),
+        "LIVINGPROOF_VERIFIER_SCENARIO": "env-scenario",
+        "LIVINGPROOF_VERIFIER_ROBOT": "env-robot",
+        "LIVINGPROOF_VERIFIER_RESULT_FILE": str(tmp_path / "env-result.env"),
+    }
+    flag_result = tmp_path / "flag-result.env"
+    result = _run(
+        "--config",
+        str(workspace["config"]),
+        "--output",
+        str(workspace["out"]),
+        "--evaluator",
+        str(workspace["working"]),
+        "--scenario",
+        "flag-scenario",
+        "--robot",
+        "flag-robot",
+        "--result-file",
+        str(flag_result),
+        env=env,
+    )
+    assert result.exit_code == 0, result.output
+    assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag"]
+    assert not env_out.exists()
+    assert "'flag-scenario'" in result.stderr and "'flag-robot'" in result.stderr
+    assert "env-" not in result.stderr
+    assert flag_result.is_file()
+    assert not (tmp_path / "env-result.env").exists()
+
+
+def _read_result_file(path: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_result_file_gives_run_json_path_and_verdict(workspace, tmp_path, via_env):
+    result_file = tmp_path / "nested" / "result.env"
+    args = [
+        "--config",
+        str(workspace["config"]),
+        "--output",
+        str(workspace["out"]),
+        "--evaluator",
+        str(workspace["working"]),
+    ]
+    env = None
+    if via_env:
+        env = {"LIVINGPROOF_VERIFIER_RESULT_FILE": str(result_file)}
+    else:
+        args += ["--result-file", str(result_file)]
+    result = _run(*args, env=env)
+    assert result.exit_code == 0, result.output
+    values = _read_result_file(result_file)
+    run_json = json.loads(Path(values["run_json"]).read_text(encoding="utf-8"))
+    assert values["verdict"] == run_json["verdict"] == "PASS"
+    assert values["run_id"] == run_json["id"]
+
+
+def test_result_file_is_not_left_behind_when_the_run_cannot_execute(workspace, tmp_path):
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    result = _run(
+        "--config",
+        str(workspace["config"]),
+        "--output",
+        str(workspace["out"]),
+        "--result-file",
+        str(result_file),
+    )
+    assert result.exit_code == 1
+    assert not result_file.exists()

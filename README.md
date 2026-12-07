@@ -12,6 +12,10 @@ The same command is available standalone as `livingproof-verifier run`. `--confi
 
 Exit codes: `0` the run completed and its run JSON was written (whatever the verdict, including FAIL); `1` the run could not execute and no run JSON was written; `2` usage error.
 
+Every option can also come from an environment variable: `LIVINGPROOF_VERIFIER_CONFIG`, `_OUTPUT`, `_EVALUATOR` (space-separated paths), `_SCENARIO`, `_ROBOT` and `_RESULT_FILE`. A flag beats its environment variable.
+
+`--result-file PATH` writes `run_json=<path>`, `run_id=<id>` and `verdict=<PASS|FAIL|INCONCLUSIVE>` lines after a completed run, so CI can read them without parsing stdout. In GitHub Actions, for example, `cat "$LIVINGPROOF_VERIFIER_RESULT_FILE" >> "$GITHUB_OUTPUT"`. If the run can't execute, the file isn't written.
+
 ## Scope
 
 Run a configured robot trial, call its declared evaluators, and write versioned JSON results with evidence references. No rendering, history, or CI integration.
