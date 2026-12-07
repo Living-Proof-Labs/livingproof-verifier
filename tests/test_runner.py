@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from livingproof_results import RUN_FORMAT
 
 from livingproof_verifier.cli import verify
 from livingproof_verifier.runner import (
     CONFIG_FORMAT,
-    RESULT_FORMAT,
     VerificationExecutionError,
     run_verification,
 )
@@ -107,14 +107,14 @@ def test_pass_and_fail_verdicts_stay_distinct_from_execution_errors(monkeypatch,
     pass_out = tmp_path / "pass" / "out"
     res = CliRunner().invoke(verify, ["run", "--config", str(pass_cfg), "--output", str(pass_out)])
     assert res.exit_code == 0, res.output
-    run_files = list(pass_out.glob("*.json"))
+    run_files = list(pass_out.glob("runs/*/run.json"))
     assert len(run_files) == 1
     doc = json.loads(run_files[0].read_text(encoding="utf-8"))
-    assert doc["format"] == RESULT_FORMAT
+    assert doc["format"] == RUN_FORMAT
     assert doc["verdict"] == "PASS"
     assert doc["evaluators"][0]["version"] == "1.2.3"
-    assert doc["evidence_references"][0]["role"] == "evidence_manifest"
-    assert len(doc["evidence_references"][0]["sha256"]) == 64
+    (manifest_ref,) = [a for a in doc["artifacts"] if a["role"] == "evidence-manifest"]
+    assert len(manifest_ref["sha256"]) == 64
     assert doc["provenance"]["commit"] == "abc1234"
     assert doc["provenance"]["config_ref"] == "config.json"
 
@@ -122,7 +122,7 @@ def test_pass_and_fail_verdicts_stay_distinct_from_execution_errors(monkeypatch,
     fail_out = tmp_path / "fail" / "out"
     res = CliRunner().invoke(verify, ["run", "--config", str(fail_cfg), "--output", str(fail_out)])
     assert res.exit_code == 0, res.output
-    fail_files = list(fail_out.glob("*.json"))
+    fail_files = list(fail_out.glob("runs/*/run.json"))
     assert len(fail_files) == 1
     fail_doc = json.loads(fail_files[0].read_text(encoding="utf-8"))
     assert fail_doc["verdict"] == "FAIL"
@@ -134,7 +134,7 @@ def test_pass_and_fail_verdicts_stay_distinct_from_execution_errors(monkeypatch,
     )
     assert res.exit_code == 1
     assert "failed to execute" in res.output
-    assert list(crash_out.glob("*.json")) == []
+    assert not crash_out.exists()
 
     refuse_cfg = _write_config(tmp_path / "refuse", {"refuse": True}, [evaluator])
     refuse_out = tmp_path / "refuse" / "out"
@@ -143,7 +143,7 @@ def test_pass_and_fail_verdicts_stay_distinct_from_execution_errors(monkeypatch,
     )
     assert res.exit_code == 1
     assert "refused inputs" in res.output
-    assert list(refuse_out.glob("*.json")) == []
+    assert not refuse_out.exists()
 
 
 def test_refuses_two_robot_graders(tmp_path):
@@ -188,5 +188,8 @@ def test_supports_result_dir_and_conditional_args(monkeypatch, tmp_path):
     )
     outcome = run_verification(cfg, tmp_path / "out")
     assert outcome.verdict == "PASS"
-    assert outcome.result["evaluators"][0]["result_refs"][0]["path"].endswith("trial-01.json")
+    (artifact_id,) = outcome.result["evaluators"][0]["artifacts"]
+    (artifact,) = [a for a in outcome.result["artifacts"] if a["id"] == artifact_id]
+    assert artifact["path"] == "evaluators/dir-eval/trial-01.json"
+    assert artifact["trial"] == "trial-01"
     assert sys.executable

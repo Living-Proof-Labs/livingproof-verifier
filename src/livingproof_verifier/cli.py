@@ -19,8 +19,8 @@ LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
 Exit codes:
-  0  The run completed and its run JSON was written (verdict PASS, FAIL or INCONCLUSIVE).
-  1  The run could not execute; no run JSON (or --result-file) was written.
+  0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
+  1  The run could not execute; no run folder (or --result-file) was written.
   2  Usage error, such as a missing required option.
 """
 
@@ -63,7 +63,8 @@ def verify():
     show_envvar=True,
     required=True,
     type=click.Path(file_okay=False, path_type=Path),
-    help="Directory where the run JSON (and later the evidence) is written.",
+    help="Results folder. The run is written as runs/<id>/ (run.json plus its files) and the "
+    "derived index.json is updated.",
 )
 @click.option(
     "--evaluator",
@@ -95,7 +96,7 @@ def verify():
     show_envvar=True,
     type=click.Path(dir_okay=False, path_type=Path),
     help="On a completed run, also write KEY=VALUE lines (run_json, run_id, verdict) here, "
-    "so CI can read the run JSON path and verdict without parsing stdout.",
+    "so CI can read the run.json path and verdict without parsing stdout.",
 )
 def run_command(
     config_path: Path,
@@ -105,7 +106,7 @@ def run_command(
     robot: str | None,
     result_file: Path | None,
 ):
-    """Run the configured trial and evaluators and write one versioned run JSON.
+    """Run the configured trial and evaluators and write one run folder under --output.
 
     Inline flags win over the config file.
     """

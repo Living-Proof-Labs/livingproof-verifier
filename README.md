@@ -8,7 +8,7 @@ Status: early. The `run` command under Usage works; the rest of this page is the
 livingproof verifier run --config verifier.json --output results/
 ```
 
-The same command is available standalone as `livingproof-verifier run`. `--config` is the encouraged way to configure a run, and `--output` is where the run JSON is written. Inline flags win over the config file: `--evaluator PATH` (repeatable) replaces the config's evaluators. `--scenario` and `--robot` are placeholders: they are accepted and print a warning, but have no effect yet.
+The same command is available standalone as `livingproof-verifier run`. `--config` is the encouraged way to configure a run, and `--output` is the results folder: each run is written as `runs/<id>/` (a `run.json` plus its files) and the derived `index.json` is updated. Inline flags win over the config file: `--evaluator PATH` (repeatable) replaces the config's evaluators. `--scenario` and `--robot` are placeholders: they are accepted and print a warning, but have no effect yet.
 
 Exit codes: `0` the run completed and its run JSON was written (whatever the verdict, including FAIL); `1` the run could not execute and no run JSON was written; `2` usage error.
 
@@ -18,7 +18,7 @@ Every option can also come from an environment variable: `LIVINGPROOF_VERIFIER_C
 
 ## Scope
 
-Run a configured robot trial, call its declared evaluators, and write versioned JSON results with evidence references. No rendering, history, or CI integration.
+Run a configured robot trial, call its declared evaluators, and write each run as a results run folder (`run.json` plus its files). No rendering, history, or CI integration.
 
 ## Technology
 
@@ -26,13 +26,13 @@ Python, versioned JSON.
 
 ## Role in Living Proof
 
-Verifier will run a trial and write one run JSON per run, wherever it is told. It will know nothing about stores, folders or where its output ends up. A recorded FAIL will be a result. A run that couldn't execute will be a different outcome and will stay distinct from a FAIL.
+Verifier runs a trial and writes one run folder per run, `runs/<id>/`, through the `livingproof-results` writer under the folder it is told (`--output`). It will know nothing about stores, folders or where its output ends up. A recorded FAIL will be a result. A run that couldn't execute will be a different outcome and will stay distinct from a FAIL.
 
 ```mermaid
 flowchart LR
-    V["Verifier<br/>runs a trial"] -->|writes| J["Run JSON<br/>one file per run"]
+    V["Verifier<br/>runs a trial"] -->|writes| J["Run folder<br/>run.json and files"]
     J -->|files| R["Results tool"]
-    R -->|"runs/id.json"| F[("Results folder")]
+    R -->|"runs/id/"| F[("Results folder")]
     F <-->|"push and pull"| A["Store adapters<br/>such as GitHub artifacts"]
     F -->|copied by| S["Assemble<br/>one static directory"]
     W["Viewer and<br/>evaluator views"] -->|copied by| S
