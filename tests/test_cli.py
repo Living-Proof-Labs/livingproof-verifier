@@ -6,6 +6,7 @@ from importlib import metadata
 from pathlib import Path
 
 from click.testing import CliRunner
+from packaging.requirements import Requirement
 
 from livingproof_verifier.cli import verify
 from livingproof_verifier.runner import VerificationExecutionError
@@ -53,6 +54,6 @@ def test_does_not_depend_on_umbrella_cli():
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     deps = data["project"]["dependencies"]
-    assert not any(dep.startswith("livingproof") for dep in deps)
+    assert not any(Requirement(dep).name == "livingproof" for dep in deps)
     requires = metadata.requires("livingproof-verifier") or []
     assert not any(req.startswith("livingproof ") or req == "livingproof" for req in requires)

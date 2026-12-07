@@ -78,7 +78,7 @@ def _run(*args: str, env: dict[str, str] | None = None):
 
 
 def _run_json(out: Path) -> dict:
-    (path,) = out.glob("*.json")
+    (path,) = out.glob("runs/*/run.json")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -111,7 +111,7 @@ def test_config_alone_is_used_without_flags(workspace):
     result = _run("--config", str(workspace["config"]), "--output", str(workspace["out"]))
     assert result.exit_code == 1
     assert "from-config" in result.stderr
-    assert not list(workspace["out"].glob("*.json"))
+    assert not (workspace["out"] / "runs").exists()
 
 
 def test_evaluator_flag_overrides_config(workspace):
@@ -163,7 +163,7 @@ def test_placeholder_flag_is_accepted_with_a_warning(workspace, flag):
     assert result.exit_code == 0, result.output
     assert f"{flag} is not wired yet" in result.stderr
     assert "not wired yet" not in result.stdout
-    assert len(list(workspace["out"].glob("*.json"))) == 1
+    assert len(list(workspace["out"].glob("runs/*/run.json"))) == 1
 
 
 def test_config_and_output_env_vars_are_used(workspace):

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Coordinate declared evaluators on a configured trial and write one versioned run result."""
+"""Coordinate declared evaluators on a configured trial and write one run folder via results."""
 
 from __future__ import annotations
 
@@ -7,16 +7,23 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from livingproof_results import Artifact, RunWriter, save_run
+
 from . import __version__
 from .uuidv7 import uuid7
 
 CONFIG_FORMAT = "livingproof-verifier-config/1.0.0"
-RESULT_FORMAT = "livingproof-run-result/1.0.0"
+ROLE_EVALUATOR_RESULT = "evaluator-result"
+ROLE_EVALUATOR_OUTPUT = "evaluator-output"
+ROLE_THRESHOLDS = "thresholds"
+ROLE_EVIDENCE_MANIFEST = "evidence-manifest"
+THRESHOLDS_FILE = "thresholds.json"
 
 
 class VerificationExecutionError(RuntimeError):
@@ -37,6 +44,15 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _add(writer: RunWriter, source: Path, role: str, **kwargs: Any) -> Artifact:
+    try:
+        return writer.add_file(source, role, **kwargs)
+    except (OSError, ValueError) as exc:
+        raise VerificationExecutionError(
+            f"Cannot record {source.name!r} as {role!r}: {exc}"
+        ) from exc
 
 
 def _utc_now() -> str:
@@ -187,7 +203,10 @@ def run_verification(
     output_dir: Path,
     evaluators: list[Path] | None = None,
 ) -> RunOutcome:
-    """Execute the configured trial and evaluators and write one versioned run result.
+    """Execute the configured trial and evaluators and write one run folder.
+
+    The run is written through ``livingproof-results`` as ``<output>/runs/<id>/run.json`` plus
+    its files, and ``<output>/index.json`` is updated.
 
     ``evaluators``, when given, are descriptor paths that replace the config's evaluators.
     """
@@ -241,143 +260,178 @@ def run_verification(
         )
 
     output_root = output_dir.resolve()
-    eval_results_dir = output_root / "evaluator-results"
-    eval_results_dir.mkdir(parents=True, exist_ok=True)
 
     run_id = uuid7()
     started_at = _utc_now()
     evaluator_records: list[dict[str, Any]] = []
     verdicts: list[str] = []
 
-    for spec in specs:
-        eval_id = spec["id"]
-        module = spec["entrypoint"]["module"]
-        result_file = eval_results_dir / f"{eval_id}.json"
-        result_subdir = eval_results_dir / eval_id
-        result_subdir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="livingproof-verifier-") as scratch_name:
+        scratch = Path(scratch_name)
+        writer = RunWriter(scratch / "run", run_id=run_id)
+        _add(writer, manifest_path, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
 
-        variables: dict[str, str | None] = {
-            "evidence_manifest": str(manifest_path),
-            "result": str(result_file),
-            "result_dir": str(result_subdir),
-            **optional_paths,
-        }
-        cmd_args = _expand_arguments(spec["arguments"], variables, eval_id)
-        try:
-            proc = subprocess.run(
-                [sys.executable, "-m", module, *cmd_args],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except OSError as exc:
-            raise VerificationExecutionError(
-                f"Failed to launch evaluator '{eval_id}' ({module}): {exc}"
-            ) from exc
+        for position, spec in enumerate(specs):
+            eval_id = spec["id"]
+            module = spec["entrypoint"]["module"]
+            work_dir = scratch / "evaluators" / str(position)
+            result_file = work_dir / "result.json"
+            result_subdir = work_dir / "out"
+            result_subdir.mkdir(parents=True)
 
-        exit_meaning = spec["exit_codes"].get(str(proc.returncode))
-        if exit_meaning != "result":
-            detail = (proc.stderr or proc.stdout).strip()
-            suffix = f": {detail}" if detail else ""
-            if exit_meaning == "refused":
-                raise VerificationExecutionError(
-                    f"Evaluator '{eval_id}' refused inputs (exit {proc.returncode}){suffix}"
+            variables: dict[str, str | None] = {
+                "evidence_manifest": str(manifest_path),
+                "result": str(result_file),
+                "result_dir": str(result_subdir),
+                **optional_paths,
+            }
+            cmd_args = _expand_arguments(spec["arguments"], variables, eval_id)
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-m", module, *cmd_args],
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
-            raise VerificationExecutionError(
-                f"Evaluator '{eval_id}' failed to execute (exit {proc.returncode}){suffix}"
-            )
-
-        written_files: list[Path] = []
-        if result_file.is_file():
-            written_files = [result_file]
-        else:
-            candidates = sorted(
-                p for p in result_subdir.glob("*.json") if p.name != "thresholds.json"
-            )
-            written_files = candidates
-
-        if not written_files:
-            raise VerificationExecutionError(
-                f"Evaluator '{eval_id}' exited 0 but wrote no result JSON."
-            )
-
-        eval_verdicts: list[str] = []
-        eval_version = "unknown"
-        eval_format = spec.get("result", "unknown")
-        result_refs: list[dict[str, str]] = []
-        for path in written_files:
-            payload = _load_json(path, f"evaluator '{eval_id}' result")
-            if not isinstance(payload, dict):
+            except OSError as exc:
                 raise VerificationExecutionError(
-                    f"Evaluator '{eval_id}' result at {path} must be a JSON object."
+                    f"Failed to launch evaluator '{eval_id}' ({module}): {exc}"
+                ) from exc
+
+            exit_meaning = spec["exit_codes"].get(str(proc.returncode))
+            if exit_meaning != "result":
+                detail = (proc.stderr or proc.stdout).strip()
+                suffix = f": {detail}" if detail else ""
+                if exit_meaning == "refused":
+                    raise VerificationExecutionError(
+                        f"Evaluator '{eval_id}' refused inputs (exit {proc.returncode}){suffix}"
+                    )
+                raise VerificationExecutionError(
+                    f"Evaluator '{eval_id}' failed to execute (exit {proc.returncode}){suffix}"
                 )
-            eval_verdicts.append(_extract_verdict(payload))
-            if eval_version == "unknown":
-                eval_version = _extract_evaluator_version(payload)
-            if isinstance(payload.get("format"), str):
-                eval_format = payload["format"]
-            result_refs.append(
+
+            # Symlinks are never followed: their targets did not come from the evaluator's
+            # output, so the run is refused before anything is copied into it.
+            links = [p for p in (result_file, *result_subdir.rglob("*")) if p.is_symlink()]
+            if links:
+                names = ", ".join(
+                    "{result}" if p == result_file else p.relative_to(result_subdir).as_posix()
+                    for p in links
+                )
+                raise VerificationExecutionError(
+                    f"Evaluator '{eval_id}' left symlinks in its output, which are not followed: "
+                    f"{names}"
+                )
+
+            # (file, trial) pairs: a single {result} file is the evaluator's result for this
+            # trial; JSON files in {result_dir} are one result per evaluator trial (file stem).
+            result_sources: list[tuple[Path, str]] = []
+            if result_file.is_file():
+                result_sources = [(result_file, trial_name)]
+            else:
+                result_sources = [
+                    (path, path.stem)
+                    for path in sorted(result_subdir.glob("*.json"))
+                    if path.name != THRESHOLDS_FILE
+                ]
+            if not result_sources:
+                raise VerificationExecutionError(
+                    f"Evaluator '{eval_id}' exited 0 but wrote no result JSON."
+                )
+
+            eval_verdicts: list[str] = []
+            eval_version = "unknown"
+            eval_format = spec.get("result", "unknown")
+            artifacts: list[Artifact] = []
+            for path, result_trial in result_sources:
+                payload = _load_json(path, f"evaluator '{eval_id}' result")
+                if not isinstance(payload, dict):
+                    raise VerificationExecutionError(
+                        f"Evaluator '{eval_id}' result at {path} must be a JSON object."
+                    )
+                eval_verdicts.append(_extract_verdict(payload))
+                if eval_version == "unknown":
+                    eval_version = _extract_evaluator_version(payload)
+                if isinstance(payload.get("format"), str):
+                    eval_format = payload["format"]
+                artifacts.append(
+                    _add(
+                        writer,
+                        path,
+                        ROLE_EVALUATOR_RESULT,
+                        evaluator=eval_id,
+                        trial=result_trial,
+                    )
+                )
+
+            recorded = {path for path, _ in result_sources}
+            for extra in sorted(p for p in result_subdir.rglob("*") if p.is_file()):
+                if extra in recorded:
+                    continue
+                relative = extra.relative_to(result_subdir).as_posix()
+                if relative == THRESHOLDS_FILE:
+                    artifacts.append(_add(writer, extra, ROLE_THRESHOLDS, evaluator=eval_id))
+                else:
+                    artifacts.append(
+                        _add(
+                            writer,
+                            extra,
+                            ROLE_EVALUATOR_OUTPUT,
+                            evaluator=eval_id,
+                            dest=f"evaluators/{eval_id}/output/{relative}",
+                        )
+                    )
+
+            combined_eval_verdict = _aggregate_verdict(eval_verdicts)
+            verdicts.append(combined_eval_verdict)
+            evaluator_records.append(
                 {
-                    "path": path.relative_to(output_root).as_posix(),
-                    "sha256": _sha256_file(path),
+                    "id": eval_id,
+                    "version": eval_version,
+                    "grading": spec.get("grading", "none"),
+                    "verdict": combined_eval_verdict,
+                    "result_format": eval_format,
+                    "artifacts": [artifact.id for artifact in artifacts],
                 }
             )
 
-        combined_eval_verdict = _aggregate_verdict(eval_verdicts)
-        verdicts.append(combined_eval_verdict)
-        evaluator_records.append(
-            {
-                "id": eval_id,
-                "version": eval_version,
-                "grading": spec.get("grading", "none"),
-                "verdict": combined_eval_verdict,
-                "result_format": eval_format,
-                "result_refs": result_refs,
-            }
-        )
+        completed_at = _utc_now()
+        overall_verdict = _aggregate_verdict(verdicts)
 
-    completed_at = _utc_now()
-    overall_verdict = _aggregate_verdict(verdicts)
+        provenance_cfg = config.get("provenance")
+        if provenance_cfg is not None and not isinstance(provenance_cfg, dict):
+            raise VerificationExecutionError("Configuration 'provenance' must be an object.")
+        provenance_cfg = provenance_cfg or {}
 
-    provenance_cfg = config.get("provenance")
-    if provenance_cfg is not None and not isinstance(provenance_cfg, dict):
-        raise VerificationExecutionError("Configuration 'provenance' must be an object.")
-    provenance_cfg = provenance_cfg or {}
+        for record in evaluator_records:
+            writer.add_evaluator(
+                record["id"],
+                version=record["version"],
+                grading=record["grading"],
+                verdict=record["verdict"],
+                result_format=record["result_format"],
+                artifacts=record["artifacts"],
+            )
+        try:
+            writer.finish(
+                trial=trial_name,
+                verdict=overall_verdict,
+                started_at=started_at,
+                provenance={
+                    "verifier_version": __version__,
+                    "config_ref": config_file.name,
+                    "config_sha256": _sha256_file(config_file),
+                    "commit": provenance_cfg.get("commit"),
+                    "completed_at": completed_at,
+                    "ci_run_url": provenance_cfg.get("ci_run_url"),
+                },
+            )
+            stored = save_run(output_root, scratch / "run")
+        except (OSError, ValueError) as exc:
+            raise VerificationExecutionError(f"Cannot write the run result: {exc}") from exc
 
-    try:
-        manifest_rel = manifest_path.relative_to(base_dir).as_posix()
-    except ValueError:
-        manifest_rel = manifest_path.name
-
-    run_result: dict[str, Any] = {
-        "format": RESULT_FORMAT,
-        "id": run_id,
-        "trial": {
-            "name": trial_name,
-            "evidence_manifest": manifest_rel,
-        },
-        "verdict": overall_verdict,
-        "evaluators": evaluator_records,
-        "evidence_references": [
-            {
-                "role": "evidence_manifest",
-                "path": manifest_rel,
-                "sha256": _sha256_file(manifest_path),
-            }
-        ],
-        "provenance": {
-            "verifier_version": __version__,
-            "config_ref": config_file.name,
-            "config_sha256": _sha256_file(config_file),
-            "commit": provenance_cfg.get("commit"),
-            "started_at": started_at,
-            "completed_at": completed_at,
-            "ci_run_url": provenance_cfg.get("ci_run_url"),
-        },
-    }
-
-    result_path = output_root / f"{run_id}.json"
-    result_path.write_text(json.dumps(run_result, indent=2) + "\n", encoding="utf-8")
+    result_path = stored / "run.json"
+    run_result = json.loads(result_path.read_text(encoding="utf-8"))
     return RunOutcome(
         run_id=run_id, verdict=overall_verdict, result_path=result_path, result=run_result
     )

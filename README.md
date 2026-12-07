@@ -8,9 +8,9 @@ Status: early. The `run` command under Usage works; the rest of this page is the
 livingproof verifier run --config verifier.json --output results/
 ```
 
-The same command is available standalone as `livingproof-verifier run`. `--config` is the encouraged way to configure a run, and `--output` is where the run JSON is written. Inline flags win over the config file: `--evaluator PATH` (repeatable) replaces the config's evaluators. `--scenario` and `--robot` are placeholders: they are accepted and print a warning, but have no effect yet.
+The same command is available standalone as `livingproof-verifier run`. `--config` is the encouraged way to configure a run, and `--output` is the results folder: each run is written as `runs/<id>/` (a `run.json` plus its files) and the derived `index.json` is updated. Inline flags win over the config file: `--evaluator PATH` (repeatable) replaces the config's evaluators. `--scenario` and `--robot` are placeholders: they are accepted and print a warning, but have no effect yet.
 
-Exit codes: `0` the run completed and its run JSON was written (whatever the verdict, including FAIL); `1` the run could not execute and no run JSON was written; `2` usage error.
+Exit codes: `0` the run completed and its run folder `runs/<id>/` (with `run.json`) was written (whatever the verdict, including FAIL); `1` the run could not execute and no run folder was written, so `--output` is left untouched; `2` usage error. An evaluator that leaves a symlink in `{result}` or `{result_dir}` is refused with exit `1`; links are never followed.
 
 Every option can also come from an environment variable: `LIVINGPROOF_VERIFIER_CONFIG`, `_OUTPUT`, `_EVALUATOR` (space-separated paths), `_SCENARIO`, `_ROBOT` and `_RESULT_FILE`. A flag beats its environment variable.
 
@@ -18,7 +18,7 @@ Every option can also come from an environment variable: `LIVINGPROOF_VERIFIER_C
 
 ## Scope
 
-Run a configured robot trial, call its declared evaluators, and write versioned JSON results with evidence references. No rendering, history, or CI integration.
+Run a configured robot trial, call its declared evaluators, and write each run as a results run folder (`run.json` plus its files). No rendering, history, or CI integration.
 
 ## Technology
 
@@ -26,13 +26,13 @@ Python, versioned JSON.
 
 ## Role in Living Proof
 
-Verifier will run a trial and write one run JSON per run, wherever it is told. It will know nothing about stores, folders or where its output ends up. A recorded FAIL will be a result. A run that couldn't execute will be a different outcome and will stay distinct from a FAIL.
+Verifier runs a trial and writes one run folder per run, `runs/<id>/`, through the `livingproof-results` writer under the folder it is told (`--output`). It will know nothing about stores, folders or where its output ends up. A recorded FAIL will be a result. A run that couldn't execute will be a different outcome and will stay distinct from a FAIL.
 
 ```mermaid
 flowchart LR
-    V["Verifier<br/>runs a trial"] -->|writes| J["Run JSON<br/>one file per run"]
+    V["Verifier<br/>runs a trial"] -->|writes| J["Run folder<br/>run.json and files"]
     J -->|files| R["Results tool"]
-    R -->|"runs/id.json"| F[("Results folder")]
+    R -->|"runs/id/"| F[("Results folder")]
     F <-->|"push and pull"| A["Store adapters<br/>such as GitHub artifacts"]
     F -->|copied by| S["Assemble<br/>one static directory"]
     W["Viewer and<br/>evaluator views"] -->|copied by| S
@@ -69,7 +69,7 @@ In the planned design:
 
 These were agreed in discussion on 2026-12-07. They are the intended design. None of it is built yet.
 
-- **The results folder is the interface.** It will also be the default store, using only the filesystem: `runs/<id>.json`, plus an `index.json` derived from the runs. Results code will build and rebuild `index.json` from `runs/`, and both pull and assemble will call it. Because the index can be rebuilt at any time, it will never be the source of truth.
+- **The results folder is the interface.** It will also be the default store, using only the filesystem: one `runs/<id>/` folder per run, holding its `run.json` and files, plus an `index.json` derived from the runs. Results code will build and rebuild `index.json` from `runs/`, and both pull and assemble will call it. Because the index can be rebuilt at any time, it will never be the source of truth.
 - **Each run will have a UUIDv7 id.** UUIDv7 ids are ordered by time, so runs will sort without a lookup. A run file will say what ran and its provenance, but never where it is stored. The results tool will turn the id into a location.
 - **Adapters will push and pull.** Every non-filesystem store will be an adapter with two jobs: push a folder's new runs up, and pull runs back down into the same folder layout. Both will be keyed by id, so repeating either will be safe.
 - **The viewer will be static.** The viewer and the evaluator views will be static files in the Living Proof image, delivered as release tarballs rather than npm packages. An assemble step, run through the `livingproof` CLI, will copy them and the results folder into one directory, and will call Results code to write `index.json`. The CLI will serve that directory over HTTP for local viewing, because a browser can't fetch JSON over `file://`. The report Action will publish the same directory to Pages. There will be no server-side code.
