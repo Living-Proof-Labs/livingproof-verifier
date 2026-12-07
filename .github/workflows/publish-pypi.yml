@@ -79,7 +79,7 @@ jobs:
             "$RUNNER_TEMP/check-venv/bin/livingproof-verifier" --version
             "$RUNNER_TEMP/check-venv/bin/livingproof-verifier" --help
             "$RUNNER_TEMP/check-venv/bin/livingproof-verifier" run --help
-            "$RUNNER_TEMP/check-venv/bin/python" -c "from importlib.metadata import entry_points; eps = [e for e in entry_points(group='livingproof.capability.commands') if e.name == 'verify']; assert len(eps) == 1, eps"
+            "$RUNNER_TEMP/check-venv/bin/python" -c "from importlib.metadata import entry_points; eps = [e for e in entry_points(group='livingproof.capability.commands') if e.name == 'verifier']; assert len(eps) == 1, eps"
           done
       - name: Retain only passing Python distributions
         id: retain
