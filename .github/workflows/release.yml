@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/verify.yml
+  release:
+    needs: verify
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      vars.RELEASES_ENABLED != 'false' && needs.verify.result == 'success'
+    permissions:
+      contents: write
+    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release.yml@v1.3.2
