@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Living Proof Labs capability verifier."""
+"""Living Proof Labs verifier."""
 
 from importlib.metadata import PackageNotFoundError, version
 

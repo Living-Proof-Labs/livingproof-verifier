@@ -63,7 +63,7 @@ In the planned design:
 
 - [Results](https://github.com/Living-Proof-Labs/livingproof-results) will take over the run file once Verifier has written it.
 - [Verify Action](https://github.com/Living-Proof-Labs/verify-action) will run Verifier in CI through the coordinator. It will only read, and it will never post to pull requests.
-- [Living Proof](https://github.com/Living-Proof-Labs/livingproof) will be the coordinator. It will discover this package's command through the `livingproof.capability.commands` Python entry point ([plugin docs](https://github.com/Living-Proof-Labs/livingproof/blob/main/docs/plugins.md)), once this repo's #1 adds it. It will run the steps in order and refuse contract versions that don't match. This package will never import the umbrella CLI, and CI workflows will call the same commands.
+- [Living Proof](https://github.com/Living-Proof-Labs/livingproof) will be the coordinator. It will discover this package's command through the `livingproof.commands` Python entry point ([plugin docs](https://github.com/Living-Proof-Labs/livingproof/blob/main/docs/plugins.md)), once this repo's #1 adds it. It will run the steps in order and refuse contract versions that don't match. This package will never import the umbrella CLI, and CI workflows will call the same commands.
 
 ## Design decisions
 

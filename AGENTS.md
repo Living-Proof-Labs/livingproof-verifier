@@ -7,7 +7,7 @@ Resolved adoption commit: `d8192d8af6d671de422b9ea2ae0105ab43bf877f`.
 
 Local additions:
 - This repository provides the `livingproof-verifier` distribution and its
-  `verify` entry point under `livingproof.capability.commands`.
+  `verifier` entry point under `livingproof.commands`.
 - Do not depend on the `livingproof` umbrella CLI.
 - Keep evaluator boundaries: never name, pin, or special-case a specific
   evaluator.
