@@ -1,0 +1,24 @@
+{
+  "format": "livingproof-evaluator-implementation/2",
+  "id": "fixture-evaluator",
+  "grading": "robot",
+  "package": {
+    "name": "livingproof-fixture-evaluator"
+  },
+  "runtime": {
+    "python": "3.12"
+  },
+  "entrypoint": {
+    "module": "livingproof_fixture_evaluator"
+  },
+  "arguments": [
+    "{evidence_manifest}",
+    "--out",
+    "{result}"
+  ],
+  "exit_codes": {
+    "0": "result",
+    "2": "refused"
+  },
+  "result": "livingproof-evaluator-result/2.0.0"
+}

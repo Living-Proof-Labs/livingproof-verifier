@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Unit tests for verification runner, UUIDv7, FAIL vs execution error, and provenance."""
+
+import json
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from livingproof_verifier.cli import verify
+from livingproof_verifier.runner import (
+    CONFIG_FORMAT,
+    RESULT_FORMAT,
+    VerificationExecutionError,
+    run_verification,
+)
+from livingproof_verifier.uuidv7 import uuid7
+
+
+def _write_fake_evaluator(tmp_path: Path, name: str = "fake_eval") -> Path:
+    mod_dir = tmp_path / "mods"
+    mod_dir.mkdir(exist_ok=True)
+    (mod_dir / f"{name}.py").write_text(
+        """
+import argparse, json, sys
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("manifest", type=Path)
+parser.add_argument("--out", type=Path)
+parser.add_argument("--out-dir", type=Path)
+parser.add_argument("--media", type=Path)
+args = parser.parse_args()
+
+data = json.loads(args.manifest.read_text(encoding="utf-8"))
+if data.get("refuse"):
+    print("refused input", file=sys.stderr)
+    sys.exit(2)
+if data.get("crash"):
+    print("unexpected crash", file=sys.stderr)
+    sys.exit(3)
+
+payload = {
+    "format": "livingproof-evaluator-result/2.0.0",
+    "evaluator": {"id": data.get("eval_id", "fake"), "version": "1.2.3"},
+    "conclusion": data.get("verdict", "PASS"),
+}
+if args.out:
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(payload), encoding="utf-8")
+elif args.out_dir:
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    (args.out_dir / "trial-01.json").write_text(json.dumps(payload), encoding="utf-8")
+""".strip(),
+        encoding="utf-8",
+    )
+    return mod_dir
+
+
+def _write_config(
+    tmp_path: Path,
+    manifest_data: dict,
+    evaluators: list[dict],
+    extra_trial: dict | None = None,
+) -> Path:
+    manifest = tmp_path / "evidence" / "manifest.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(json.dumps(manifest_data), encoding="utf-8")
+    trial = {"name": "unit-trial", "evidence_manifest": "evidence/manifest.json"}
+    if extra_trial:
+        trial.update(extra_trial)
+    cfg = {
+        "format": CONFIG_FORMAT,
+        "trial": trial,
+        "provenance": {"commit": "abc1234"},
+        "evaluators": evaluators,
+    }
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    return cfg_path
+
+
+def test_uuid7_format_and_time_ordering():
+    u1 = uuid.UUID(uuid7(1_700_000_000_000))
+    u2 = uuid.UUID(uuid7(1_700_000_000_001))
+    assert u1.version == 7
+    assert u2.version == 7
+    assert str(u1) < str(u2)
+
+
+def test_pass_and_fail_verdicts_stay_distinct_from_execution_errors(monkeypatch, tmp_path):
+    mod_dir = _write_fake_evaluator(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(mod_dir))
+
+    evaluator = {
+        "id": "fake",
+        "grading": "robot",
+        "entrypoint": {"module": "fake_eval"},
+        "arguments": ["{evidence_manifest}", "--out", "{result}"],
+        "exit_codes": {"0": "result", "2": "refused"},
+        "result": "livingproof-evaluator-result/2.0.0",
+    }
+
+    pass_cfg = _write_config(tmp_path / "pass", {"verdict": "PASS"}, [evaluator])
+    pass_out = tmp_path / "pass" / "out"
+    res = CliRunner().invoke(verify, ["run", "--config", str(pass_cfg), "--output", str(pass_out)])
+    assert res.exit_code == 0, res.output
+    run_files = list(pass_out.glob("*.json"))
+    assert len(run_files) == 1
+    doc = json.loads(run_files[0].read_text(encoding="utf-8"))
+    assert doc["format"] == RESULT_FORMAT
+    assert doc["verdict"] == "PASS"
+    assert doc["evaluators"][0]["version"] == "1.2.3"
+    assert doc["evidence_references"][0]["role"] == "evidence_manifest"
+    assert len(doc["evidence_references"][0]["sha256"]) == 64
+    assert doc["provenance"]["commit"] == "abc1234"
+    assert doc["provenance"]["config_ref"] == "config.json"
+
+    fail_cfg = _write_config(tmp_path / "fail", {"verdict": "FAIL"}, [evaluator])
+    fail_out = tmp_path / "fail" / "out"
+    res = CliRunner().invoke(verify, ["run", "--config", str(fail_cfg), "--output", str(fail_out)])
+    assert res.exit_code == 0, res.output
+    fail_files = list(fail_out.glob("*.json"))
+    assert len(fail_files) == 1
+    fail_doc = json.loads(fail_files[0].read_text(encoding="utf-8"))
+    assert fail_doc["verdict"] == "FAIL"
+
+    crash_cfg = _write_config(tmp_path / "crash", {"crash": True}, [evaluator])
+    crash_out = tmp_path / "crash" / "out"
+    res = CliRunner().invoke(
+        verify, ["run", "--config", str(crash_cfg), "--output", str(crash_out)]
+    )
+    assert res.exit_code == 1
+    assert "failed to execute" in res.output
+    assert list(crash_out.glob("*.json")) == []
+
+    refuse_cfg = _write_config(tmp_path / "refuse", {"refuse": True}, [evaluator])
+    refuse_out = tmp_path / "refuse" / "out"
+    res = CliRunner().invoke(
+        verify, ["run", "--config", str(refuse_cfg), "--output", str(refuse_out)]
+    )
+    assert res.exit_code == 1
+    assert "refused inputs" in res.output
+    assert list(refuse_out.glob("*.json")) == []
+
+
+def test_refuses_two_robot_graders(tmp_path):
+    evaluator_a = {
+        "id": "a",
+        "grading": "robot",
+        "entrypoint": {"module": "missing_a"},
+        "arguments": ["{evidence_manifest}", "--out", "{result}"],
+        "exit_codes": {"0": "result"},
+    }
+    evaluator_b = {
+        "id": "b",
+        "grading": "robot",
+        "entrypoint": {"module": "missing_b"},
+        "arguments": ["{evidence_manifest}", "--out", "{result}"],
+        "exit_codes": {"0": "result"},
+    }
+    cfg = _write_config(tmp_path, {}, [evaluator_a, evaluator_b])
+    with pytest.raises(VerificationExecutionError, match="At most one evaluator may grade"):
+        run_verification(cfg, tmp_path / "out")
+
+
+def test_supports_result_dir_and_conditional_args(monkeypatch, tmp_path):
+    mod_dir = _write_fake_evaluator(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(mod_dir))
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    evaluator = {
+        "id": "dir-eval",
+        "grading": "none",
+        "entrypoint": {"module": "fake_eval"},
+        "arguments": [
+            "{evidence_manifest}",
+            {"if": "media_dir", "then": ["--media", "{media_dir}"]},
+            "--out-dir",
+            "{result_dir}",
+        ],
+        "exit_codes": {"0": "result"},
+    }
+    cfg = _write_config(
+        tmp_path, {"verdict": "PASS"}, [evaluator], extra_trial={"media_dir": "media"}
+    )
+    outcome = run_verification(cfg, tmp_path / "out")
+    assert outcome.verdict == "PASS"
+    assert outcome.result["evaluators"][0]["result_refs"][0]["path"].endswith("trial-01.json")
+    assert sys.executable
