@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Verify
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+    types: [checks_requested]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Run repository Task verification when configured
+        if: hashFiles('Taskfile.yml') != ''
+        uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: '3.54.0'
+      - if: hashFiles('Taskfile.yml') != ''
+        run: |
+          task setup
+          task verify
+  release-candidate:
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    permissions:
+      contents: read
+    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.3.2
+  verification-gate:
+    name: Repository verification gate
+    if: always()
+    needs: [verify, release-candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      NEEDS_JSON: ${{ toJSON(needs) }}
+      ALLOWED_SKIPS: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'
+    steps:
+      - name: Require complete verification evidence
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import sys
+
+          event = os.environ["GITHUB_EVENT_NAME"]
+          allowed_skips = set(json.loads(os.environ["ALLOWED_SKIPS"]).get(event, []))
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          bad = []
+          for name, info in sorted(needs.items()):
+            result = info.get("result")
+            if result == "success":
+              continue
+            if result == "skipped" and name in allowed_skips:
+              continue
+            bad.append(f"{name}={result}")
+          if bad:
+            print(f"Verification gate failed for {event}: {', '.join(bad)}", file=sys.stderr)
+            sys.exit(1)
+          print(f"Verification gate passed for {event}")
+          PYTHON

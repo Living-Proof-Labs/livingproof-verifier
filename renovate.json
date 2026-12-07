@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>Living-Proof-Labs/collaboration-guidelines:renovate-batching/consumers#v9.21.3"
+  ],
+  "enabledManagers": [
+    "renovate-config",
+    "github-actions",
+    "dockerfile",
+    "docker-compose",
+    "npm",
+    "pip-compile",
+    "custom.regex",
+    "pep621"
+  ],
+  "packageRules": [
+    {
+      "description": "Require review until this repository has a required CI gate.",
+      "matchPackageNames": [
+        "*"
+      ],
+      "automerge": false
+    }
+  ]
+}
