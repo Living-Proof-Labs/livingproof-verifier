@@ -372,7 +372,21 @@ SPY_ROBOT = textwrap.dedent(
                 raise RuntimeError("observe failed")
             if mode == "bad-observe":
                 return {"time_s": 0.0}
-            return RobotObservation(time_s=0.0, values={"seen": True})
+            if mode == "time-negative":
+                return RobotObservation(time_s=-1.0, values={"seen": True})
+            if mode == "time-inf":
+                return RobotObservation(time_s=float("inf"), values={"seen": True})
+            if mode == "time-nan":
+                return RobotObservation(time_s=float("nan"), values={"seen": True})
+            if mode == "time-huge":
+                return RobotObservation(
+                    time_s=2**64 / 1_000_000_000, values={"seen": True}
+                )
+            if mode == "values-nan":
+                return RobotObservation(time_s=1.5, values={"seen": float("nan")})
+            if mode == "values-inf":
+                return RobotObservation(time_s=1.5, values={"seen": float("inf")})
+            return RobotObservation(time_s=1.5, values={"seen": True})
 
 
     def build():
@@ -666,7 +680,10 @@ def test_observation_mcap_matches_the_spy_observation(workspace, tmp_path, monke
     (artifact,) = _observation_artifacts(document)
     messages = _read_observation_messages(run_dir / artifact["path"])
     assert messages
-    assert _payload(messages[0][2]) == {"time_s": expected.time_s, "values": expected.values}
+    _schema, _channel, message = messages[0]
+    assert _payload(message) == {"time_s": expected.time_s, "values": expected.values}
+    # 1.5 seconds, not 1.5 nanoseconds and not 1 or 2.
+    assert message.log_time == message.publish_time == 1_500_000_000
 
 
 def test_observation_run_passes_verify_and_assert_conforms(workspace):
@@ -714,6 +731,55 @@ def test_verify_fails_when_the_listed_observation_sha256_is_altered(workspace):
     (run_dir / "run.json").write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(RunVerificationError):
         verify_run(run_dir)
+
+
+def _run_registered_spy(workspace, tmp_path):
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    result = _run(
+        *_drive_args(workspace),
+        "--robot",
+        "spy",
+        "--result-file",
+        str(result_file),
+    )
+    return result, result_file
+
+
+def _assert_spy_failure_leaves_output_unchanged(workspace, tmp_path, monkeypatch, mode, *needles):
+    """Exit 1, no traceback, output absent, then byte-identical if it already exists."""
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.setenv("SPY_MODE", mode)
+    result, result_file = _run_registered_spy(workspace, tmp_path)
+    _assert_execution_failure(result, *needles)
+    assert not workspace["out"].exists()
+    assert not result_file.exists()
+
+    workspace["out"].mkdir()
+    (workspace["out"] / "keep.txt").write_bytes(b"keep")
+    before = _snapshot(workspace["out"])
+    again, result_file = _run_registered_spy(workspace, tmp_path)
+    _assert_execution_failure(again, *needles)
+    assert _snapshot(workspace["out"]) == before
+    assert not result_file.exists()
+
+
+@pytest.mark.parametrize("mode", ["time-negative", "time-inf", "time-nan", "time-huge"])
+def test_out_of_range_observation_time_exits_1_and_leaves_output_unchanged(
+    workspace, tmp_path, monkeypatch, mode
+):
+    _assert_spy_failure_leaves_output_unchanged(
+        workspace, tmp_path, monkeypatch, mode, "spy", "time_s"
+    )
+
+
+@pytest.mark.parametrize("mode", ["values-nan", "values-inf"])
+def test_non_finite_observation_values_exit_1_and_leave_output_unchanged(
+    workspace, tmp_path, monkeypatch, mode
+):
+    _assert_spy_failure_leaves_output_unchanged(
+        workspace, tmp_path, monkeypatch, mode, "spy", "JSON"
+    )
 
 
 @pytest.mark.parametrize("robot", [None, ""])

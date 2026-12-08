@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -242,13 +243,58 @@ def _drive_robot(robot: Robot, name: str) -> RobotObservation:
     return observation
 
 
+# MCAP log_time is an unsigned 64-bit nanosecond count.
+_NS_PER_S = 1_000_000_000
+_UINT64_MAX_NS = (1 << 64) - 1
+
+
+def _observation_time_ns(time_s: float) -> int:
+    """Return ``time_s`` as a uint64 nanosecond count.
+
+    Raises ValueError when ``time_s`` is not a finite, non-negative number of
+    seconds, or the nanosecond count does not fit in an unsigned 64-bit integer.
+    """
+    if (
+        isinstance(time_s, bool)
+        or not isinstance(time_s, (int, float))
+        or not math.isfinite(time_s)
+    ):
+        raise ValueError(f"time_s must be a finite number of seconds, got {time_s!r}.")
+    if time_s < 0:
+        raise ValueError(f"time_s must be >= 0 seconds, got {time_s!r}.")
+    try:
+        stamped = round(time_s * _NS_PER_S)
+    except OverflowError as exc:
+        raise ValueError(f"time_s {time_s!r} is outside the uint64 nanosecond range.") from exc
+    if stamped > _UINT64_MAX_NS:
+        raise ValueError(
+            f"time_s {time_s!r} is outside the uint64 nanosecond range (0 .. {_UINT64_MAX_NS} ns)."
+        )
+    return stamped
+
+
+def _observation_payload(observation: RobotObservation) -> bytes:
+    """Encode one observation as strict JSON. NaN and inf are refused."""
+    try:
+        return json.dumps(
+            {"time_s": observation.time_s, "values": observation.values},
+            allow_nan=False,
+        ).encode()
+    except ValueError as exc:
+        raise ValueError(f"observation values are not strict JSON: {exc}") from exc
+
+
 def _write_observation_mcap(observations: list[RobotObservation], path: Path) -> Path:
     """Write each observation as one JSON message in an MCAP file at ``path``.
 
     One schema (``jsonschema``) and one channel (``/robot/observation``, JSON).
     ``log_time`` and ``publish_time`` are ``time_s`` in nanoseconds, so the file
-    does not depend on the wall clock.
+    does not depend on the wall clock. Times and payloads are checked before
+    any byte is written.
     """
+    prepared = [
+        (_observation_time_ns(item.time_s), _observation_payload(item)) for item in observations
+    ]
     path.parent.mkdir(parents=True, exist_ok=True)
     schema = json.dumps(
         {
@@ -273,15 +319,12 @@ def _write_observation_mcap(observations: list[RobotObservation], path: Path) ->
             message_encoding="json",
             schema_id=schema_id,
         )
-        for observation in observations:
-            # Nanoseconds from time_s. round keeps a value such as 0.1 exact.
-            stamped = round(observation.time_s * 1_000_000_000)
-            payload = {"time_s": observation.time_s, "values": observation.values}
+        for stamped, data in prepared:
             writer.add_message(
                 channel_id=channel_id,
                 log_time=stamped,
                 publish_time=stamped,
-                data=json.dumps(payload).encode(),
+                data=data,
             )
         writer.finish()
     return path
@@ -376,7 +419,7 @@ def run_verification(
                 recorded = _write_observation_mcap([observation], mcap_path)
             except (OSError, ValueError, TypeError) as exc:
                 raise VerificationExecutionError(
-                    f"Cannot record the observation for trial {trial_name!r}: {exc}"
+                    f"Cannot record robot {robot!r} observation for trial {trial_name!r}: {exc}"
                 ) from exc
             _add(writer, recorded, ROLE_OBSERVATION, trial=trial_name)
 
