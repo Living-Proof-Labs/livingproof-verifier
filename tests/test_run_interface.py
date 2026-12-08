@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Behaviour tests for the `livingproof verifier run` interface."""
 
+import hashlib
 import inspect
 import json
 import sys
@@ -9,7 +10,9 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
-from livingproof_results import assert_conforms
+from livingproof_results import ROLE_OBSERVATION, RunVerificationError, assert_conforms, verify_run
+from livingproof_robot import load_robot
+from mcap.reader import make_reader
 
 from livingproof_verifier import runner as verifier_runner
 from livingproof_verifier.cli import run_command, verify
@@ -194,6 +197,7 @@ def test_robot_mock_writes_a_conforming_run(workspace):
     assert {artifact["role"] for artifact in document["artifacts"]} == {
         "evaluator-result",
         "evidence-manifest",
+        ROLE_OBSERVATION,
     }
 
 
@@ -368,7 +372,21 @@ SPY_ROBOT = textwrap.dedent(
                 raise RuntimeError("observe failed")
             if mode == "bad-observe":
                 return {"time_s": 0.0}
-            return RobotObservation(time_s=0.0, values={"seen": True})
+            if mode == "time-negative":
+                return RobotObservation(time_s=-1.0, values={"seen": True})
+            if mode == "time-inf":
+                return RobotObservation(time_s=float("inf"), values={"seen": True})
+            if mode == "time-nan":
+                return RobotObservation(time_s=float("nan"), values={"seen": True})
+            if mode == "time-huge":
+                return RobotObservation(
+                    time_s=2**64 / 1_000_000_000, values={"seen": True}
+                )
+            if mode == "values-nan":
+                return RobotObservation(time_s=1.5, values={"seen": float("nan")})
+            if mode == "values-inf":
+                return RobotObservation(time_s=1.5, values={"seen": float("inf")})
+            return RobotObservation(time_s=1.5, values={"seen": True})
 
 
     def build():
@@ -577,3 +595,200 @@ def test_empty_robot_is_unset(workspace, tmp_path, monkeypatch, via_env):
     assert spy_robot.BUILT == 0
     assert spy_robot.CALLS == []
     assert len(list(workspace["out"].glob("runs/*/run.json"))) == 1
+
+
+def _one_run(out: Path) -> tuple[Path, dict]:
+    (run_json,) = out.glob("runs/*/run.json")
+    return run_json.parent, json.loads(run_json.read_text(encoding="utf-8"))
+
+
+def _trial_name(workspace: dict) -> str:
+    config = json.loads(Path(workspace["config"]).read_text(encoding="utf-8"))
+    return config["trial"]["name"]
+
+
+def _observation_artifacts(document: dict) -> list[dict]:
+    return [artifact for artifact in document["artifacts"] if artifact["role"] == ROLE_OBSERVATION]
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _read_observation_messages(path: Path):
+    with path.open("rb") as handle:
+        return list(make_reader(handle).iter_messages())
+
+
+def _payload(message) -> dict:
+    return json.loads(message.data)
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_robot_mock_lists_one_observation_artifact(workspace, via_env):
+    args = _drive_args(workspace)
+    env = None
+    if via_env:
+        env = {"LIVINGPROOF_VERIFIER_ROBOT": "mock"}
+    else:
+        args += ["--robot", "mock"]
+    result = _run(*args, env=env)
+    assert result.exit_code == 0, result.stderr
+    runs = list(workspace["out"].glob("runs/*/run.json"))
+    assert len(runs) == 1
+    run_dir, document = _one_run(workspace["out"])
+    (artifact,) = _observation_artifacts(document)
+    assert artifact["trial"] == _trial_name(workspace)
+    assert artifact["media_type"] == "application/x-mcap"
+    path = run_dir / artifact["path"]
+    assert path.is_file()
+    assert path.suffix == ".mcap"
+    assert path.resolve().is_relative_to(run_dir.resolve())
+    assert artifact["sha256"] == _sha256(path)
+    assert [item.resolve() for item in run_dir.rglob("*.mcap")] == [path.resolve()]
+
+
+def test_observation_mcap_contains_the_mock_observe_message(workspace):
+    result = _run(*_drive_args(workspace), "--robot", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    (artifact,) = _observation_artifacts(document)
+    messages = _read_observation_messages(run_dir / artifact["path"])
+    assert len(messages) >= 1
+    _schema, channel, message = messages[0]
+    observed = load_robot("mock").observe()
+    assert _payload(message) == {"time_s": observed.time_s, "values": observed.values}
+    assert channel.topic == "/robot/observation"
+    stamped = round(observed.time_s * 1_000_000_000)
+    assert message.log_time == stamped
+    assert message.publish_time == stamped
+
+
+def test_observation_mcap_matches_the_spy_observation(workspace, tmp_path, monkeypatch):
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.delenv("SPY_MODE", raising=False)
+    result = _run(*_drive_args(workspace), "--robot", "spy")
+    assert result.exit_code == 0, result.stderr
+    import spy_robot
+
+    assert [name for name in spy_robot.CALLS if name != "__class__"] == [
+        "capabilities",
+        "observe",
+    ]
+    expected = spy_robot.SpyRobot().observe()
+    run_dir, document = _one_run(workspace["out"])
+    (artifact,) = _observation_artifacts(document)
+    messages = _read_observation_messages(run_dir / artifact["path"])
+    assert messages
+    _schema, _channel, message = messages[0]
+    assert _payload(message) == {"time_s": expected.time_s, "values": expected.values}
+    # 1.5 seconds, not 1.5 nanoseconds and not 1 or 2.
+    assert message.log_time == message.publish_time == 1_500_000_000
+
+
+def test_observation_run_passes_verify_and_assert_conforms(workspace):
+    result = _run(*_drive_args(workspace), "--robot", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, _document = _one_run(workspace["out"])
+    verify_run(run_dir)
+    assert_conforms(run_dir)
+    assert_conforms(workspace["out"])
+
+
+def test_verify_fails_when_the_observation_mcap_is_deleted(workspace):
+    result = _run(*_drive_args(workspace), "--robot", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    verify_run(run_dir)
+    (artifact,) = _observation_artifacts(document)
+    (run_dir / artifact["path"]).unlink()
+    with pytest.raises(RunVerificationError):
+        verify_run(run_dir)
+
+
+def test_verify_fails_when_an_observation_mcap_byte_is_flipped(workspace):
+    result = _run(*_drive_args(workspace), "--robot", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    verify_run(run_dir)
+    (artifact,) = _observation_artifacts(document)
+    path = run_dir / artifact["path"]
+    data = bytearray(path.read_bytes())
+    assert data
+    data[0] ^= 0xFF
+    path.write_bytes(data)
+    with pytest.raises(RunVerificationError):
+        verify_run(run_dir)
+
+
+def test_verify_fails_when_the_listed_observation_sha256_is_altered(workspace):
+    result = _run(*_drive_args(workspace), "--robot", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    verify_run(run_dir)
+    (artifact,) = _observation_artifacts(document)
+    artifact["sha256"] = "0" * 64
+    (run_dir / "run.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(RunVerificationError):
+        verify_run(run_dir)
+
+
+def _run_registered_spy(workspace, tmp_path):
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    result = _run(
+        *_drive_args(workspace),
+        "--robot",
+        "spy",
+        "--result-file",
+        str(result_file),
+    )
+    return result, result_file
+
+
+def _assert_spy_failure_leaves_output_unchanged(workspace, tmp_path, monkeypatch, mode, *needles):
+    """Exit 1, no traceback, output absent, then byte-identical if it already exists."""
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.setenv("SPY_MODE", mode)
+    result, result_file = _run_registered_spy(workspace, tmp_path)
+    _assert_execution_failure(result, *needles)
+    assert not workspace["out"].exists()
+    assert not result_file.exists()
+
+    workspace["out"].mkdir()
+    (workspace["out"] / "keep.txt").write_bytes(b"keep")
+    before = _snapshot(workspace["out"])
+    again, result_file = _run_registered_spy(workspace, tmp_path)
+    _assert_execution_failure(again, *needles)
+    assert _snapshot(workspace["out"]) == before
+    assert not result_file.exists()
+
+
+@pytest.mark.parametrize("mode", ["time-negative", "time-inf", "time-nan", "time-huge"])
+def test_out_of_range_observation_time_exits_1_and_leaves_output_unchanged(
+    workspace, tmp_path, monkeypatch, mode
+):
+    _assert_spy_failure_leaves_output_unchanged(
+        workspace, tmp_path, monkeypatch, mode, "spy", "time_s"
+    )
+
+
+@pytest.mark.parametrize("mode", ["values-nan", "values-inf"])
+def test_non_finite_observation_values_exit_1_and_leave_output_unchanged(
+    workspace, tmp_path, monkeypatch, mode
+):
+    _assert_spy_failure_leaves_output_unchanged(
+        workspace, tmp_path, monkeypatch, mode, "spy", "JSON"
+    )
+
+
+@pytest.mark.parametrize("robot", [None, ""])
+def test_no_robot_records_no_observation(workspace, robot):
+    args = _drive_args(workspace)
+    if robot is not None:
+        args += ["--robot", robot]
+    result = _run(*args)
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    assert _observation_artifacts(document) == []
+    assert list(run_dir.rglob("*.mcap")) == []
