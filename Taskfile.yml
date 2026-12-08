@@ -21,3 +21,16 @@ tasks:
     cmds:
       - task: check
       - task: test
+  manual:setup:
+    desc: Install hash-locked manual tools in an isolated environment
+    cmds:
+      - uv venv --python 3.12 .venv-docs
+      - uv pip sync --python .venv-docs/bin/python --require-hashes tools/manual/requirements.lock
+  manual:build:
+    desc: Build the repository manual
+    cmds:
+      - .venv-docs/bin/python tools/manual/build.py
+  manual:verify:
+    desc: Verify the built repository manual
+    cmds:
+      - .venv-docs/bin/python -m pytest tools/manual/tests -q --junitxml=artifacts/manual/tests.xml
