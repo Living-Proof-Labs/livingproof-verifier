@@ -86,8 +86,9 @@ def verify():
     "--robot",
     envvar=ENV_PREFIX + "ROBOT",
     show_envvar=True,
-    metavar="TEXT",
-    help=f"Robot to verify. {PLACEHOLDER}",
+    metavar="NAME",
+    help="Robot to drive, by installed name. Resolved through livingproof-robot's "
+    "load_robot; mock is built in. An empty value drives no robot.",
 )
 @click.option(
     "--result-file",
@@ -110,16 +111,20 @@ def run_command(
 
     Inline flags win over the config file.
     """
-    for name, value in (("--scenario", scenario), ("--robot", robot)):
-        if value is not None:
-            click.echo(
-                f"Warning: {name} is not wired yet; {value!r} was accepted and ignored.",
-                err=True,
-            )
+    if scenario is not None:
+        click.echo(
+            f"Warning: --scenario is not wired yet; {scenario!r} was accepted and ignored.",
+            err=True,
+        )
     if result_file is not None:
         result_file.unlink(missing_ok=True)
     try:
-        outcome = run_verification(config_path, output_dir, evaluators=list(evaluators) or None)
+        outcome = run_verification(
+            config_path,
+            output_dir,
+            evaluators=list(evaluators) or None,
+            robot=robot,
+        )
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc
     if result_file is not None:

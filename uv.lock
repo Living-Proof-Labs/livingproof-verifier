@@ -122,11 +122,24 @@ wheels = [
 ]
 
 [[package]]
+name = "livingproof-robot"
+version = "1.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5e/6a/14bbc507dc1e384d267700ada28b0df010efd8f606293a55d83948d7dd6f/livingproof_robot-1.2.0.tar.gz", hash = "sha256:1ff3fdbc4ef73b3610b7d0f9eae80532e7cfd00144b11a19efb24c05b064234a", size = 19426, upload-time = "2026-12-08T06:01:09.295Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/3a/d1/44423bd4f324abbd29fc53023e22385eab04f3a6d30203b4f50e17350de3/livingproof_robot-1.2.0-py3-none-any.whl", hash = "sha256:9901a1982d06845bb4b51cec930cfdf02b724e570e1be39457ed2fcf965a85ea", size = 5049, upload-time = "2026-12-08T06:01:08.33Z" },
+]
+
+[[package]]
 name = "livingproof-verifier"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
     { name = "livingproof-results" },
+    { name = "livingproof-robot" },
 ]
 
 [package.dev-dependencies]
@@ -142,6 +155,7 @@ dev = [
 requires-dist = [
     { name = "click", specifier = ">=8.1" },
     { name = "livingproof-results", specifier = ">=2.1.0" },
+    { name = "livingproof-robot", specifier = ">=1.2.0" },
 ]
 
 [package.metadata.requires-dev]
