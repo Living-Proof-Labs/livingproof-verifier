@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from livingproof_results import Artifact, RunWriter, save_run
+from livingproof_results import ROLE_OBSERVATION, Artifact, RunWriter, save_run
 from livingproof_robot import (
     Robot,
     RobotCapability,
@@ -21,6 +21,7 @@ from livingproof_robot import (
     RobotResolutionError,
     load_robot,
 )
+from mcap.writer import Writer
 
 from . import __version__
 from .uuidv7 import uuid7
@@ -215,8 +216,8 @@ def _resolve_robot(name: str) -> Robot:
 def _drive_robot(robot: Robot, name: str) -> RobotObservation:
     """Drive ``robot`` through the contract: capabilities once, then observe once.
 
-    ``apply`` is not called; scenario inputs do not exist yet. The returned
-    observation is the point a later change can record.
+    ``apply`` is not called; scenario inputs do not exist yet. The caller records
+    the returned observation.
     """
     try:
         capabilities = robot.capabilities()
@@ -241,6 +242,51 @@ def _drive_robot(robot: Robot, name: str) -> RobotObservation:
     return observation
 
 
+def _write_observation_mcap(observations: list[RobotObservation], path: Path) -> Path:
+    """Write each observation as one JSON message in an MCAP file at ``path``.
+
+    One schema (``jsonschema``) and one channel (``/robot/observation``, JSON).
+    ``log_time`` and ``publish_time`` are ``time_s`` in nanoseconds, so the file
+    does not depend on the wall clock.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    schema = json.dumps(
+        {
+            "type": "object",
+            "properties": {
+                "time_s": {"type": "number"},
+                "values": {"type": "object"},
+            },
+            "required": ["time_s", "values"],
+        }
+    ).encode()
+    with path.open("wb") as handle:
+        writer = Writer(handle)
+        writer.start()
+        schema_id = writer.register_schema(
+            name="livingproof.RobotObservation",
+            encoding="jsonschema",
+            data=schema,
+        )
+        channel_id = writer.register_channel(
+            topic="/robot/observation",
+            message_encoding="json",
+            schema_id=schema_id,
+        )
+        for observation in observations:
+            # Nanoseconds from time_s. round keeps a value such as 0.1 exact.
+            stamped = round(observation.time_s * 1_000_000_000)
+            payload = {"time_s": observation.time_s, "values": observation.values}
+            writer.add_message(
+                channel_id=channel_id,
+                log_time=stamped,
+                publish_time=stamped,
+                data=json.dumps(payload).encode(),
+            )
+        writer.finish()
+    return path
+
+
 def run_verification(
     config_path: Path,
     output_dir: Path,
@@ -253,8 +299,9 @@ def run_verification(
     its files, and ``<output>/index.json`` is updated.
 
     ``evaluators``, when given, are descriptor paths that replace the config's evaluators.
-    ``robot``, when a non-empty name, is resolved and driven before anything is written.
-    An empty string selects no robot.
+    ``robot``, when a non-empty name, is resolved and driven before anything is written,
+    and what ``observe()`` returns is recorded as one MCAP observation for the trial.
+    An empty string selects no robot and records nothing.
     """
     config_file = config_path.resolve()
     config = _load_json(config_file, "configuration")
@@ -306,9 +353,11 @@ def run_verification(
         )
 
     # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT, often
-    # as "", and Click does not promise one handling of that value.
+    # as "", and Click does not promise one handling of that value. Drive before
+    # any write; record the observation with the trial once the writer exists.
+    observation: RobotObservation | None = None
     if robot is not None and robot != "":
-        _drive_robot(_resolve_robot(robot), robot)
+        observation = _drive_robot(_resolve_robot(robot), robot)
 
     output_root = output_dir.resolve()
 
@@ -321,6 +370,15 @@ def run_verification(
         scratch = Path(scratch_name)
         writer = RunWriter(scratch / "run", run_id=run_id)
         _add(writer, manifest_path, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+        if observation is not None:
+            mcap_path = scratch / "observations" / trial_name / "observations.mcap"
+            try:
+                recorded = _write_observation_mcap([observation], mcap_path)
+            except (OSError, ValueError, TypeError) as exc:
+                raise VerificationExecutionError(
+                    f"Cannot record the observation for trial {trial_name!r}: {exc}"
+                ) from exc
+            _add(writer, recorded, ROLE_OBSERVATION, trial=trial_name)
 
         for position, spec in enumerate(specs):
             eval_id = spec["id"]
