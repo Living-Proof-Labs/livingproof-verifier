@@ -16,6 +16,30 @@ Every option can also come from an environment variable: `LIVINGPROOF_VERIFIER_C
 
 `--result-file PATH` writes `run_json=<path>`, `run_id=<id>` and `verdict=<PASS|FAIL|INCONCLUSIVE>` lines after a completed run, so CI can read them without parsing stdout. In GitHub Actions, for example, `cat "$LIVINGPROOF_VERIFIER_RESULT_FILE" >> "$GITHUB_OUTPUT"`. If the run can't execute, the file isn't written.
 
+## Run the mock system test
+
+To build the verifier wheel and run it end to end inside the pinned Living Proof runtime image with the built-in `mock` robot and the image's `mock-evaluator-pass` evaluator (offline, `--network none`):
+
+```bash
+task system:mock
+```
+
+This builds `dist/*.whl` with `task package`, installs that wheel into the container's `/opt/livingproof` environment, runs `livingproof verifier run --robot mock` into `artifacts/mock-run/`, and verifies the result with `livingproof-results verify`.
+
+Output files under `artifacts/mock-run/`:
+
+- `index.json`: Derived index of all runs in the results folder.
+- `runs/<run-id>/run.json`: Versioned run record (`livingproof-run-result/2.0.0`) with verdict, timestamps, provenance, and artifact metadata.
+- `runs/<run-id>/artifacts/.../*.mcap`: MCAP observation recording written from the `mock` robot's `observe()` output.
+- `runs/<run-id>/artifacts/.../manifest.json`: Copy of the trial's input evidence manifest.
+- `runs/<run-id>/artifacts/.../result.json`: Output written by `mock-evaluator-pass`.
+
+In CI, the `system-test-mock` job uploads `artifacts/mock-run/` as the `mock-run-<sha>` workflow artifact (retained for 14 days). You can download it from the GitHub Actions run page or with the GitHub CLI:
+
+```bash
+gh run download <run-id> -R Living-Proof-Labs/livingproof-verifier -n mock-run-<sha> -D mock-run
+```
+
 ## Scope
 
 Run a configured robot trial, call its declared evaluators, and write each run as a results run folder (`run.json` plus its files). No rendering, history, or CI integration.

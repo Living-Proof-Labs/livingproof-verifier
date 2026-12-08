@@ -64,10 +64,100 @@ jobs:
     permissions:
       contents: read
     uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.3.2
+  package-candidate:
+    needs: [release-candidate]
+    if: ${{ !cancelled() && (needs.release-candidate.result == 'success' || needs.release-candidate.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      wheel-name: ${{ steps.meta.outputs.wheel-name }}
+      wheel-sha256: ${{ steps.meta.outputs.wheel-sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: '3.54.0'
+      - name: Build candidate wheel, source archive, and checksums
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.release-candidate.outputs.pep440-version }}
+        run: task package
+      - name: Record packaged wheel metadata
+        id: meta
+        run: |
+          set -euo pipefail
+          wheel_path=$(ls dist/*.whl)
+          wheel_name=$(basename "$wheel_path")
+          wheel_sha256=$(awk -v name="$wheel_name" '$2 == name { print $1 }' dist/SHA256SUMS)
+          version=${wheel_name#livingproof_verifier-}
+          version=${version%%-*}
+          {
+            echo "version=$version"
+            echo "wheel-name=$wheel_name"
+            echo "wheel-sha256=$wheel_sha256"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload candidate distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error
+  system-test-mock:
+    needs: [package-candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
+        with:
+          version: '3.54.0'
+      - name: Download candidate distribution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
+          path: dist/
+      - name: Run mock system test in pinned runtime image
+        run: task system:mock:run
+      - name: Upload mock run folder
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mock-run-${{ github.event.pull_request.head.sha || github.sha }}
+          path: artifacts/mock-run/
+          retention-days: 14
+      - name: Summarize mock system test
+        if: always()
+        env:
+          ARTIFACT_NAME: mock-run-${{ github.event.pull_request.head.sha || github.sha }}
+          VERIFIER_VERSION: ${{ needs.package-candidate.outputs.version }}
+          WHEEL_NAME: ${{ needs.package-candidate.outputs.wheel-name }}
+          WHEEL_SHA256: ${{ needs.package-candidate.outputs.wheel-sha256 }}
+        run: |
+          image=$(sed -n "s/^[[:space:]]*LIVINGPROOF_RUNTIME_IMAGE: '\(.*\)'/\1/p" Taskfile.yml)
+          {
+            echo "### Mock system test"
+            echo "- Artifact: \`$ARTIFACT_NAME\`"
+            echo "- Runtime image: \`$image\`"
+            echo "- Verifier version: \`$VERIFIER_VERSION\`"
+            echo "- Wheel: \`$WHEEL_NAME\`"
+            echo "- Wheel SHA256: \`$WHEEL_SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"
   verification-gate:
     name: Repository verification gate
     if: always()
-    needs: [verify, release-candidate]
+    needs: [verify, release-candidate, system-test-mock]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -76,5 +166,5 @@ jobs:
         uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2
         with:
           needs: ${{ toJSON(needs) }}
-          required-jobs: verify,release-candidate
+          required-jobs: verify,release-candidate,system-test-mock
           allowed-skips: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'
