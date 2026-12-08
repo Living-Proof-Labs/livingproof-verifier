@@ -25,13 +25,3 @@ markdown_extensions:
   - pymdownx.superfences
 extra_css:
   - assets/brand.css
-nav:
-  - Documentation home: https://docs.livingprooflabs.com/
-  - Start here: index.md
-  - Guides:
-      - Repository overview: overview.md
-  - Reference:
-      - Tasks: tasks.md
-  - Contribute: docs/contribute.md
-  - Version and source: version.md
-  - License: LICENSE.md
