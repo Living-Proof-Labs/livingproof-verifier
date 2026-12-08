@@ -12,7 +12,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
-    "livingproof-results>=2.0.1",
+    "livingproof-results>=2.1.0",
 ]
 
 [project.scripts]
