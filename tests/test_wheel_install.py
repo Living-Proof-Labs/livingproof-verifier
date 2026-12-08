@@ -3,7 +3,6 @@
 
 import json
 import os
-import re
 import subprocess
 import sys
 import zipfile
@@ -43,21 +42,6 @@ def _declared_requirements(wheel: Path) -> list[Requirement]:
     return [r for r in requirements if r.marker is None or r.marker.evaluate({"extra": ""})]
 
 
-def _pinned_commit(requirement: Requirement) -> str | None:
-    """The commit of a ``git+...@<sha>`` direct reference, else None.
-
-    Draft only: livingproof-sim and livingproof-results are pinned to unreleased
-    commits until their releases exist; then every dependency has a ">=" floor again.
-    """
-    if not requirement.url:
-        return None
-    match = re.fullmatch(
-        r"git\+https://github\.com/Living-Proof-Labs/[\w.-]+@([0-9a-f]{40})", requirement.url
-    )
-    assert match, f"unexpected direct reference {requirement}"
-    return match.group(1)
-
-
 def _floor(requirement: Requirement) -> Version:
     (spec,) = [s for s in requirement.specifier if s.operator == ">="]
     return Version(spec.version)
@@ -81,7 +65,7 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     # The wheel's own dependency specs are passed as direct requirements, so lowest-direct
     # resolves each of them to its floor rather than to whatever is newest on the index.
     requirements = _declared_requirements(verifier_wheel)
-    assert {r.name for r in requirements} >= {"click", "livingproof-results"}
+    assert {r.name for r in requirements} >= {"click", "livingproof-results", "livingproof-sim"}
     _run(
         [
             "uv",
@@ -100,21 +84,6 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     )
 
     for requirement in requirements:
-        commit = _pinned_commit(requirement)
-        if commit is not None:
-            direct_url = _run(
-                [
-                    python,
-                    "-c",
-                    (
-                        "from importlib.metadata import distribution; "
-                        f"print(distribution({requirement.name!r}).read_text('direct_url.json'))"
-                    ),
-                ],
-                tmp_path,
-            )
-            assert json.loads(direct_url)["vcs_info"]["commit_id"] == commit, requirement.name
-            continue
         installed = _run(
             [
                 python,

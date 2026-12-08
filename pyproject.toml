@@ -12,11 +12,9 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
-    # Draft: pinned to unreleased PR heads (livingproof-results#46, livingproof-sim#12).
-    # Replace both direct references with ">=" floors on the released versions after merge.
-    "livingproof-results @ git+https://github.com/Living-Proof-Labs/livingproof-results@70d32a29e52e89d910967932bf656a27bef8180a",
+    "livingproof-results>=2.6.0",
     "livingproof-robot>=1.2.0",
-    "livingproof-sim @ git+https://github.com/Living-Proof-Labs/livingproof-sim@c3a31526b32b6a5b10c2ea17bc0839f9bc682660",
+    "livingproof-sim>=1.2.0",
     "mcap>=0.0.15",
 ]
 
@@ -41,10 +39,6 @@ source = "vcs"
 [tool.hatch.version.raw-options]
 local_scheme = "no-local-version"
 fallback_version = "0.1.dev0"
-
-# Draft only: allows the two git direct references above; remove with them.
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/livingproof_verifier"]
