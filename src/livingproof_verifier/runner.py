@@ -14,6 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from livingproof_results import Artifact, RunWriter, save_run
+from livingproof_robot import (
+    Robot,
+    RobotCapability,
+    RobotObservation,
+    RobotResolutionError,
+    load_robot,
+)
 
 from . import __version__
 from .uuidv7 import uuid7
@@ -198,10 +205,47 @@ def _aggregate_verdict(verdicts: list[str]) -> str:
     return "INCONCLUSIVE"
 
 
+def _resolve_robot(name: str) -> Robot:
+    try:
+        return load_robot(name)
+    except RobotResolutionError as exc:
+        raise VerificationExecutionError(f"Cannot resolve robot {name!r}: {exc}") from exc
+
+
+def _drive_robot(robot: Robot, name: str) -> RobotObservation:
+    """Drive ``robot`` through the contract: capabilities once, then observe once.
+
+    ``apply`` is not called; scenario inputs do not exist yet. The returned
+    observation is the point a later change can record.
+    """
+    try:
+        capabilities = robot.capabilities()
+    except Exception as exc:
+        raise VerificationExecutionError(f"Robot {name!r} capabilities() failed: {exc}") from exc
+    if not isinstance(capabilities, list) or not all(
+        isinstance(item, RobotCapability) for item in capabilities
+    ):
+        raise VerificationExecutionError(
+            f"Robot {name!r} capabilities() did not return a list of RobotCapability "
+            f"(got {type(capabilities).__name__})."
+        )
+    try:
+        observation = robot.observe()
+    except Exception as exc:
+        raise VerificationExecutionError(f"Robot {name!r} observe() failed: {exc}") from exc
+    if not isinstance(observation, RobotObservation):
+        raise VerificationExecutionError(
+            f"Robot {name!r} observe() did not return a RobotObservation "
+            f"(got {type(observation).__name__})."
+        )
+    return observation
+
+
 def run_verification(
     config_path: Path,
     output_dir: Path,
     evaluators: list[Path] | None = None,
+    robot: str | None = None,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
 
@@ -209,6 +253,8 @@ def run_verification(
     its files, and ``<output>/index.json`` is updated.
 
     ``evaluators``, when given, are descriptor paths that replace the config's evaluators.
+    ``robot``, when a non-empty name, is resolved and driven before anything is written.
+    An empty string selects no robot.
     """
     config_file = config_path.resolve()
     config = _load_json(config_file, "configuration")
@@ -258,6 +304,11 @@ def run_verification(
         raise VerificationExecutionError(
             "At most one evaluator may grade the robot; found: " + ", ".join(robot_graders)
         )
+
+    # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT, often
+    # as "", and Click does not promise one handling of that value.
+    if robot is not None and robot != "":
+        _drive_robot(_resolve_robot(robot), robot)
 
     output_root = output_dir.resolve()
 

@@ -3,12 +3,16 @@
 
 import inspect
 import json
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from livingproof_results import assert_conforms
 
-from livingproof_verifier.cli import verify
+from livingproof_verifier import runner as verifier_runner
+from livingproof_verifier.cli import run_command, verify
 from livingproof_verifier.runner import CONFIG_FORMAT
 
 
@@ -92,7 +96,8 @@ def test_help_shows_full_interface(prog_name):
     assert positions == sorted(positions), "options are documented in interface order"
     for opt in options:
         assert f"LIVINGPROOF_VERIFIER_{opt[2:].upper().replace('-', '_')}" in result.output
-    assert result.output.count("not wired yet") == 2
+    assert result.output.count("not wired yet") == 1
+    assert "load_robot" in result.output
     assert "Exit codes:" in result.output
 
 
@@ -148,8 +153,7 @@ def test_evaluator_flag_is_repeatable(workspace, tmp_path):
     assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag", "second"]
 
 
-@pytest.mark.parametrize("flag", ["--scenario", "--robot"])
-def test_placeholder_flag_is_accepted_with_a_warning(workspace, flag):
+def test_scenario_flag_is_accepted_with_a_warning(workspace):
     result = _run(
         "--config",
         str(workspace["config"]),
@@ -157,13 +161,40 @@ def test_placeholder_flag_is_accepted_with_a_warning(workspace, flag):
         str(workspace["out"]),
         "--evaluator",
         str(workspace["working"]),
-        flag,
+        "--scenario",
         "placeholder-value",
     )
     assert result.exit_code == 0, result.output
-    assert f"{flag} is not wired yet" in result.stderr
+    assert "--scenario is not wired yet" in result.stderr
     assert "not wired yet" not in result.stdout
     assert len(list(workspace["out"].glob("runs/*/run.json"))) == 1
+
+
+def test_robot_mock_writes_a_conforming_run(workspace):
+    result = _run(
+        "--config",
+        str(workspace["config"]),
+        "--output",
+        str(workspace["out"]),
+        "--evaluator",
+        str(workspace["working"]),
+        "--robot",
+        "mock",
+    )
+    assert result.exit_code == 0, result.stderr
+    assert "not wired yet" not in (result.stderr or "")
+    assert "not wired yet" not in result.output
+    runs = list(workspace["out"].glob("runs/*/run.json"))
+    assert len(runs) == 1
+    assert_conforms(workspace["out"])
+    assert_conforms(runs[0].parent)
+    document = json.loads(runs[0].read_text(encoding="utf-8"))
+    assert "robot" not in document
+    assert "robot" not in document.get("provenance", {})
+    assert {artifact["role"] for artifact in document["artifacts"]} == {
+        "evaluator-result",
+        "evidence-manifest",
+    }
 
 
 def test_config_and_output_env_vars_are_used(workspace):
@@ -188,9 +219,8 @@ def test_evaluator_env_var_is_space_separated(workspace, tmp_path):
     assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag", "second"]
 
 
-@pytest.mark.parametrize("name", ["SCENARIO", "ROBOT"])
-def test_placeholder_env_vars_are_accepted_with_a_warning(workspace, name):
-    env = {f"LIVINGPROOF_VERIFIER_{name}": "from-env"}
+def test_scenario_env_var_is_accepted_with_a_warning(workspace):
+    env = {"LIVINGPROOF_VERIFIER_SCENARIO": "from-env"}
     result = _run(
         "--config",
         str(workspace["config"]),
@@ -201,7 +231,23 @@ def test_placeholder_env_vars_are_accepted_with_a_warning(workspace, name):
         env=env,
     )
     assert result.exit_code == 0, result.output
-    assert f"--{name.lower()} is not wired yet; 'from-env'" in result.stderr
+    assert "--scenario is not wired yet; 'from-env'" in result.stderr
+
+
+def test_robot_env_var_drives_mock_without_a_placeholder_warning(workspace):
+    env = {"LIVINGPROOF_VERIFIER_ROBOT": "mock"}
+    result = _run(
+        "--config",
+        str(workspace["config"]),
+        "--output",
+        str(workspace["out"]),
+        "--evaluator",
+        str(workspace["working"]),
+        env=env,
+    )
+    assert result.exit_code == 0, result.stderr
+    assert "not wired yet" not in (result.stderr or "")
+    assert len(list(workspace["out"].glob("runs/*/run.json"))) == 1
 
 
 def test_flags_beat_env_vars(workspace, tmp_path):
@@ -225,7 +271,7 @@ def test_flags_beat_env_vars(workspace, tmp_path):
         "--scenario",
         "flag-scenario",
         "--robot",
-        "flag-robot",
+        "mock",
         "--result-file",
         str(flag_result),
         env=env,
@@ -233,8 +279,9 @@ def test_flags_beat_env_vars(workspace, tmp_path):
     assert result.exit_code == 0, result.output
     assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag"]
     assert not env_out.exists()
-    assert "'flag-scenario'" in result.stderr and "'flag-robot'" in result.stderr
+    assert "'flag-scenario'" in result.stderr
     assert "env-" not in result.stderr
+    assert "env-robot" not in result.output
     assert flag_result.is_file()
     assert not (tmp_path / "env-result.env").exists()
 
@@ -280,3 +327,253 @@ def test_result_file_is_not_left_behind_when_the_run_cannot_execute(workspace, t
     )
     assert result.exit_code == 1
     assert not result_file.exists()
+
+
+def test_robot_option_keeps_its_name_and_envvar():
+    robot = next(param for param in run_command.params if "--robot" in param.opts)
+    assert robot.name == "robot"
+    assert list(robot.opts) == ["--robot"]
+    assert robot.envvar == "LIVINGPROOF_VERIFIER_ROBOT"
+
+
+SPY_ROBOT = textwrap.dedent(
+    """\
+    import os
+
+    from livingproof_robot import RobotCapability, RobotObservation
+
+    CALLS = []
+    BUILT = 0
+
+
+    class SpyRobot:
+        def __getattribute__(self, name):
+            CALLS.append(name)
+            return object.__getattribute__(self, name)
+
+        def capabilities(self):
+            mode = os.environ.get("SPY_MODE", "")
+            if mode == "raise-capabilities":
+                raise RuntimeError("capabilities failed")
+            if mode == "bad-capabilities":
+                return ["not-a-capability"]
+            return [RobotCapability(name="spy", version="1.0")]
+
+        def apply(self, inputs):
+            return None
+
+        def observe(self):
+            mode = os.environ.get("SPY_MODE", "")
+            if mode == "raise-observe":
+                raise RuntimeError("observe failed")
+            if mode == "bad-observe":
+                return {"time_s": 0.0}
+            return RobotObservation(time_s=0.0, values={"seen": True})
+
+
+    def build():
+        global BUILT
+        BUILT += 1
+        return SpyRobot()
+    """
+)
+
+
+def _register_spy(directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install a spy robot through real entry-point metadata on ``sys.path``."""
+    directory.mkdir(parents=True, exist_ok=True)
+    dist = directory / "spy_robot-0.0.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: spy-robot\nVersion: 0.0.0\n",
+        encoding="utf-8",
+    )
+    (dist / "entry_points.txt").write_text(
+        "[livingproof.robots]\nspy = spy_robot:build\n",
+        encoding="utf-8",
+    )
+    (directory / "spy_robot.py").write_text(SPY_ROBOT, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(directory))
+    sys.modules.pop("spy_robot", None)
+
+
+def _assert_execution_failure(result, *needles: str) -> None:
+    """A robot failure is Click's exit 1, with the message and no traceback.
+
+    Click turns ``ClickException`` into ``SystemExit``. An exception that escapes
+    the command is a different object and does not print this message.
+    """
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert result.exception.code == 1
+    assert "Traceback" not in (result.stderr or "")
+    assert "Traceback" not in (result.output or "")
+    for needle in needles:
+        assert needle in result.stderr
+
+
+def _snapshot(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _drive_args(workspace: dict) -> list[str]:
+    return [
+        "--config",
+        str(workspace["config"]),
+        "--output",
+        str(workspace["out"]),
+        "--evaluator",
+        str(workspace["working"]),
+    ]
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_spy_robot_is_driven_only_through_the_contract(workspace, tmp_path, monkeypatch, via_env):
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.delenv("SPY_MODE", raising=False)
+    args = _drive_args(workspace)
+    env = None
+    if via_env:
+        env = {"LIVINGPROOF_VERIFIER_ROBOT": "spy"}
+    else:
+        args += ["--robot", "spy"]
+    result = _run(*args, env=env)
+    assert result.exit_code == 0, result.stderr
+    import spy_robot
+
+    # load_robot's isinstance(..., Robot) reads __class__. The verifier's own
+    # accesses are exactly capabilities, then observe.
+    assert [name for name in spy_robot.CALLS if name != "__class__"] == [
+        "capabilities",
+        "observe",
+    ]
+    assert set(spy_robot.CALLS) <= {"__class__", "capabilities", "observe"}
+    assert spy_robot.CALLS.count("__class__") <= 1
+    assert spy_robot.BUILT == 1
+    assert "not wired yet" not in (result.stderr or "")
+    runs = list(workspace["out"].glob("runs/*/run.json"))
+    assert len(runs) == 1
+    assert_conforms(workspace["out"])
+    assert_conforms(runs[0].parent)
+
+
+def test_unknown_robot_exits_1_and_writes_nothing(workspace, tmp_path):
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    result = _run(
+        *_drive_args(workspace),
+        "--robot",
+        "nope",
+        "--result-file",
+        str(result_file),
+    )
+    _assert_execution_failure(result, "nope", "Available robots:", "mock")
+    assert not workspace["out"].exists()
+    assert not result_file.exists()
+
+
+def test_unknown_robot_env_leaves_output_unchanged(workspace, tmp_path):
+    first = _run(*_drive_args(workspace))
+    assert first.exit_code == 0, first.stderr
+    before = _snapshot(workspace["out"])
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    result = _run(
+        *_drive_args(workspace),
+        "--result-file",
+        str(result_file),
+        env={"LIVINGPROOF_VERIFIER_ROBOT": "nope"},
+    )
+    assert result.exit_code == 1
+    assert "nope" in result.stderr
+    assert "Available robots:" in result.stderr
+    assert "mock" in result.stderr
+    assert _snapshot(workspace["out"]) == before
+    assert not result_file.exists()
+
+
+@pytest.mark.parametrize(
+    ("mode", "method"),
+    [("raise-observe", "observe"), ("raise-capabilities", "capabilities")],
+)
+def test_raising_spy_exits_1_without_a_traceback(workspace, tmp_path, monkeypatch, mode, method):
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.setenv("SPY_MODE", mode)
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    result = _run(
+        *_drive_args(workspace),
+        "--robot",
+        "spy",
+        "--result-file",
+        str(result_file),
+    )
+    _assert_execution_failure(result, "spy", f"{method}()")
+    assert not workspace["out"].exists()
+    assert not result_file.exists()
+
+
+def test_bad_observation_exits_1_and_writes_nothing(workspace, tmp_path, monkeypatch):
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.setenv("SPY_MODE", "bad-observe")
+    result_file = tmp_path / "result.env"
+    result = _run(
+        *_drive_args(workspace),
+        "--robot",
+        "spy",
+        "--result-file",
+        str(result_file),
+    )
+    _assert_execution_failure(result, "spy", "observe()")
+    assert not workspace["out"].exists()
+    assert not result_file.exists()
+
+
+def test_bad_capabilities_exit_1_and_writes_nothing(workspace, tmp_path, monkeypatch):
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.setenv("SPY_MODE", "bad-capabilities")
+    result_file = tmp_path / "result.env"
+    result = _run(
+        *_drive_args(workspace),
+        "--robot",
+        "spy",
+        "--result-file",
+        str(result_file),
+    )
+    _assert_execution_failure(result, "spy", "capabilities()")
+    assert not workspace["out"].exists()
+    assert not result_file.exists()
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_empty_robot_is_unset(workspace, tmp_path, monkeypatch, via_env):
+    _register_spy(tmp_path / "spy", monkeypatch)
+    import spy_robot
+
+    spy_robot.CALLS.clear()
+    spy_robot.BUILT = 0
+    resolved: list[str] = []
+    real = verifier_runner.load_robot
+
+    def track(name: str):
+        resolved.append(name)
+        return real(name)
+
+    monkeypatch.setattr("livingproof_verifier.runner.load_robot", track)
+    args = _drive_args(workspace)
+    env = None
+    if via_env:
+        env = {"LIVINGPROOF_VERIFIER_ROBOT": ""}
+    else:
+        args += ["--robot", ""]
+    result = _run(*args, env=env)
+    assert result.exit_code == 0, result.stderr
+    assert "not wired yet" not in (result.stderr or "")
+    assert resolved == []
+    assert spy_robot.BUILT == 0
+    assert spy_robot.CALLS == []
+    assert len(list(workspace["out"].glob("runs/*/run.json"))) == 1
