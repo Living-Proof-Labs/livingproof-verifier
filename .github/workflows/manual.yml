@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 name: Repository manual
+# Called by verify.yml, so the manual builds on every pull request and merge-queue run.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited]
+  workflow_call:
 permissions:
   contents: read
 jobs:

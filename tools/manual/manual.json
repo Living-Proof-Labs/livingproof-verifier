@@ -1,0 +1,42 @@
+{
+  "repository": "livingproof-verifier",
+  "title": "Living Proof Verifier",
+  "kind": "cli",
+  "program": "livingproof-verifier",
+  "contract_sections": [
+    "Contracts",
+    "Usage"
+  ],
+  "api_modules": [
+    "src/livingproof_verifier/runner.py"
+  ],
+  "contract_see_also": [
+    {
+      "title": "Living Proof Results",
+      "url": "https://docs.livingprooflabs.com/livingproof-results/",
+      "scope": "owns the run.json schema and the runs/<id>/ run folder layout the verifier writes through its writer."
+    },
+    {
+      "title": "Evaluator contract",
+      "url": "https://docs.livingprooflabs.com/livingproof-evaluator/",
+      "scope": "owns the evaluator descriptor and evaluator results the verifier consumes."
+    }
+  ],
+  "related": [
+    {
+      "title": "Living Proof Results",
+      "url": "https://docs.livingprooflabs.com/livingproof-results/",
+      "scope": "Defines the result format and storage interface."
+    },
+    {
+      "title": "Living Proof Reporter",
+      "url": "https://docs.livingprooflabs.com/livingproof-reporter/",
+      "scope": "Displays stored results in a browser."
+    },
+    {
+      "title": "Evaluator contract",
+      "url": "https://docs.livingprooflabs.com/livingproof-evaluator/",
+      "scope": "The evaluator descriptor and the evaluator results each evaluator owns."
+    }
+  ]
+}

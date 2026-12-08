@@ -2,9 +2,31 @@
 
 Produces verification results and evidence.
 
-Start with the [repository overview](../README.md) for current scope and usage.
-This manual is a boilerplate scaffold; detailed guides and generated references
-will be added as the repository matures.
+## Scope
+
+Run a configured robot trial, call its declared evaluators, and write each run as a
+results run folder (`run.json` plus its files). No rendering, history, or CI
+integration.
+
+## Current limits
+
+- Status: early. The `run` command works; the rest of the
+  [repository overview](../README.md) is the design agreed on 2026-12-07 and is mostly
+  not built yet.
+- `--scenario` is accepted but has no effect yet.
+
+## First useful action
+
+Run one configured trial and write its run folder under `results/`:
+
+```sh
+livingproof verifier run --config verifier.json --output results/
+```
+
+Every command and option is on the [Commands](../commands.md) page. What the
+verifier writes is on [Contracts](../contracts.md).
 
 - [Documentation home](https://docs.livingprooflabs.com/)
+- [Repository overview](../README.md)
 - [Contribute](contribute.md)
+- [Help](../help.md)
