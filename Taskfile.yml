@@ -29,7 +29,7 @@ tasks:
     desc: Build wheel, source archive, and verified SHA256SUMS into dist/
     cmds:
       - rm -rf dist
-      - uv build --out-dir dist
+      - uv run --locked --no-python-downloads python -m build --outdir dist --no-isolation
       - sh -c 'cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS && sha256sum --strict -c SHA256SUMS'
   system:mock:run:
     desc: Run the mock system test against a pre-built wheel in dist/
