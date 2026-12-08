@@ -18,9 +18,19 @@ variable (shown next to it). A flag beats its environment variable.
 LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
+\b
+With --sim NAME the simulator is set up with the trial name, the config's optional
+trial.world ({"id": ..., "version": ...}, passed unchanged) and the robot name;
+the robot is driven; the simulator runs; and it is always stopped. Its observations
+are recorded as trials/<trial>/observation/sim-observations.mcap and the run.json
+gains provenance.simulator (name, distribution, version, entry_point).
+
+\b
 Exit codes:
   0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
-  1  The run could not execute; no run folder (or --result-file) was written.
+  1  The run could not execute; no run folder (or --result-file) was written. This
+     includes an unknown --robot or --sim name (the message lists the installed
+     ones) and a simulator whose setup, run or stop fails.
   2  Usage error, such as a missing required option.
 """
 
@@ -91,6 +101,15 @@ def verify():
     "load_robot; mock is built in. An empty value drives no robot.",
 )
 @click.option(
+    "--sim",
+    envvar=ENV_PREFIX + "SIM",
+    show_envvar=True,
+    metavar="NAME",
+    help="Simulator to run the trial in, by installed name. Resolved through "
+    "livingproof-sim's load_sim; mock is built in. Optional with no default; an empty "
+    "value runs no simulator.",
+)
+@click.option(
     "--result-file",
     "result_file",
     envvar=ENV_PREFIX + "RESULT_FILE",
@@ -105,6 +124,7 @@ def run_command(
     evaluators: tuple[Path, ...],
     scenario: str | None,
     robot: str | None,
+    sim: str | None,
     result_file: Path | None,
 ):
     """Run the configured trial and evaluators and write one run folder under --output.
@@ -124,6 +144,7 @@ def run_command(
             output_dir,
             evaluators=list(evaluators) or None,
             robot=robot,
+            sim=sim,
         )
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc

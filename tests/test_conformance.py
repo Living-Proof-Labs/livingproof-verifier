@@ -6,8 +6,10 @@ folder inside it. The guard tests fail when either call is removed.
 """
 
 import json
+import re
 import sys
 import tomllib
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -93,6 +95,12 @@ def _results_dependency() -> str:
 
 def test_livingproof_results_floor_is_at_least_2_1_0():
     requirement = Requirement(_results_dependency())
+    if requirement.url:
+        # Draft only, while pinned to an unreleased livingproof-results commit: the pinned
+        # build must be new enough. Back to the ">=" floor check once the pin is a release.
+        assert re.search(r"@[0-9a-f]{40}$", requirement.url), requirement.url
+        assert Version(version("livingproof-results")) >= RESULTS_FLOOR
+        return
     (floor,) = [spec.version for spec in requirement.specifier if spec.operator == ">="]
     assert Version(floor) >= RESULTS_FLOOR
 

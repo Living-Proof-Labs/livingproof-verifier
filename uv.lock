@@ -110,15 +110,11 @@ wheels = [
 
 [[package]]
 name = "livingproof-results"
-version = "2.2.0"
-source = { registry = "https://pypi.org/simple" }
+version = "2.5.5.dev1"
+source = { git = "https://github.com/Living-Proof-Labs/livingproof-results?rev=70d32a29e52e89d910967932bf656a27bef8180a#70d32a29e52e89d910967932bf656a27bef8180a" }
 dependencies = [
     { name = "click" },
     { name = "jsonschema" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/7e/dd/6e4e3214899f5a086f3bac9b445cd1280c16ef829c3710c36be5e9e8db6d/livingproof_results-2.2.0.tar.gz", hash = "sha256:01048fdd45b5bd32245d79ec75d4d9bc7f97f8d4c57bc96125d2b45fdb2711ff", size = 58560, upload-time = "2026-12-08T06:06:54.183Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/da/ae/83fcf3dbf5f4225775d4792426def84ce110e15cfe28219c71f1c2a50799/livingproof_results-2.2.0-py3-none-any.whl", hash = "sha256:64f7fe7236f121e643f418bbce5809c5b756524cf8f3c7fdf128647fc6fcb1e1", size = 27963, upload-time = "2026-12-08T06:06:52.887Z" },
 ]
 
 [[package]]
@@ -134,12 +130,21 @@ wheels = [
 ]
 
 [[package]]
+name = "livingproof-sim"
+version = "1.1.5.dev1"
+source = { git = "https://github.com/Living-Proof-Labs/livingproof-sim?rev=c3a31526b32b6a5b10c2ea17bc0839f9bc682660#c3a31526b32b6a5b10c2ea17bc0839f9bc682660" }
+dependencies = [
+    { name = "click" },
+]
+
+[[package]]
 name = "livingproof-verifier"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
     { name = "livingproof-results" },
     { name = "livingproof-robot" },
+    { name = "livingproof-sim" },
     { name = "mcap" },
 ]
 
@@ -155,8 +160,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.1" },
-    { name = "livingproof-results", specifier = ">=2.2.0" },
+    { name = "livingproof-results", git = "https://github.com/Living-Proof-Labs/livingproof-results?rev=70d32a29e52e89d910967932bf656a27bef8180a" },
     { name = "livingproof-robot", specifier = ">=1.2.0" },
+    { name = "livingproof-sim", git = "https://github.com/Living-Proof-Labs/livingproof-sim?rev=c3a31526b32b6a5b10c2ea17bc0839f9bc682660" },
     { name = "mcap", specifier = ">=0.0.15" },
 ]
 
