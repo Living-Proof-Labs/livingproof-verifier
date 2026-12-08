@@ -20,7 +20,7 @@ WORKFLOW = ROOT / ".github/workflows/verify.yml"
 
 GATE_JOB_ID = "verification-gate"
 GATE_NAME = "Repository verification gate"
-GATE_JOBS = ["verify", "release-candidate"]
+GATE_JOBS = ["verify", "manual", "release-candidate"]
 GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2"
 GATE_INPUTS = ["needs", "required-jobs", "allowed-skips"]
 ALLOWED_SKIPS = {
@@ -195,7 +195,7 @@ def _rename_gate_job(text: str) -> str:
 
 def _change_job_list(text: str) -> str:
     return text.replace(
-        "          required-jobs: verify,release-candidate\n",
+        "          required-jobs: verify,manual,release-candidate\n",
         "          required-jobs: verify\n",
         1,
     )
