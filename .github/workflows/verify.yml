@@ -71,30 +71,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
-    env:
-      NEEDS_JSON: ${{ toJSON(needs) }}
-      ALLOWED_SKIPS: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'
     steps:
       - name: Require complete verification evidence
-        run: |
-          python3 - <<'PYTHON'
-          import json
-          import os
-          import sys
-
-          event = os.environ["GITHUB_EVENT_NAME"]
-          allowed_skips = set(json.loads(os.environ["ALLOWED_SKIPS"]).get(event, []))
-          needs = json.loads(os.environ["NEEDS_JSON"])
-          bad = []
-          for name, info in sorted(needs.items()):
-            result = info.get("result")
-            if result == "success":
-              continue
-            if result == "skipped" and name in allowed_skips:
-              continue
-            bad.append(f"{name}={result}")
-          if bad:
-            print(f"Verification gate failed for {event}: {', '.join(bad)}", file=sys.stderr)
-            sys.exit(1)
-          print(f"Verification gate passed for {event}")
-          PYTHON
+        uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2
+        with:
+          needs: ${{ toJSON(needs) }}
+          required-jobs: verify,release-candidate
+          allowed-skips: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'
