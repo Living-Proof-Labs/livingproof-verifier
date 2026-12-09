@@ -137,6 +137,8 @@ LOOP_SIM = textwrap.dedent(
             LOOPS.append((trial, robot))
             robot.model()  # a simulator may ask for the model again; the robot is asked once
             mode = os.environ.get("LOOP_SIM_MODE", "")
+            if trial["steps"] > 100_000:  # a runaway loop fails the test instead of hanging it
+                raise RuntimeError(f"the test double will not run {trial['steps']} steps")
             observations = [SimulationObservation(step=0, time_s=0.0, values={"targets": {}})]
             if mode == "no-control":
                 return observations
