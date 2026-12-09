@@ -30,7 +30,6 @@ def test_repository_manual_files_are_present() -> None:
         "LICENSE",
         "docs/index.md",
         "docs/contribute.md",
-        "docs-brand.lock.json",
         "tools/manual/build.py",
         "tools/manual/manual.json",
         "tools/manual/mkdocs.yml",
@@ -75,8 +74,8 @@ def test_manual_builds_in_verify_on_pull_requests_and_the_merge_queue() -> None:
     manual = (WORKFLOWS / "manual.yml").read_text()
     assert re.search(r"^  workflow_call:", _block(manual, "on:", ""), re.MULTILINE)
     steps = _job(WORKFLOWS / "manual.yml", "manual")
-    for task in ("task manual:setup", "task manual:build", "task manual:verify"):
-        assert task in steps, f"manual.yml must run {task}"
+    shared = "Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@"
+    assert shared in steps, "manual.yml must use shared build-manual action"
 
 
 def test_release_builds_the_manual_after_release_and_deploys_it() -> None:

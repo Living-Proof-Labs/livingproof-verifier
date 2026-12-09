@@ -17,7 +17,6 @@ import shutil
 import subprocess
 import sys
 import tomllib
-import urllib.request
 from importlib.metadata import version as installed_version
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -26,6 +25,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "artifacts/manual"
+STAGED_BRAND_CSS = OUT / "brand.css"
 CONFIG = json.loads((ROOT / "tools/manual/manual.json").read_text())
 REPO_NAME = CONFIG["repository"]
 REPO_URL = f"https://github.com/Living-Proof-Labs/{REPO_NAME}"
@@ -41,19 +41,14 @@ def run(*args: str) -> str:
 
 
 def load_brand_css() -> bytes:
-    lock = json.loads((ROOT / "docs-brand.lock.json").read_text())
-    expected = lock["sha256"]
-    local = ROOT.parent / "collaboration-guidelines" / lock["path"]
-    if local.exists():
-        data = local.read_bytes()
-        if hashlib.sha256(data).hexdigest() == expected:
-            return data
-    url = f"https://raw.githubusercontent.com/{lock['repository']}/{lock['commit']}/{lock['path']}"
-    with urllib.request.urlopen(url, timeout=30) as resp:
-        data = resp.read()
-    actual = hashlib.sha256(data).hexdigest()
-    if actual != expected:
-        raise ValueError(f"brand.css sha256 mismatch: {actual} != {expected}")
+    staged = Path(os.environ.get("DOCS_BRAND_CSS") or STAGED_BRAND_CSS)
+    if not staged.is_file():
+        raise FileNotFoundError(
+            f"Missing staged brand.css at {staged}; stage it via build-manual or set DOCS_BRAND_CSS"
+        )
+    data = staged.read_bytes()
+    if not data.strip():
+        raise ValueError(f"Staged brand.css at {staged} is empty")
     return data
 
 
