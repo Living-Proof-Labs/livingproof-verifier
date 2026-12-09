@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Require that every system-test run used the mock simulator (#33).
 
-``check_system_sim.py RESULTS_DIR... [--simulator mock] [--world-id ID] [--expect-runs N]
-[--summary FILE]`` finds each ``run.json`` under the downloaded system-test results and
-exits 1, naming what is missing, unless each run shows the simulator was involved:
+``check_system_sim.py RESULTS_DIR... [--simulator mock] [--world-id ID]
+[--artifact-prefix PREFIX --case NAME=VERDICT...] [--summary FILE]`` finds each
+``run.json`` under the downloaded system-test results and exits 1, naming what is
+missing, unless each run shows the simulator was involved:
 
 - ``provenance.simulator.name`` is the expected simulator, with a non-empty ``version``
   and ``entry_point``;
@@ -11,6 +12,10 @@ exits 1, naming what is missing, unless each run shows the simulator was involve
   on disk, with the listed sha256;
 - that MCAP holds ``/sim/observation`` messages, and, with ``--world-id``, the first one
   carries that world id (the mock simulator echoes the world it was set up with).
+
+With ``--case``, each case's results must be in exactly one downloaded artifact folder
+``<PREFIX>-<NAME>-<run_id>-<attempt>`` holding exactly one ``run.json`` whose verdict is
+``VERDICT``. A missing, extra or unknown case, or a verdict from the wrong case, fails.
 
 On success it prints, and appends to ``--summary``, one Markdown line per run with the
 simulator name, version and entry point, the sim artifact path and sha256, and the
@@ -22,6 +27,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -131,20 +137,67 @@ def check_results(
     *,
     simulator: str = "mock",
     world_id: str | None = None,
-    expect_runs: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Check every ``run.json`` under ``roots``; at least one (or exactly ``expect_runs``)."""
+    """Check every ``run.json`` under ``roots``; there must be at least one."""
     runs = sorted(path for root in roots for path in Path(root).rglob("run.json"))
     if not runs:
         raise SimEvidenceError("no run.json found in the system-test results")
-    if expect_runs is not None and len(runs) != expect_runs:
-        raise SimEvidenceError(f"found {len(runs)} run.json files, expected {expect_runs}")
     return [check_run(path, simulator=simulator, world_id=world_id) for path in runs]
 
 
+def check_cases(
+    roots: list[Path],
+    *,
+    prefix: str,
+    cases: dict[str, str],
+    simulator: str = "mock",
+    world_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Map each case's artifact folder to one ``run.json`` with that case's verdict."""
+    folder = re.compile(rf"{re.escape(prefix)}-(?P<case>[A-Za-z0-9_]+)-\d+-\d+")
+    found: dict[str, list[Path]] = {}
+    for root in roots:
+        for child in sorted(Path(root).iterdir()) if Path(root).is_dir() else []:
+            match = folder.fullmatch(child.name)
+            if not child.is_dir() or not match:
+                continue
+            case = match.group("case")
+            if case not in cases:
+                raise SimEvidenceError(f"unexpected system-test case {case!r} ({child.name})")
+            found.setdefault(case, []).append(child)
+    results = []
+    for case, verdict in cases.items():
+        folders = found.get(case, [])
+        if len(folders) != 1:
+            raise SimEvidenceError(
+                f"case {case!r}: expected one {prefix}-{case}-* results folder, found {len(folders)}"
+            )
+        runs = sorted(folders[0].rglob("run.json"))
+        if len(runs) != 1:
+            raise SimEvidenceError(
+                f"case {case!r}: expected one run.json in {folders[0].name}, found {len(runs)}"
+            )
+        recorded = json.loads(runs[0].read_text(encoding="utf-8")).get("verdict")
+        if recorded != verdict:
+            raise SimEvidenceError(
+                f"case {case!r}: run recorded {recorded!r}, expected {verdict!r}"
+            )
+        item = check_run(runs[0], simulator=simulator, world_id=world_id)
+        results.append({**item, "case": case, "verdict": recorded})
+    return results
+
+
+def _case(text: str) -> tuple[str, str]:
+    name, sep, verdict = text.partition("=")
+    if not sep or not name or not verdict:
+        raise argparse.ArgumentTypeError(f"expected NAME=VERDICT, got {text!r}")
+    return name, verdict
+
+
 def summary_line(found: dict[str, Any]) -> str:
+    case = f"Case `{found['case']}` ({found['verdict']}): " if "case" in found else ""
     return (
-        f"- Simulator `{found['name']}` {found['distribution']} {found['version']}, "
+        f"- {case}Simulator `{found['name']}` {found['distribution']} {found['version']}, "
         f"entry point `{found['entry_point']}`: `{found['path']}` "
         f"sha256 `{found['sha256']}`, {found['messages']} `{SIM_TOPIC}` messages"
     )
@@ -155,16 +208,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("roots", nargs="+", type=Path)
     parser.add_argument("--simulator", default="mock")
     parser.add_argument("--world-id")
-    parser.add_argument("--expect-runs", type=int)
+    parser.add_argument("--artifact-prefix")
+    parser.add_argument("--case", type=_case, action="append", default=[])
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args(argv)
+    if args.case and not args.artifact_prefix:
+        parser.error("--case needs --artifact-prefix")
     try:
-        found = check_results(
-            args.roots,
-            simulator=args.simulator,
-            world_id=args.world_id,
-            expect_runs=args.expect_runs,
-        )
+        if args.case:
+            found = check_cases(
+                args.roots,
+                prefix=args.artifact_prefix,
+                cases=dict(args.case),
+                simulator=args.simulator,
+                world_id=args.world_id,
+            )
+        else:
+            found = check_results(args.roots, simulator=args.simulator, world_id=args.world_id)
     except SimEvidenceError as exc:
         print(f"System test simulator check failed: {exc}", file=sys.stderr)
         return 1

@@ -25,14 +25,20 @@ SPEC = importlib.util.spec_from_file_location(
 )
 checker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checker)
+PIN_SPEC = importlib.util.spec_from_file_location(
+    "check_workflow_pin", ROOT / "tools/check_workflow_pin.py"
+)
+pin = importlib.util.module_from_spec(PIN_SPEC)
+PIN_SPEC.loader.exec_module(pin)
 
 WORLD = {"id": "hallway-open", "version": "0.1.0"}
 TRIAL = "livingproof-integration-fixture"
 SIM_PATH = f"trials/{TRIAL}/observation/sim-observations.mcap"
 VERIFY = ROOT / ".github/workflows/verify.yml"
-SYSTEM_TEST = "Living-Proof-Labs/livingproof/.github/workflows/system-test.yml"
-# First livingproof release whose system-test.yml works for an external caller (PR 308).
-SYSTEM_TEST_FLOOR = (4, 8, 3)
+RELEASE = ROOT / ".github/workflows/release.yml"
+PREFIX = "verifier-candidate-results"
+# The shared system test's cases and the verdict each one must record.
+CASES = {"pass": "PASS", "fail": "FAIL", "advisory": "INCONCLUSIVE"}
 
 EVALUATOR = """
 import argparse, json
@@ -180,17 +186,77 @@ def test_results_without_any_run_fail(tmp_path):
         checker.check_results([tmp_path])
 
 
-def test_results_with_the_wrong_number_of_runs_fail(sim_run):
-    with pytest.raises(checker.SimEvidenceError, match="found 1 run.json files, expected 3"):
-        checker.check_results([sim_run.parents[2]], expect_runs=3)
+def _case_results(sim_run: Path, root: Path, cases: dict[str, str]) -> Path:
+    """Lay the run out as the evidence job downloads it: one folder per case's artifact."""
+    for case, verdict in cases.items():
+        folder = root / f"{PREFIX}-{case}-48251320606-1"
+        shutil.copytree(sim_run.parents[2], folder)
+        (run_json,) = folder.rglob("run.json")
+        _edit(run_json, lambda doc, verdict=verdict: doc.update(verdict=verdict))
+    return root
+
+
+def _cases(root: Path, cases: dict[str, str] = CASES):
+    return checker.check_cases([root], prefix=PREFIX, cases=cases, world_id=WORLD["id"])
+
+
+def test_each_case_maps_to_one_run_with_its_verdict(sim_run, tmp_path):
+    found = _cases(_case_results(sim_run, tmp_path / "dl", CASES))
+    assert [(item["case"], item["verdict"]) for item in found] == list(CASES.items())
+    assert all(item["name"] == "mock" and item["messages"] == 2 for item in found)
+
+
+def test_a_missing_case_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", {"pass": "PASS", "fail": "FAIL"})
+    with pytest.raises(checker.SimEvidenceError, match="case 'advisory': expected one .* found 0"):
+        _cases(root)
+
+
+def test_a_case_with_another_cases_verdict_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", {**CASES, "fail": "PASS"})
+    with pytest.raises(checker.SimEvidenceError, match="case 'fail': run recorded 'PASS'"):
+        _cases(root)
+
+
+def test_a_case_with_two_runs_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", CASES)
+    folder = root / f"{PREFIX}-advisory-48251320606-1"
+    (run_dir,) = (folder / "runs").iterdir()
+    shutil.copytree(run_dir, folder / "runs" / "second")
+    with pytest.raises(checker.SimEvidenceError, match="case 'advisory': expected one run.json"):
+        _cases(root)
+
+
+def test_an_unexpected_case_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", {**CASES, "extra": "PASS"})
+    with pytest.raises(checker.SimEvidenceError, match="unexpected system-test case 'extra'"):
+        _cases(root)
+
+
+def test_a_case_run_without_the_simulator_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", CASES)
+    (run_json,) = (root / f"{PREFIX}-fail-48251320606-1").rglob("run.json")
+    _edit(run_json, lambda doc: doc["provenance"].pop("simulator"))
+    with pytest.raises(checker.SimEvidenceError, match="no provenance.simulator"):
+        _cases(root)
+
+
+def test_main_maps_cases_and_names_them_in_the_summary(sim_run, tmp_path, capsys):
+    root = _case_results(sim_run, tmp_path / "dl", CASES)
+    args = [str(root), "--world-id", "hallway-open", "--artifact-prefix", PREFIX]
+    for case, verdict in CASES.items():
+        args += ["--case", f"{case}={verdict}"]
+    assert checker.main(args) == 0
+    out = capsys.readouterr().out
+    for case, verdict in CASES.items():
+        assert f"Case `{case}` ({verdict}): Simulator `mock`" in out
 
 
 def test_main_prints_and_summarises_the_evidence(sim_run, tmp_path, capsys):
     summary = tmp_path / "summary.md"
     code = checker.main(
-        [str(sim_run.parents[2]), "--world-id", "hallway-open", "--expect-runs", "1",
-         "--summary", str(summary)]
-    )  # fmt: skip
+        [str(sim_run.parents[2]), "--world-id", "hallway-open", "--summary", str(summary)]
+    )
     assert code == 0
     found = _check(sim_run)
     for text in (capsys.readouterr().out, summary.read_text(encoding="utf-8")):
@@ -235,19 +301,78 @@ def test_sim_evidence_job_checks_every_system_test_case():
     args = run.group(1)
     assert "--simulator mock" in args
     assert "--world-id hallway-open" in args
-    assert "--expect-runs 3" in args
+    assert f"--artifact-prefix {prefix}-results" in args
+    for case, verdict in CASES.items():
+        assert f"--case {case}={verdict}" in args
     assert '--summary "$GITHUB_STEP_SUMMARY"' in args
 
 
-def test_system_test_is_pinned_to_a_full_sha_at_or_after_the_external_caller_fix():
-    mock = _job("system-test-mock")
-    (line,) = re.findall(rf"^    uses: {re.escape(SYSTEM_TEST)}@(.+)$", mock, re.MULTILINE)
-    ref, _, comment = line.partition(" # ")
-    assert re.fullmatch(r"[0-9a-f]{40}", ref), f"system-test.yml is pinned to {ref!r}, not a SHA"
-    released = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", comment.strip())
-    if released:
-        assert tuple(map(int, released.groups())) >= SYSTEM_TEST_FLOOR, comment
-    else:
-        # Until v4.8.3 is tagged the pin is livingproof main, flagged for a re-pin.
-        assert comment.startswith("unreleased livingproof main"), comment
-        assert "UNRELEASED PIN" in mock and "Re-pin to the v4.8.3" in mock
+def test_ci_resolves_the_system_test_pin_against_its_tag():
+    verify = _job("verify")
+    assert "tools/check_workflow_pin.py --resolve-tags" in verify
+    assert "GH_TOKEN: ${{ github.token }}" in verify
+
+
+def test_release_workflow_grants_what_the_nested_system_test_needs():
+    # A reusable workflow's jobs can't ask for more than its caller grants, so Release's
+    # call to verify.yml must allow the system-test jobs' `actions: read`.
+    assert "actions: read" in _job("system-test-mock")
+    text = RELEASE.read_text(encoding="utf-8")
+    match = re.search(r"^  verify:\n((?:    .*\n)*)", text, re.MULTILINE)
+    assert match and "uses: ./.github/workflows/verify.yml" in match.group(1)
+    assert re.search(r"^      actions: read$", match.group(1), re.MULTILINE)
+
+
+# --- the system-test.yml pin -----------------------------------------------------------
+
+UNRELEASED = "54a434d3bb146ca5f02e3ffbbbb0ab1071de392d"
+OTHER = "76ba0f2a9eb5021897765d28b862b12e35627ce3"  # livingproof v4.8.1
+
+
+def _repin(text: str, ref: str) -> str:
+    (line,) = re.findall(rf"^    uses: {re.escape(pin.SYSTEM_TEST)}@.+$", text, re.MULTILINE)
+    return text.replace(line, f"    uses: {pin.SYSTEM_TEST}@{ref}")
+
+
+def test_system_test_pin_and_comment_agree():
+    assert pin.pin_problems(VERIFY.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize(
+    ("ref", "problem"),
+    [
+        ("fix/system-test-composite-action", "not a full SHA"),
+        (f"{OTHER} # unreleased livingproof main (PR 308)", "not a recorded unreleased pin"),
+        (f"{UNRELEASED} # unreleased livingproof main", "must be commented"),
+        (f"{OTHER} # v4.8.1", "older than v4.8.3"),
+    ],
+)
+def test_a_pin_that_does_not_match_its_comment_fails(ref, problem):
+    problems = pin.pin_problems(_repin(VERIFY.read_text(encoding="utf-8"), ref))
+    assert any(problem in item for item in problems), problems
+
+
+def test_an_unreleased_pin_needs_the_re_pin_note():
+    text = VERIFY.read_text(encoding="utf-8").replace("UNRELEASED PIN", "PIN")
+    assert "an unreleased pin needs the UNRELEASED PIN re-pin note" in pin.pin_problems(text)
+
+
+def test_a_release_pin_must_be_the_commit_its_tag_resolves_to():
+    tags = {"v4.8.3": UNRELEASED}
+    text = VERIFY.read_text(encoding="utf-8")
+    assert pin.pin_problems(_repin(text, f"{UNRELEASED} # v4.8.3"), tags.__getitem__) == []
+    problems = pin.pin_problems(_repin(text, f"{OTHER} # v4.8.3"), tags.__getitem__)
+    assert problems == [f"v4.8.3 is {UNRELEASED}, but system-test.yml is pinned to {OTHER}"]
+    missing = pin.pin_problems(_repin(text, f"{OTHER} # v4.9.0"), tags.__getitem__)
+    assert missing and missing[0].startswith("cannot resolve")
+
+
+def test_resolving_a_tag_peels_annotated_tags():
+    api = "https://api.github.com/repos/Living-Proof-Labs/livingproof/git"
+    objects = {
+        f"{api}/ref/tags/v4.8.3": {"object": {"type": "tag", "sha": "a" * 40}},
+        f"{api}/tags/{'a' * 40}": {"object": {"type": "commit", "sha": UNRELEASED}},
+        f"{api}/ref/tags/v4.8.2": {"object": {"type": "commit", "sha": OTHER}},
+    }
+    assert pin.resolve_tag("v4.8.3", objects.__getitem__) == UNRELEASED
+    assert pin.resolve_tag("v4.8.2", objects.__getitem__) == OTHER
