@@ -43,6 +43,21 @@ abs_out="$(cd "$OUT_DIR" && pwd)"
 
 host_uid="$(id -u)"
 host_gid="$(id -g)"
+artifact_name="${MOCK_RUN_ARTIFACT_NAME:-mock-run}"
+outcome="fail"
+
+write_summary() {
+  {
+    echo "### Mock system test (${outcome})"
+    echo "- Artifact: \`${artifact_name}\`"
+    echo "- Runtime image: \`${IMAGE}\`"
+    echo "- Verifier version: \`${expected_version}\`"
+    echo "- Wheel: \`${wheel_name}\`"
+    echo "- Wheel SHA256: \`${wheel_sha256}\`"
+    echo "- Output: \`${OUT_DIR}\`"
+  } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+}
+trap write_summary EXIT
 
 docker run --rm --network none \
   -v "${abs_dist}:/mnt/dist:ro" \
@@ -63,13 +78,4 @@ docker run --rm --network none \
       -- "$@"
   ' _ "$expected_version" "${VERIFIER_ARGS[@]}"
 
-artifact_name="${MOCK_RUN_ARTIFACT_NAME:-mock-run}"
-{
-  echo "### Mock system test"
-  echo "- Artifact: \`${artifact_name}\`"
-  echo "- Runtime image: \`${IMAGE}\`"
-  echo "- Verifier version: \`${expected_version}\`"
-  echo "- Wheel: \`${wheel_name}\`"
-  echo "- Wheel SHA256: \`${wheel_sha256}\`"
-  echo "- Output: \`${OUT_DIR}\`"
-} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+outcome="pass"

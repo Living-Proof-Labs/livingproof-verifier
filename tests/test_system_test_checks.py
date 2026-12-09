@@ -15,7 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.system_test.checks import verify_installed_version, verify_run_result
+from tools.system_test.checks import (
+    check_installed_dependencies,
+    verify_installed_version,
+    verify_run_result,
+)
 
 
 def _write_mcap(path: Path, *, messages: int) -> None:
@@ -48,11 +52,11 @@ def _make_synthetic_run(
     *,
     version: str = "11.2.1.dev1",
     verdict: str = "PASS",
+    result_file_verdict: str | None = None,
     evaluator_id: str = "mock-evaluator-pass",
     evaluator_verdict: str = "PASS",
     write_eval_file: bool = True,
-    include_observation: bool = True,
-    mcap_messages: int = 1,
+    observation_counts: tuple[int, ...] = (1,),
 ) -> tuple[Path, Path]:
     run_dir = tmp_path / "run"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -66,10 +70,10 @@ def _make_synthetic_run(
     artifacts: list[dict[str, str]] = [
         {"id": "eval-1", "role": "evaluator-result", "path": eval_rel},
     ]
-    if include_observation:
-        obs_rel = "trials/mock-system-test/observation/observations.mcap"
-        _write_mcap(run_dir / obs_rel, messages=mcap_messages)
-        artifacts.append({"id": "obs-1", "role": "observation", "path": obs_rel})
+    for idx, count in enumerate(observation_counts, start=1):
+        obs_rel = f"trials/mock-system-test/observation/observations-{idx}.mcap"
+        _write_mcap(run_dir / obs_rel, messages=count)
+        artifacts.append({"id": f"obs-{idx}", "role": "observation", "path": obs_rel})
 
     doc = {
         "format": "livingproof-run-result/2.0.0",
@@ -89,12 +93,26 @@ def _make_synthetic_run(
     run_json = run_dir / "run.json"
     run_json.write_text(json.dumps(doc), encoding="utf-8")
 
+    rf_verdict = verdict if result_file_verdict is None else result_file_verdict
     result_file = tmp_path / "result.env"
     result_file.write_text(
-        f"run_json={run_json}\nrun_id={doc['id']}\nverdict={verdict}\n",
+        f"run_json={run_json}\nrun_id={doc['id']}\nverdict={rf_verdict}\n",
         encoding="utf-8",
     )
     return run_dir, result_file
+
+
+def test_check_installed_dependencies_flags_broken_verifier_requirements():
+    check_installed_dependencies(pip_check_output="")
+    check_installed_dependencies(
+        pip_check_output="other-pkg 1.0 has requirement foo>=2, but you have foo 1.0."
+    )
+    captured = (
+        "livingproof-verifier 11.3.0 has requirement livingproof-sim>=1.2.0, "
+        "but you have livingproof-sim 1.1.4.\n"
+    )
+    with pytest.raises(AssertionError, match="livingproof-sim>=1.2.0"):
+        check_installed_dependencies(pip_check_output=captured)
 
 
 def test_verify_installed_version_accepts_matching_and_rejects_mismatch():
@@ -126,14 +144,16 @@ def test_verify_run_result_passes_on_valid_mock_run(tmp_path):
 @pytest.mark.parametrize(
     ("kwargs", "expected_error"),
     [
-        ({"verdict": "FAIL"}, "verdict"),
-        ({"verdict": "INCONCLUSIVE"}, "verdict"),
+        ({"verdict": "PASS", "result_file_verdict": "FAIL"}, "Expected result-file verdict"),
+        ({"verdict": "FAIL", "result_file_verdict": "PASS"}, "Expected run verdict"),
+        ({"verdict": "INCONCLUSIVE", "result_file_verdict": "PASS"}, "Expected run verdict"),
         ({"version": "11.2.0"}, "provenance.verifier_version"),
         ({"evaluator_id": "mock-evaluator-fail"}, "mock-evaluator-pass"),
         ({"evaluator_verdict": "FAIL"}, "evaluator 'mock-evaluator-pass' verdict"),
         ({"write_eval_file": False}, "result artifact missing"),
-        ({"include_observation": False}, "observation artifact"),
-        ({"mcap_messages": 0}, "at least 1 MCAP observation message"),
+        ({"observation_counts": ()}, "observation artifact"),
+        ({"observation_counts": (0,)}, "at least 1 MCAP observation message"),
+        ({"observation_counts": (2, 0)}, "observations-2.mcap"),
     ],
 )
 def test_verify_run_result_rejects_broken_runs(tmp_path, kwargs, expected_error):

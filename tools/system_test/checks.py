@@ -14,6 +14,34 @@ from typing import Any
 from mcap.reader import make_reader
 
 
+def check_installed_dependencies(
+    package: str = "livingproof-verifier",
+    *,
+    pip_check_output: str | None = None,
+) -> None:
+    """Fail with a clear message if ``pip check`` reports broken requirements for ``package``."""
+    if pip_check_output is None:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "check"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return
+        pip_check_output = proc.stdout + proc.stderr
+    prefix = package.lower()
+    matching = [
+        line.strip()
+        for line in pip_check_output.splitlines()
+        if line.strip() and prefix in line.lower()
+    ]
+    if matching:
+        raise AssertionError(
+            f"Incompatible dependencies for {package} in runtime image: " + "; ".join(matching)
+        )
+
+
 def verify_installed_version(
     expected_version: str,
     *,
@@ -140,7 +168,6 @@ def verify_run_result(
     if not obs_artifacts:
         raise AssertionError("Expected at least one observation artifact in run.json.")
 
-    total_messages = 0
     for obs in obs_artifacts:
         obs_rel = obs.get("path")
         if not obs_rel or not isinstance(obs_rel, str):
@@ -148,17 +175,21 @@ def verify_run_result(
         obs_path = run_dir / obs_rel
         if not obs_path.is_file():
             raise AssertionError(f"Observation MCAP file missing at {obs_path}.")
-        total_messages += _count_mcap_messages(obs_path)
-    if total_messages < 1:
-        raise AssertionError(
-            f"Expected at least 1 MCAP observation message in {run_dir}, found {total_messages}."
-        )
+        count = _count_mcap_messages(obs_path)
+        if count < 1:
+            raise AssertionError(
+                f"Expected at least 1 MCAP observation message in {obs_path}, found {count}."
+            )
 
     return doc
 
 
 def _run_checked(cmd: list[str]) -> None:
-    subprocess.run(cmd, check=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip().replace("\n", " | ")
+        suffix = f": {detail}" if detail else ""
+        raise SystemExit(f"Command {subprocess.list2cmdline(cmd)} exited {proc.returncode}{suffix}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -188,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
             str(wheels[0]),
         ]
     )
+    check_installed_dependencies()
     verify_installed_version(args.expected_version)
 
     import livingproof_evaluator_mock as mock_eval
