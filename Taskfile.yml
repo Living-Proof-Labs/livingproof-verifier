@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 version: "3"
 
+vars:
+  # renovate: runtime-image
+  LIVINGPROOF_RUNTIME_IMAGE: 'ghcr.io/living-proof-labs/livingproof:4.7.1@sha256:078b696eb5213d402cd91b21dfb0ec1c6aab12b83e813437f9cf260f2dc13bd5'
+
 tasks:
   setup:
     desc: Sync locked dependencies into the project environment
@@ -21,6 +25,24 @@ tasks:
     cmds:
       - task: check
       - task: test
+  package:
+    desc: Build wheel, source archive, and verified SHA256SUMS into dist/
+    cmds:
+      - rm -rf dist
+      - env -u SETUPTOOLS_SCM_PRETEND_VERSION uv sync --locked --no-python-downloads
+      - .venv/bin/python -m build --outdir dist --no-isolation
+      - sh -c 'cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS && sha256sum --strict -c SHA256SUMS'
+  system:mock:run:
+    desc: Run the mock system test against a pre-built wheel in dist/
+    env:
+      LIVINGPROOF_RUNTIME_IMAGE: '{{.LIVINGPROOF_RUNTIME_IMAGE}}'
+    cmds:
+      - ./tools/system-test-mock.sh
+  system:mock:
+    desc: Build the package and run the mock system test in the runtime image
+    cmds:
+      - task: package
+      - task: system:mock:run
   manual:setup:
     desc: Install hash-locked manual tools in an isolated environment
     cmds:
