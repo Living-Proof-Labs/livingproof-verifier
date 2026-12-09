@@ -327,8 +327,12 @@ def _run_trial(
         try:
             sim.stop()
         except Exception as stop_exc:
+            # An interrupt has no message of its own, so name what happened instead.
+            lead = str(failure).rstrip(".") or (
+                f"Simulator {sim_name!r} was interrupted ({type(failure).__name__})"
+            )
             raise VerificationExecutionError(
-                f"{failure} Simulator {sim_name!r} stop() then also failed: {stop_exc}"
+                f"{lead}; simulator {sim_name!r} stop() then also failed: {stop_exc}"
             ) from stop_exc
         raise
     try:

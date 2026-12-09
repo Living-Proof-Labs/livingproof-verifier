@@ -832,6 +832,8 @@ SPY_SIM = textwrap.dedent(
             mode = os.environ.get("SPY_SIM_MODE", "")
             if mode in ("raise-run", "raise-run-and-stop"):
                 raise RuntimeError("run exploded")
+            if mode == "interrupt-run-and-stop":
+                raise KeyboardInterrupt
             if mode == "bad-run":
                 return {"step": 0}
             if mode == "bad-item":
@@ -845,7 +847,7 @@ SPY_SIM = textwrap.dedent(
         def stop(self):
             EVENTS.append("stop")
             mode = os.environ.get("SPY_SIM_MODE", "")
-            if mode in ("raise-stop", "raise-run-and-stop"):
+            if mode in ("raise-stop", "raise-run-and-stop", "interrupt-run-and-stop"):
                 raise RuntimeError("stop exploded")
 
 
@@ -1237,3 +1239,39 @@ def test_readme_and_help_document_sim():
         assert needle in readme, needle
         assert needle in help_text, needle
     assert "no simulator is involved" not in readme.lower()
+
+
+def test_run_and_stop_failures_are_joined_with_a_separator(workspace, tmp_path, monkeypatch):
+    _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    monkeypatch.setenv("SPY_SIM_MODE", "raise-run-and-stop")
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result)
+    assert result.stderr == (
+        "Error: Simulator 'spy' run() failed: run exploded; "
+        "simulator 'spy' stop() then also failed: stop exploded\n"
+    )
+
+
+def test_interrupt_then_failing_stop_has_a_non_empty_lead(workspace, tmp_path, monkeypatch):
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    monkeypatch.setenv("SPY_SIM_MODE", "interrupt-run-and-stop")
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result)
+    assert spy.EVENTS == ["setup", "run", "stop"]
+    assert result.stderr == (
+        "Error: Simulator 'spy' was interrupted (KeyboardInterrupt); "
+        "simulator 'spy' stop() then also failed: stop exploded\n"
+    )
+    assert "  " not in result.stderr
+    assert not workspace["out"].exists()
+
+
+def test_help_epilog_has_no_stray_blank_lines():
+    output = _runner().invoke(verify, ["run", "--help"]).output
+    lines = output.splitlines()
+    # Click consumes one \b marker per paragraph; a doubled one is printed as a literal
+    # backspace on its own indented line.
+    assert "\b" not in output
+    assert [n for n, line in enumerate(lines) if line and not line.strip(" \b")] == []
+    # Paragraphs are separated by exactly one empty line.
+    assert "\n\n\n" not in output
