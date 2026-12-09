@@ -5,8 +5,9 @@
 full SHA followed by a comment. The comment must name what that SHA is:
 
 - ``# vX.Y.Z``: a livingproof release at or after v4.8.3, the first whose system-test.yml
-  works for an external caller (livingproof PR 308). With ``--resolve-tags`` the tag is
-  looked up through the GitHub API (annotated tags are peeled) and must point at the SHA.
+  works for an external caller (livingproof PR 308). The tag must be recorded in
+  ``RELEASED_PINS`` with that SHA, and with ``--resolve-tags`` it is also looked up through
+  the GitHub API (annotated tags are peeled) and must point at the SHA.
 - anything else: the SHA must be listed in ``UNRELEASED_PINS`` with exactly that comment,
   and the job must carry the ``UNRELEASED PIN`` re-pin note.
 
@@ -32,8 +33,11 @@ SYSTEM_TEST = f"{REPO}/.github/workflows/system-test.yml"
 FLOOR = (4, 8, 3)
 # Unreleased livingproof commits allowed as a pin, with the comment that must follow them.
 # Each is reviewed against livingproof history; drop the entry once a release replaces it.
-UNRELEASED_PINS = {
-    "54a434d3bb146ca5f02e3ffbbbb0ab1071de392d": "unreleased livingproof main (PR 308)",
+UNRELEASED_PINS: dict[str, str] = {}
+# livingproof release tags and the commit each was checked to point at. Add the new tag
+# here when re-pinning; CI's --resolve-tags confirms it against GitHub.
+RELEASED_PINS = {
+    "v4.8.3": "eeba94c8e942e598d8068298e3e3aa099e013594",
 }
 
 Resolver = Callable[[str], str]
@@ -64,6 +68,11 @@ def pin_problems(text: str, resolve: Resolver | None = None) -> list[str]:
         problems = []
         if tuple(map(int, release.groups())) < FLOOR:
             problems.append(f"{comment} is older than v{'.'.join(map(str, FLOOR))}")
+        recorded = RELEASED_PINS.get(comment)
+        if recorded is None:
+            problems.append(f"{comment} is not a recorded release in RELEASED_PINS")
+        elif recorded != sha:
+            problems.append(f"{comment} is recorded as {recorded}, not {sha}")
         if resolve is not None:
             try:
                 tagged = resolve(comment)

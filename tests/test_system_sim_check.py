@@ -325,7 +325,8 @@ def test_release_workflow_grants_what_the_nested_system_test_needs():
 
 # --- the system-test.yml pin -----------------------------------------------------------
 
-UNRELEASED = "54a434d3bb146ca5f02e3ffbbbb0ab1071de392d"
+UNRELEASED = "54a434d3bb146ca5f02e3ffbbbb0ab1071de392d"  # livingproof main at PR 308
+RELEASED = "eeba94c8e942e598d8068298e3e3aa099e013594"  # livingproof v4.8.3
 OTHER = "76ba0f2a9eb5021897765d28b862b12e35627ce3"  # livingproof v4.8.1
 
 
@@ -343,8 +344,9 @@ def test_system_test_pin_and_comment_agree():
     [
         ("fix/system-test-composite-action", "not a full SHA"),
         (f"{OTHER} # unreleased livingproof main (PR 308)", "not a recorded unreleased pin"),
-        (f"{UNRELEASED} # unreleased livingproof main", "must be commented"),
         (f"{OTHER} # v4.8.1", "older than v4.8.3"),
+        (f"{UNRELEASED} # v4.8.3", f"v4.8.3 is recorded as {RELEASED}"),
+        (f"{RELEASED} # v4.9.0", "v4.9.0 is not a recorded release"),
     ],
 )
 def test_a_pin_that_does_not_match_its_comment_fails(ref, problem):
@@ -352,18 +354,30 @@ def test_a_pin_that_does_not_match_its_comment_fails(ref, problem):
     assert any(problem in item for item in problems), problems
 
 
-def test_an_unreleased_pin_needs_the_re_pin_note():
-    text = VERIFY.read_text(encoding="utf-8").replace("UNRELEASED PIN", "PIN")
-    assert "an unreleased pin needs the UNRELEASED PIN re-pin note" in pin.pin_problems(text)
+def test_the_pin_is_the_v4_8_3_release():
+    sha, comment, _ = pin.pin_line(VERIFY.read_text(encoding="utf-8"))
+    assert (sha, comment) == (RELEASED, "v4.8.3")
+
+
+def test_an_unreleased_pin_needs_its_recorded_comment_and_re_pin_note(monkeypatch):
+    monkeypatch.setattr(pin, "UNRELEASED_PINS", {UNRELEASED: "unreleased livingproof main"})
+    text = _repin(VERIFY.read_text(encoding="utf-8"), f"{UNRELEASED} # unreleased livingproof main")
+    assert pin.pin_problems(text) == ["an unreleased pin needs the UNRELEASED PIN re-pin note"]
+    noted = text.replace(
+        f"    uses: {pin.SYSTEM_TEST}@",
+        f"    # UNRELEASED PIN: Re-pin to the v4.8.3 release.\n    uses: {pin.SYSTEM_TEST}@",
+    )
+    assert pin.pin_problems(noted) == []
+    wrong = _repin(text, f"{UNRELEASED} # unreleased")
+    assert any("must be commented" in item for item in pin.pin_problems(wrong))
 
 
 def test_a_release_pin_must_be_the_commit_its_tag_resolves_to():
-    tags = {"v4.8.3": UNRELEASED}
     text = VERIFY.read_text(encoding="utf-8")
-    assert pin.pin_problems(_repin(text, f"{UNRELEASED} # v4.8.3"), tags.__getitem__) == []
-    problems = pin.pin_problems(_repin(text, f"{OTHER} # v4.8.3"), tags.__getitem__)
-    assert problems == [f"v4.8.3 is {UNRELEASED}, but system-test.yml is pinned to {OTHER}"]
-    missing = pin.pin_problems(_repin(text, f"{OTHER} # v4.9.0"), tags.__getitem__)
+    assert pin.pin_problems(text, {"v4.8.3": RELEASED}.__getitem__) == []
+    moved = pin.pin_problems(text, {"v4.8.3": OTHER}.__getitem__)
+    assert moved == [f"v4.8.3 is {OTHER}, but system-test.yml is pinned to {RELEASED}"]
+    missing = pin.pin_problems(text, {}.__getitem__)
     assert missing and missing[0].startswith("cannot resolve")
 
 

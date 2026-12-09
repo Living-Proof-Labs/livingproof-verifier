@@ -109,9 +109,7 @@ jobs:
     name: system-test (verifier candidate)
     needs: [package-candidate]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
-    # UNRELEASED PIN: livingproof main at the PR 308 merge, before v4.8.3 is tagged.
-    # Re-pin to the v4.8.3 (or later) release's full SHA with a "# v4.8.3" comment before merge.
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@54a434d3bb146ca5f02e3ffbbbb0ab1071de392d # unreleased livingproof main (PR 308)
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@eeba94c8e942e598d8068298e3e3aa099e013594 # v4.8.3
     permissions:
       contents: read
       actions: read
