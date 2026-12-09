@@ -24,7 +24,7 @@ Every option can also come from an environment variable: `LIVINGPROOF_VERIFIER_C
 
 CI runs the end-to-end mock system test through livingproof's shared `system-test.yml` workflow (the `system-test-mock` job). It installs this pull request's candidate wheel into the pinned Living Proof runtime image and runs the verifier through verify-action with the built-in `mock` robot **and the `mock` simulator** (`--robot mock --sim mock`). It does this for three cases, `pass`, `fail` and `advisory`, and checks each verdict, the verifier version, the MCAP observations and the simulator's provenance.
 
-The `system-test-sim-evidence` job then downloads every case's results and runs `tools/check_system_sim.py` on them. The job fails, naming what is missing, unless each `run.json` has `provenance.simulator.name == "mock"` with a version and entry point, and lists `trials/<trial>/observation/sim-observations.mcap` with a matching sha256. That MCAP must hold `/sim/observation` messages, and the first must echo the fixture world (`hallway-open`). The job summary shows the simulator's name, version and entry point, the sim artifact's path and sha256, and the message count. Neither job is a required check yet.
+The `system-test-sim-evidence` job then downloads every case's results and runs `tools/check_system_sim.py` on them. Each case (`pass`, `fail`, `advisory`) must be in its own results artifact, holding exactly one `run.json` that records that case's verdict (PASS, FAIL or INCONCLUSIVE). The job fails, naming what is missing, unless each `run.json` also has `provenance.simulator.name == "mock"` with a version and entry point, and lists `trials/<trial>/observation/sim-observations.mcap` with a matching sha256. That MCAP must hold `/sim/observation` messages, and the first must echo the fixture world (`hallway-open`). The job summary shows the simulator's name, version and entry point, the sim artifact's path and sha256, and the message count. Both jobs are required: the `Repository verification gate` lists them in `needs` and `required-jobs`, so a failing mock run or a missing simulator blocks the merge. The `verify` job also runs `tools/check_workflow_pin.py --resolve-tags`, which fails unless the pinned `system-test.yml` SHA is the commit its `# vX.Y.Z` comment's tag points at, or is a recorded unreleased pin carrying a re-pin note.
 
 Each case's results are uploaded as `verifier-candidate-results-<case>-<run-id>-<attempt>` (retained for 14 days):
 
@@ -39,7 +39,9 @@ To check downloaded results yourself:
 
 ```bash
 gh run download <run-id> -R Living-Proof-Labs/livingproof-verifier -p 'verifier-candidate-results-*' -D system-test-results
-uv run python tools/check_system_sim.py --simulator mock --world-id hallway-open system-test-results
+uv run python tools/check_system_sim.py --simulator mock --world-id hallway-open \
+  --artifact-prefix verifier-candidate-results \
+  --case pass=PASS --case fail=FAIL --case advisory=INCONCLUSIVE system-test-results
 ```
 
 ## Scope
