@@ -135,6 +135,7 @@ LOOP_SIM = textwrap.dedent(
         def run_with_robot(self, trial, robot):
             EVENTS.append("run_with_robot")
             LOOPS.append((trial, robot))
+            robot.model()  # a simulator may ask for the model again; the robot is asked once
             mode = os.environ.get("LOOP_SIM_MODE", "")
             observations = [SimulationObservation(step=0, time_s=0.0, values={"targets": {}})]
             if mode == "no-control":
@@ -557,6 +558,23 @@ def test_duration_needs_both_a_robot_and_a_simulator(workspace, plugins, robot, 
     _run(workspace, robot, sim, duration_s=1.0)
     assert plugins["ctl"].CALLS == [] and plugins["ctl"].MODELS == []
     assert plugins["loop"].LOOPS == []
+
+
+# --- dependency floors ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["livingproof-sim", "livingproof-robot"])
+def test_the_released_closed_loop_contracts_are_the_floor_and_the_lock(name):
+    import re
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    (spec,) = [d for d in project["project"]["dependencies"] if d.startswith(name)]
+    floor = tuple(int(x) for x in re.fullmatch(rf"{name}>=(\d+)\.(\d+)\.(\d+)", spec).groups())
+    assert floor >= (1, 3, 0), spec  # ControlledSimulator and ControllableRobot are 1.3.0
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    (locked,) = [p for p in lock["package"] if p["name"] == name]
+    assert tuple(int(x) for x in locked["version"].split(".")[:3]) >= (1, 3, 0)
 
 
 # --- docs -------------------------------------------------------------------------------------
