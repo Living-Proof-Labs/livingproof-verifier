@@ -116,6 +116,7 @@ jobs:
           if-no-files-found: error
   system-test-mock:
     needs: [package-candidate]
+    if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

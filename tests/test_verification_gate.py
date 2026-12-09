@@ -23,6 +23,8 @@ GATE_NAME = "Repository verification gate"
 GATE_JOBS = ["verify", "manual", "release-candidate", "system-test-mock"]
 GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2"
 GATE_INPUTS = ["needs", "required-jobs", "allowed-skips"]
+MOCK_JOB_ID = "system-test-mock"
+MOCK_JOB_IF = "${{ !cancelled() && needs.package-candidate.result == 'success' }}"
 ALLOWED_SKIPS = {
     "push": ["release-candidate"],
     "workflow_dispatch": ["release-candidate"],
@@ -163,6 +165,12 @@ def workflow_gate_problems(text: str) -> list[str]:
     ):
         add("inline-gate")
 
+    mock = _jobs(text).get(MOCK_JOB_ID)
+    if mock is None or _value(mock, "if") != MOCK_JOB_IF:
+        # release-candidate is skipped in the merge queue; without this
+        # condition GitHub skips the mock test and the gate rejects the merge.
+        add("mock-skipped")
+
     if (
         _job_list(_value(body, "needs")) != GATE_JOBS
         or _job_list(_input(body, "required-jobs")) != GATE_JOBS
@@ -201,6 +209,10 @@ def _change_job_list(text: str) -> str:
     )
 
 
+def _drop_mock_condition(text: str) -> str:
+    return text.replace(f"    if: {MOCK_JOB_IF}\n", "", 1)
+
+
 def test_repository_verification_gate_uses_the_shared_action():
     problems = workflow_gate_problems(WORKFLOW.read_text(encoding="utf-8"))
     assert problems == []
@@ -212,6 +224,7 @@ def test_repository_verification_gate_uses_the_shared_action():
         pytest.param(_restore_inline_gate, "inline-gate", id="inline-gate"),
         pytest.param(_rename_gate_job, "job-name", id="job-name"),
         pytest.param(_change_job_list, "job-list", id="job-list"),
+        pytest.param(_drop_mock_condition, "mock-skipped", id="mock-skipped"),
     ],
 )
 def test_reverted_verification_gate_is_rejected(mutate: Callable[[str], str], problem: str):
