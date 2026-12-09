@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from livingproof_results import ROLE_OBSERVATION, Artifact, RunWriter, save_run
+from livingproof_results.run import default_layout
 from livingproof_robot import (
     Robot,
     RobotCapability,
@@ -218,6 +219,21 @@ def _aggregate_verdict(verdicts: list[str]) -> str:
     if all(v == "PASS" for v in verdicts):
         return "PASS"
     return "INCONCLUSIVE"
+
+
+def _check_trial_name(trial_name: str, manifest_path: Path) -> None:
+    """Refuse a trial name the run writer would refuse, before any robot or simulator runs.
+
+    The first file a run records is the evidence manifest under the trial, so this asks
+    livingproof-results' own ``default_layout`` for that path, the same check ``RunWriter``
+    makes, and fails with the message recording it would give.
+    """
+    try:
+        default_layout(manifest_path.name, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+    except ValueError as exc:
+        raise VerificationExecutionError(
+            f"Cannot record {manifest_path.name!r} as {ROLE_EVIDENCE_MANIFEST!r}: {exc}"
+        ) from exc
 
 
 def _resolve_robot(name: str) -> Robot:
@@ -487,6 +503,7 @@ def run_verification(
     if not manifest_path.is_file():
         raise VerificationExecutionError(f"Evidence manifest not found: {manifest_path}")
     _load_json(manifest_path, "evidence manifest")
+    _check_trial_name(trial_name, manifest_path)
 
     optional_paths: dict[str, str | None] = {
         "media_dir": None,
