@@ -1191,6 +1191,75 @@ def test_invalid_trial_world_exits_1_before_the_sim_is_set_up(
     assert not workspace["out"].exists()
 
 
+INVALID_TRIAL_NAMES = ["../evil", "..", ".", "a/b", "a\\b"]
+
+
+def _with_trial_name(workspace: dict, name: str) -> dict:
+    config = json.loads(Path(workspace["config"]).read_text(encoding="utf-8"))
+    config["trial"]["name"] = name
+    Path(workspace["config"]).write_text(json.dumps(config), encoding="utf-8")
+    return workspace
+
+
+def _writer_refusal(tmp_path: Path, name: str) -> str:
+    """The message the run writer itself gives for recording the manifest under ``name``."""
+    from livingproof_results import RunWriter
+
+    manifest = tmp_path / "writer-probe" / "manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError) as refused:
+        RunWriter(tmp_path / "writer-probe" / "run").add_file(
+            manifest, "evidence-manifest", trial=name
+        )
+    return f"Cannot record 'manifest.json' as 'evidence-manifest': {refused.value}"
+
+
+@pytest.mark.parametrize("name", INVALID_TRIAL_NAMES)
+def test_invalid_trial_name_never_reaches_the_simulator(workspace, tmp_path, monkeypatch, name):
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    _with_trial_name(workspace, name)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result, "Cannot record 'manifest.json'", repr(name))
+    assert spy.EVENTS == []
+    assert spy.SETUP == []
+    assert not workspace["out"].exists()
+
+
+@pytest.mark.parametrize("name", INVALID_TRIAL_NAMES)
+def test_invalid_trial_name_exits_1_like_the_writer_before_the_robot_runs(
+    workspace, tmp_path, monkeypatch, name
+):
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.delenv("SPY_MODE", raising=False)
+    import spy_robot
+
+    _with_trial_name(workspace, name)
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    result = _run(*_drive_args(workspace), "--robot", "spy", "--result-file", str(result_file))
+    _assert_execution_failure(result)
+    assert result.stderr == f"Error: {_writer_refusal(tmp_path, name)}\n"
+    assert [n for n in spy_robot.CALLS if n != "__class__"] == []
+    assert not workspace["out"].exists()
+    assert not result_file.exists()
+
+
+@pytest.mark.parametrize("name", ["trial-1", "Trial With Spaces", "v1.2", "..x", "\u00e9t\u00e9"])
+def test_valid_trial_name_still_reaches_setup_and_runs(workspace, tmp_path, monkeypatch, name):
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    _with_trial_name(workspace, name)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    assert result.exit_code == 0, result.stderr
+    assert spy.SETUP == [{"trial": name, "world": None, "robot": None}]
+    assert spy.EVENTS == ["setup", "run", "stop"]
+    run_dir, document = _one_run(workspace["out"])
+    assert document["trial"]["name"] == name
+    (artifact,) = _sim_artifacts(document)
+    assert artifact["path"] == f"trials/{name}/observation/sim-observations.mcap"
+    verify_run(run_dir)
+
+
 def test_trial_world_is_ignored_without_sim(workspace):
     _with_world(workspace, "not-checked-without-a-simulator")
     result = _run(*_drive_args(workspace))
