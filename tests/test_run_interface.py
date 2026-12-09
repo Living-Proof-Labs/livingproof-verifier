@@ -94,13 +94,22 @@ def test_help_shows_full_interface(prog_name):
     result = _runner().invoke(verify, ["run", "--help"], prog_name=prog_name)
     assert result.exit_code == 0
     assert f"Usage: {prog_name} run" in result.output
-    options = ["--config", "--output", "--evaluator", "--scenario", "--robot", "--result-file"]
+    options = [
+        "--config",
+        "--output",
+        "--evaluator",
+        "--scenario",
+        "--robot",
+        "--sim",
+        "--result-file",
+    ]
     positions = [result.output.index(f"  {opt} ") for opt in options]
     assert positions == sorted(positions), "options are documented in interface order"
     for opt in options:
         assert f"LIVINGPROOF_VERIFIER_{opt[2:].upper().replace('-', '_')}" in result.output
     assert result.output.count("not wired yet") == 1
     assert "load_robot" in result.output
+    assert "load_sim" in result.output
     assert "Exit codes:" in result.output
 
 
@@ -792,3 +801,439 @@ def test_no_robot_records_no_observation(workspace, robot):
     run_dir, document = _one_run(workspace["out"])
     assert _observation_artifacts(document) == []
     assert list(run_dir.rglob("*.mcap")) == []
+
+
+# --- Simulator (--sim) ---------------------------------------------------------------------
+
+WORLD = {"id": "iface-world", "version": "2.0.0"}
+
+SPY_SIM = textwrap.dedent(
+    """\
+    import os
+
+    from livingproof_sim import SimulationObservation
+
+    EVENTS = []
+    SETUP = []
+    RUNS = []
+    BUILT = 0
+
+
+    class SpySimulator:
+        def setup(self, config):
+            EVENTS.append("setup")
+            SETUP.append(config)
+            if os.environ.get("SPY_SIM_MODE") == "raise-setup":
+                raise RuntimeError("setup exploded")
+
+        def run(self, trial):
+            EVENTS.append("run")
+            RUNS.append(trial)
+            mode = os.environ.get("SPY_SIM_MODE", "")
+            if mode in ("raise-run", "raise-run-and-stop"):
+                raise RuntimeError("run exploded")
+            if mode == "bad-run":
+                return {"step": 0}
+            if mode == "bad-item":
+                return [{"step": 0, "time_s": 0.0, "values": {}}]
+            return [
+                SimulationObservation(step=0, time_s=0.5, values={"spy": True}),
+                SimulationObservation(step=1, time_s=1.0, values={"spy": "done"}),
+                SimulationObservation(step=2, time_s=1.5, values={}),
+            ]
+
+        def stop(self):
+            EVENTS.append("stop")
+            mode = os.environ.get("SPY_SIM_MODE", "")
+            if mode in ("raise-stop", "raise-run-and-stop"):
+                raise RuntimeError("stop exploded")
+
+
+    def build():
+        global BUILT
+        BUILT += 1
+        return SpySimulator()
+    """
+)
+
+
+def _register_spy_sim(directory: Path, monkeypatch: pytest.MonkeyPatch):
+    """Install a spy simulator through real entry-point metadata on ``sys.path``."""
+    directory.mkdir(parents=True, exist_ok=True)
+    dist = directory / "spy_sim-0.0.7.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: spy-sim\nVersion: 0.0.7\n", encoding="utf-8"
+    )
+    (dist / "entry_points.txt").write_text(
+        "[livingproof.sims]\nspy = spy_sim:build\n", encoding="utf-8"
+    )
+    (directory / "spy_sim.py").write_text(SPY_SIM, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(directory))
+    sys.modules.pop("spy_sim", None)
+    monkeypatch.delenv("SPY_SIM_MODE", raising=False)
+    import spy_sim
+
+    return spy_sim
+
+
+def _with_world(workspace: dict, world=WORLD) -> dict:
+    config = json.loads(Path(workspace["config"]).read_text(encoding="utf-8"))
+    config["trial"]["world"] = world
+    Path(workspace["config"]).write_text(json.dumps(config), encoding="utf-8")
+    return workspace
+
+
+def _sim_artifacts(document: dict) -> list[dict]:
+    return [
+        artifact
+        for artifact in _observation_artifacts(document)
+        if artifact["path"].endswith("/sim-observations.mcap")
+    ]
+
+
+def _robot_artifacts(document: dict) -> list[dict]:
+    return [
+        artifact
+        for artifact in _observation_artifacts(document)
+        if artifact["path"].endswith("/observations.mcap")
+        and not artifact["path"].endswith("/sim-observations.mcap")
+    ]
+
+
+def test_sim_option_keeps_its_name_and_envvar():
+    sim = next(param for param in run_command.params if "--sim" in param.opts)
+    assert sim.name == "sim"
+    assert list(sim.opts) == ["--sim"]
+    assert sim.envvar == "LIVINGPROOF_VERIFIER_SIM"
+    assert not sim.required
+
+
+def test_robot_mock_with_sim_mock_records_simulator_and_both_mcaps(workspace):
+    from importlib.metadata import version as dist_version
+
+    from livingproof_sim import describe_sim
+
+    _with_world(workspace)
+    result = _run(*_drive_args(workspace), "--robot", "mock", "--sim", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    trial = _trial_name(workspace)
+    info = describe_sim("mock")
+    assert document["provenance"]["simulator"] == {
+        "name": "mock",
+        "distribution": "livingproof-sim",
+        "version": dist_version("livingproof-sim"),
+        "entry_point": info.entry_point,
+    }
+    (sim_artifact,) = _sim_artifacts(document)
+    assert sim_artifact["path"] == f"trials/{trial}/observation/sim-observations.mcap"
+    assert sim_artifact["trial"] == trial
+    assert sim_artifact["media_type"] == "application/x-mcap"
+    assert sim_artifact["sha256"] == _sha256(run_dir / sim_artifact["path"])
+    (robot_artifact,) = _robot_artifacts(document)
+    assert robot_artifact["path"] == f"trials/{trial}/observation/observations.mcap"
+    assert len(_observation_artifacts(document)) == 2
+    verify_run(run_dir)
+    assert_conforms(workspace["out"])
+    assert_conforms(run_dir)
+
+
+def test_sim_mcap_has_one_message_per_mock_observation_with_the_world(workspace):
+    from livingproof_sim import FakeSimulator
+
+    _with_world(workspace)
+    result = _run(*_drive_args(workspace), "--sim", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    (artifact,) = _sim_artifacts(document)
+    messages = _read_observation_messages(run_dir / artifact["path"])
+    expected_sim = FakeSimulator()
+    expected_sim.setup({"world": WORLD})
+    expected = expected_sim.run({"name": _trial_name(workspace)})
+    assert len(expected) == 2
+    assert [_payload(message) for _schema, _channel, message in messages] == [
+        {"step": item.step, "time_s": item.time_s, "values": item.values} for item in expected
+    ]
+    assert _payload(messages[0][2])["values"]["world"] == WORLD
+    for (schema, channel, message), item in zip(messages, expected, strict=True):
+        assert channel.topic == "/sim/observation"
+        assert schema.name == "livingproof.SimulationObservation"
+        assert message.log_time == round(item.time_s * 1_000_000_000)
+        assert message.publish_time == message.log_time
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_sim_alone_works_without_a_robot(workspace, via_env):
+    args = _drive_args(workspace)
+    env = {"LIVINGPROOF_VERIFIER_SIM": "mock"} if via_env else None
+    if not via_env:
+        args += ["--sim", "mock"]
+    result = _run(*args, env=env)
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    assert document["provenance"]["simulator"]["name"] == "mock"
+    assert len(_sim_artifacts(document)) == 1
+    assert _robot_artifacts(document) == []
+    messages = _read_observation_messages(run_dir / _sim_artifacts(document)[0]["path"])
+    assert _payload(messages[0][2])["values"]["world"] is None
+    verify_run(run_dir)
+
+
+def test_robot_alone_writes_no_simulator(workspace):
+    result = _run(*_drive_args(workspace), "--robot", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    assert "simulator" not in document["provenance"]
+    assert _sim_artifacts(document) == []
+    assert not list(run_dir.rglob("sim-observations.mcap"))
+    assert len(_robot_artifacts(document)) == 1
+
+
+def test_no_sim_leaves_the_run_unchanged(workspace, monkeypatch):
+    loaded: list[str] = []
+    monkeypatch.setattr(
+        "livingproof_verifier.runner.load_sim", lambda name: loaded.append(name) or None
+    )
+    result = _run(*_drive_args(workspace))
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    assert loaded == []
+    assert "simulator" not in document["provenance"]
+    assert {artifact["role"] for artifact in document["artifacts"]} == {
+        "evaluator-result",
+        "evidence-manifest",
+    }
+    assert not list(run_dir.rglob("*.mcap"))
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_empty_sim_is_unset(workspace, tmp_path, monkeypatch, via_env):
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    loaded: list[str] = []
+    real = verifier_runner.load_sim
+
+    def track(name):
+        loaded.append(name)
+        return real(name)
+
+    monkeypatch.setattr("livingproof_verifier.runner.load_sim", track)
+    args = _drive_args(workspace)
+    env = {"LIVINGPROOF_VERIFIER_SIM": ""} if via_env else None
+    if not via_env:
+        args += ["--sim", ""]
+    result = _run(*args, env=env)
+    assert result.exit_code == 0, result.stderr
+    _run_dir, document = _one_run(workspace["out"])
+    assert loaded == []
+    assert spy.BUILT == 0
+    assert "simulator" not in document["provenance"]
+    assert _sim_artifacts(document) == []
+
+
+def test_sim_env_var_gives_the_same_run_as_the_flag(workspace, tmp_path):
+    _with_world(workspace)
+    docs = []
+    for name, env, extra in (
+        ("flag", None, ["--sim", "mock"]),
+        ("env", {"LIVINGPROOF_VERIFIER_SIM": "mock"}, []),
+    ):
+        out = tmp_path / name
+        args = _drive_args(workspace)
+        args[args.index(str(workspace["out"]))] = str(out)
+        result = _run(*args, *extra, env=env)
+        assert result.exit_code == 0, result.stderr
+        _run_dir, document = _one_run(out)
+        (artifact,) = _sim_artifacts(document)
+        docs.append((document["provenance"]["simulator"], artifact["path"], artifact["sha256"]))
+    assert docs[0] == docs[1]
+
+
+def test_sim_flag_beats_its_env_var(workspace, tmp_path, monkeypatch):
+    _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy", env={"LIVINGPROOF_VERIFIER_SIM": "mock"})
+    assert result.exit_code == 0, result.stderr
+    assert _one_run(workspace["out"])[1]["provenance"]["simulator"]["name"] == "spy"
+
+
+@pytest.mark.parametrize("with_robot", [True, False])
+def test_spy_sim_is_delegated_to_in_order(workspace, tmp_path, monkeypatch, with_robot):
+    _with_world(workspace)
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    args = [*_drive_args(workspace), "--sim", "spy"]
+    if with_robot:
+        _register_spy(tmp_path / "spy", monkeypatch)
+        monkeypatch.delenv("SPY_MODE", raising=False)
+        import spy_robot
+
+        original = spy_robot.SpyRobot.observe
+
+        def observe(self):
+            spy.EVENTS.append("observe")
+            return original(self)
+
+        monkeypatch.setattr(spy_robot.SpyRobot, "observe", observe)
+        args += ["--robot", "spy"]
+    result = _run(*args)
+    assert result.exit_code == 0, result.stderr
+    trial = _trial_name(workspace)
+    assert spy.BUILT == 1
+    assert spy.SETUP == [{"trial": trial, "world": WORLD, "robot": "spy" if with_robot else None}]
+    assert spy.RUNS == [{"name": trial}]
+    expected = ["setup", "observe", "run", "stop"] if with_robot else ["setup", "run", "stop"]
+    assert spy.EVENTS == expected
+    if with_robot:
+        # The robot is driven only through its own contract: it never sees the simulator.
+        assert [n for n in spy_robot.CALLS if n != "__class__"] == ["capabilities", "observe"]
+    run_dir, document = _one_run(workspace["out"])
+    assert document["provenance"]["simulator"] == {
+        "name": "spy",
+        "distribution": "spy-sim",
+        "version": "0.0.7",
+        "entry_point": "spy_sim:build",
+    }
+    (artifact,) = _sim_artifacts(document)
+    messages = _read_observation_messages(run_dir / artifact["path"])
+    assert [_payload(m)["step"] for _s, _c, m in messages] == [0, 1, 2]
+    verify_run(run_dir)
+
+
+@pytest.mark.parametrize(
+    ("mode", "needles", "events"),
+    [
+        ("raise-setup", ["setup() failed", "setup exploded"], ["setup", "stop"]),
+        ("raise-run", ["run() failed", "run exploded"], ["setup", "run", "stop"]),
+        ("bad-run", ["did not return a list of SimulationObservation"], ["setup", "run", "stop"]),
+        ("bad-item", ["did not return a list of SimulationObservation"], ["setup", "run", "stop"]),
+        ("raise-stop", ["stop() failed", "stop exploded"], ["setup", "run", "stop"]),
+        (
+            "raise-run-and-stop",
+            ["run() failed", "run exploded", "stop() then also failed"],
+            ["setup", "run", "stop"],
+        ),
+    ],
+)
+def test_failing_sim_exits_1_stops_it_and_leaves_output_untouched(
+    workspace, tmp_path, monkeypatch, mode, needles, events
+):
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    first = _run(*_drive_args(workspace))
+    assert first.exit_code == 0, first.stderr
+    before = _snapshot(workspace["out"])
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    monkeypatch.setenv("SPY_SIM_MODE", mode)
+    result = _run(*_drive_args(workspace), "--sim", "spy", "--result-file", str(result_file))
+    _assert_execution_failure(result, "'spy'", *needles)
+    assert spy.EVENTS == events
+    assert _snapshot(workspace["out"]) == before
+    assert not result_file.exists()
+
+
+def test_sim_is_stopped_when_the_robot_drive_raises(workspace, tmp_path, monkeypatch):
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.setenv("SPY_MODE", "raise-observe")
+    result = _run(*_drive_args(workspace), "--robot", "spy", "--sim", "spy")
+    _assert_execution_failure(result, "observe() failed")
+    assert spy.EVENTS == ["setup", "stop"]
+    assert not workspace["out"].exists()
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_unknown_sim_exits_1_lists_simulators_and_writes_nothing(workspace, tmp_path, via_env):
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    args = [*_drive_args(workspace), "--result-file", str(result_file)]
+    env = {"LIVINGPROOF_VERIFIER_SIM": "nope"} if via_env else None
+    if not via_env:
+        args += ["--sim", "nope"]
+    result = _run(*args, env=env)
+    _assert_execution_failure(result, "simulator 'nope'", "Available simulators:", "mock")
+    assert not workspace["out"].exists()
+    assert not result_file.exists()
+
+
+def test_unknown_sim_resolves_before_the_robot_is_driven(workspace, tmp_path, monkeypatch):
+    _register_spy(tmp_path / "spy", monkeypatch)
+    monkeypatch.delenv("SPY_MODE", raising=False)
+    import spy_robot
+
+    result = _run(*_drive_args(workspace), "--robot", "spy", "--sim", "nope")
+    _assert_execution_failure(result, "simulator 'nope'")
+    assert [n for n in spy_robot.CALLS if n != "__class__"] == []
+    assert not workspace["out"].exists()
+
+
+@pytest.mark.parametrize(
+    "world",
+    [
+        "flat",
+        [],
+        {"id": "w"},
+        {"version": "1"},
+        {"id": "", "version": "1"},
+        {"id": "w", "version": ""},
+        {"id": 1, "version": "1"},
+        {"id": "w", "version": "1", "extra": True},
+    ],
+)
+def test_invalid_trial_world_exits_1_before_the_sim_is_set_up(
+    workspace, tmp_path, monkeypatch, world
+):
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    _with_world(workspace, world)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result, "simulator 'spy'", "trial.world")
+    assert spy.EVENTS == []
+    assert not workspace["out"].exists()
+
+
+def test_trial_world_is_ignored_without_sim(workspace):
+    _with_world(workspace, "not-checked-without-a-simulator")
+    result = _run(*_drive_args(workspace))
+    assert result.exit_code == 0, result.stderr
+
+
+def test_bad_sim_observation_time_exits_1(workspace, tmp_path, monkeypatch):
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    from livingproof_sim import SimulationObservation
+
+    monkeypatch.setattr(
+        spy.SpySimulator,
+        "run",
+        lambda self, trial: [SimulationObservation(step=0, time_s=-1.0, values={})],
+    )
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result, "simulator 'spy'", "time_s must be >= 0")
+    assert not workspace["out"].exists()
+
+
+def test_recorded_simulator_is_enforced_by_the_results_schema(workspace):
+    from livingproof_results import load_schema
+
+    simulator = load_schema()["properties"]["provenance"]["properties"]["simulator"]
+    assert simulator["required"] == ["name"]
+    result = _run(*_drive_args(workspace), "--sim", "mock")
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    verify_run(run_dir)
+    document["provenance"]["simulator"]["name"] = "Not A Name"
+    (run_dir / "run.json").write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(RunVerificationError):
+        verify_run(run_dir)
+
+
+def test_readme_and_help_document_sim():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    help_text = _runner().invoke(verify, ["run", "--help"]).output
+    for needle in (
+        "--sim",
+        "LIVINGPROOF_VERIFIER_SIM",
+        "trial.world",
+        "sim-observations.mcap",
+        "provenance.simulator",
+    ):
+        assert needle in readme, needle
+        assert needle in help_text, needle
+    assert "no simulator is involved" not in readme.lower()

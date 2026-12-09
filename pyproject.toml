@@ -12,8 +12,9 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
-    "livingproof-results>=2.2.0",
+    "livingproof-results>=2.6.0",
     "livingproof-robot>=1.2.0",
+    "livingproof-sim>=1.2.0",
     "mcap>=0.0.15",
 ]
 

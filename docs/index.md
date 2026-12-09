@@ -14,6 +14,8 @@ integration.
   [repository overview](../README.md) is the design agreed on 2026-12-07 and is mostly
   not built yet.
 - `--scenario` is accepted but has no effect yet.
+- `--sim` runs a trial through an installed simulator; only the built-in `mock`
+  exists so far, and worlds are passed through, not resolved.
 
 ## First useful action
 

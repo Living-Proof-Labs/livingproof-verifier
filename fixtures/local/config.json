@@ -2,7 +2,11 @@
   "format": "livingproof-verifier-config/1.0.0",
   "trial": {
     "name": "local-fixture-trial",
-    "evidence_manifest": "evidence/manifest.json"
+    "evidence_manifest": "evidence/manifest.json",
+    "world": {
+      "id": "local-fixture-world",
+      "version": "1.0.0"
+    }
   },
   "provenance": {
     "commit": "0000000000000000000000000000000000000000"
