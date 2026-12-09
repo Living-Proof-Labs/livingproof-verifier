@@ -12,8 +12,10 @@ PACKAGE = SRC / "livingproof_verifier"
 # Public names the verifier may import from the livingproof_robot package.
 ALLOWED = frozenset(
     {
+        "ControllableRobot",
         "Robot",
         "RobotCapability",
+        "RobotModel",
         "RobotObservation",
         "RobotResolutionError",
         "load_robot",
@@ -91,6 +93,7 @@ def test_verifier_source_imports_no_concrete_robot():
 # resolver, never a concrete simulator or the provider module behind an entry point.
 SIM_ALLOWED = frozenset(
     {
+        "ControlledSimulator",
         "SimInfo",
         "SimResolutionError",
         "SimulationObservation",
