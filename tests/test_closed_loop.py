@@ -585,6 +585,7 @@ def test_the_released_closed_loop_contracts_are_the_floor_and_the_lock(name):
 def test_readme_and_help_document_the_closed_loop():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     help_text = CliRunner().invoke(verify, ["run", "--help"]).output
+    assert "### Closed loop" in readme
     for needle in ("trial.duration_s", "trial.command", "run_with_robot", "robot_model"):
         assert needle in readme, needle
     for needle in ("trial.duration_s", "run_with_robot"):
