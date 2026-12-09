@@ -127,6 +127,7 @@ jobs:
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate
+      livingproof-ref: fix/system-test-external-caller
   verification-gate:
     name: Repository verification gate
     if: always()
