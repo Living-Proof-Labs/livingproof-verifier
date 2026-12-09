@@ -118,7 +118,7 @@ jobs:
     name: system-test (verifier candidate, not required)
     needs: [package-candidate]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@fix/system-test-external-caller
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@fix/system-test-composite-action
     permissions:
       contents: read
       actions: read
@@ -127,7 +127,6 @@ jobs:
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate
-      livingproof-ref: fix/system-test-external-caller
   verification-gate:
     name: Repository verification gate
     if: always()
