@@ -20,11 +20,10 @@ WORKFLOW = ROOT / ".github/workflows/verify.yml"
 
 GATE_JOB_ID = "verification-gate"
 GATE_NAME = "Repository verification gate"
-GATE_JOBS = ["verify", "manual", "release-candidate", "system-test-mock"]
+GATE_JOBS = ["verify", "manual", "release-candidate"]
 GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2"
 GATE_INPUTS = ["needs", "required-jobs", "allowed-skips"]
 MOCK_JOB_ID = "system-test-mock"
-MOCK_JOB_IF = "${{ !cancelled() && needs.package-candidate.result == 'success' }}"
 ALLOWED_SKIPS = {
     "push": ["release-candidate"],
     "workflow_dispatch": ["release-candidate"],
@@ -165,17 +164,17 @@ def workflow_gate_problems(text: str) -> list[str]:
     ):
         add("inline-gate")
 
-    mock = _jobs(text).get(MOCK_JOB_ID)
-    if mock is None or _value(mock, "if") != MOCK_JOB_IF:
-        # release-candidate is skipped in the merge queue; without this
-        # condition GitHub skips the mock test and the gate rejects the merge.
-        add("mock-skipped")
+    gate_needs = _job_list(_value(body, "needs"))
+    gate_required = _job_list(_input(body, "required-jobs"))
+    if gate_needs != GATE_JOBS or gate_required != GATE_JOBS:
+        add("job-list")
 
     if (
-        _job_list(_value(body, "needs")) != GATE_JOBS
-        or _job_list(_input(body, "required-jobs")) != GATE_JOBS
+        MOCK_JOB_ID not in _jobs(text)
+        or (gate_needs is not None and MOCK_JOB_ID in gate_needs)
+        or (gate_required is not None and MOCK_JOB_ID in gate_required)
     ):
-        add("job-list")
+        add("mock-required")
     return problems
 
 
@@ -203,14 +202,18 @@ def _rename_gate_job(text: str) -> str:
 
 def _change_job_list(text: str) -> str:
     return text.replace(
-        "          required-jobs: verify,manual,release-candidate,system-test-mock\n",
+        "          required-jobs: verify,manual,release-candidate\n",
         "          required-jobs: verify\n",
         1,
     )
 
 
-def _drop_mock_condition(text: str) -> str:
-    return text.replace(f"    if: {MOCK_JOB_IF}\n", "", 1)
+def _require_mock_job(text: str) -> str:
+    return text.replace(
+        "          required-jobs: verify,manual,release-candidate\n",
+        "          required-jobs: verify,manual,release-candidate,system-test-mock\n",
+        1,
+    )
 
 
 def test_repository_verification_gate_uses_the_shared_action():
@@ -224,7 +227,7 @@ def test_repository_verification_gate_uses_the_shared_action():
         pytest.param(_restore_inline_gate, "inline-gate", id="inline-gate"),
         pytest.param(_rename_gate_job, "job-name", id="job-name"),
         pytest.param(_change_job_list, "job-list", id="job-list"),
-        pytest.param(_drop_mock_condition, "mock-skipped", id="mock-skipped"),
+        pytest.param(_require_mock_job, "mock-required", id="mock-required"),
     ],
 )
 def test_reverted_verification_gate_is_rejected(mutate: Callable[[str], str], problem: str):
