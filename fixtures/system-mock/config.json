@@ -1,8 +1,0 @@
-{
-  "format": "livingproof-verifier-config/1.0.0",
-  "trial": {
-    "name": "mock-system-test",
-    "evidence_manifest": "manifest.json"
-  },
-  "evaluators": []
-}

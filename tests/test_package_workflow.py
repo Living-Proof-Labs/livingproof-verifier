@@ -75,7 +75,7 @@ def test_mock_system_test_consumes_the_built_candidate():
     mock = _job("verify.yml", "system-test-mock")
     name = "verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}"
     assert f"name: {name}" in candidate
-    assert f"name: {name}" in mock
+    assert f"candidate-artifact: {name}" in mock
     assert "needs: [package-candidate]" in mock
     # Without !cancelled() a skipped release-candidate (merge_group, push) would skip this job.
     assert "if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}" in mock

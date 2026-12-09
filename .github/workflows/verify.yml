@@ -30,6 +30,11 @@ jobs:
         run: |
           task setup
           task verify
+      - name: Check the system-test.yml pin against its livingproof tag
+        if: hashFiles('Taskfile.yml') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --locked --no-sync --no-python-downloads python tools/check_workflow_pin.py --resolve-tags
       - name: Publish test results
         id: report
         if: ${{ !cancelled() && hashFiles('artifacts/tests.xml') != '' }}
@@ -101,39 +106,49 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   system-test-mock:
+    name: system-test (verifier candidate)
     needs: [package-candidate]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@eeba94c8e942e598d8068298e3e3aa099e013594 # v4.8.3
     permissions:
       contents: read
+      actions: read
+    with:
+      image-ref: ghcr.io/living-proof-labs/livingproof:4.8.0@sha256:d749d16a8ed69c30d48706ae4aa3769125365001ecc5a08e948fd5a8e374da1f
+      candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
+      summary-label: Verifier candidate
+      artifact-prefix: verifier-candidate
+  system-test-sim-evidence:
+    name: system-test simulator evidence
+    needs: [system-test-mock]
+    if: ${{ !cancelled() && needs.system-test-mock.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
-        with:
-          version: '3.54.0'
-      - name: Download candidate distribution
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Download every system-test case's results
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
-          path: dist/
-      - name: Run mock system test in pinned runtime image
-        env:
-          MOCK_RUN_ARTIFACT_NAME: mock-run-${{ github.event.pull_request.head.sha || github.sha }}
-        run: task system:mock:run
-      - name: Upload mock run folder
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: mock-run-${{ github.event.pull_request.head.sha || github.sha }}
-          path: artifacts/mock-run/
-          retention-days: 14
+          pattern: verifier-candidate-results-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: system-test-results
+      - name: Require the mock simulator in every system-test run
+        run: |
+          uv sync --locked --no-python-downloads
+          uv run --locked --no-sync --no-python-downloads python tools/check_system_sim.py \
+            --simulator mock --world-id hallway-open \
+            --artifact-prefix verifier-candidate-results \
+            --case pass=PASS --case fail=FAIL --case advisory=INCONCLUSIVE \
+            --summary "$GITHUB_STEP_SUMMARY" system-test-results
   verification-gate:
     name: Repository verification gate
     if: always()
-    needs: [verify, manual, release-candidate, system-test-mock]
+    needs: [verify, manual, release-candidate, system-test-mock, system-test-sim-evidence]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -142,5 +157,5 @@ jobs:
         uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2
         with:
           needs: ${{ toJSON(needs) }}
-          required-jobs: verify,manual,release-candidate,system-test-mock
+          required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence
           allowed-skips: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'

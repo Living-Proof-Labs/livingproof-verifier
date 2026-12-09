@@ -11,6 +11,8 @@ jobs:
     permissions:
       contents: read
       checks: write
+      # verify.yml's shared system test and simulator evidence jobs read this run's artifacts.
+      actions: read
     uses: ./.github/workflows/verify.yml
   release:
     needs: verify

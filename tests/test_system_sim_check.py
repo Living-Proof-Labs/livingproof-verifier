@@ -1,0 +1,392 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The system test fails unless its runs used the mock simulator (#33).
+
+``tools/check_system_sim.py`` is run by the ``system-test-sim-evidence`` job on the
+results the shared livingproof system test uploads. These tests drive it with real
+verifier runs (with and without ``--sim mock``) and check the workflow wiring and pin.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import re
+import shutil
+from pathlib import Path
+
+import pytest
+
+from livingproof_verifier.runner import CONFIG_FORMAT, run_verification
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    "check_system_sim", ROOT / "tools/check_system_sim.py"
+)
+checker = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(checker)
+PIN_SPEC = importlib.util.spec_from_file_location(
+    "check_workflow_pin", ROOT / "tools/check_workflow_pin.py"
+)
+pin = importlib.util.module_from_spec(PIN_SPEC)
+PIN_SPEC.loader.exec_module(pin)
+
+WORLD = {"id": "hallway-open", "version": "0.1.0"}
+TRIAL = "livingproof-integration-fixture"
+SIM_PATH = f"trials/{TRIAL}/observation/sim-observations.mcap"
+VERIFY = ROOT / ".github/workflows/verify.yml"
+RELEASE = ROOT / ".github/workflows/release.yml"
+PREFIX = "verifier-candidate-results"
+# The shared system test's cases and the verdict each one must record.
+CASES = {"pass": "PASS", "fail": "FAIL", "advisory": "INCONCLUSIVE"}
+
+EVALUATOR = """
+import argparse, json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("manifest", type=Path)
+parser.add_argument("--out", type=Path)
+args = parser.parse_args()
+args.out.parent.mkdir(parents=True, exist_ok=True)
+args.out.write_text(json.dumps({"conclusion": "PASS"}), encoding="utf-8")
+"""
+
+
+def _verifier_run(tmp_path: Path, monkeypatch, *, sim: str | None, robot: str | None = "mock"):
+    """A real verifier run of the shared fixture's trial and world; returns its run.json."""
+    mods = tmp_path / "mods"
+    mods.mkdir(exist_ok=True)
+    (mods / "syssim_eval.py").write_text(EVALUATOR, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(mods))
+    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "eval.json").write_text(
+        json.dumps(
+            {
+                "id": "syssim",
+                "grading": "robot",
+                "entrypoint": {"module": "syssim_eval"},
+                "arguments": ["{evidence_manifest}", "--out", "{result}"],
+                "exit_codes": {"0": "result"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": TRIAL, "world": WORLD, "evidence_manifest": "manifest.json"},
+                "evaluators": [{"descriptor": "eval.json"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    outcome = run_verification(config, tmp_path / "results", robot=robot, sim=sim)
+    return outcome.result_path
+
+
+@pytest.fixture
+def sim_run(tmp_path, monkeypatch) -> Path:
+    return _verifier_run(tmp_path, monkeypatch, sim="mock")
+
+
+def _edit(run_json: Path, change) -> None:
+    doc = json.loads(run_json.read_text(encoding="utf-8"))
+    change(doc)
+    run_json.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _check(run_json: Path):
+    return checker.check_run(run_json, simulator="mock", world_id=WORLD["id"])
+
+
+def test_a_mock_simulator_run_passes_and_reports_its_evidence(sim_run):
+    found = _check(sim_run)
+    doc = json.loads(sim_run.read_text(encoding="utf-8"))
+    assert found["name"] == "mock"
+    assert found["version"] == doc["provenance"]["simulator"]["version"]
+    assert found["entry_point"] == doc["provenance"]["simulator"]["entry_point"]
+    assert found["path"] == SIM_PATH
+    assert found["sha256"] == hashlib.sha256((sim_run.parent / SIM_PATH).read_bytes()).hexdigest()
+    assert found["messages"] == 2
+
+
+def test_a_run_without_sim_fails_the_check(tmp_path, monkeypatch):
+    run_json = _verifier_run(tmp_path, monkeypatch, sim=None)
+    with pytest.raises(checker.SimEvidenceError, match="no provenance.simulator"):
+        _check(run_json)
+
+
+def test_missing_provenance_simulator_fails(sim_run):
+    _edit(sim_run, lambda doc: doc["provenance"].pop("simulator"))
+    with pytest.raises(checker.SimEvidenceError, match="no provenance.simulator"):
+        _check(sim_run)
+
+
+def test_another_simulator_name_fails(sim_run):
+    _edit(sim_run, lambda doc: doc["provenance"]["simulator"].update(name="other"))
+    with pytest.raises(checker.SimEvidenceError, match="name is 'other', expected 'mock'"):
+        _check(sim_run)
+
+
+@pytest.mark.parametrize("key", ["version", "entry_point"])
+def test_empty_simulator_version_or_entry_point_fails(sim_run, key):
+    _edit(sim_run, lambda doc: doc["provenance"]["simulator"].update({key: ""}))
+    with pytest.raises(checker.SimEvidenceError, match=f"simulator.{key} is missing"):
+        _check(sim_run)
+
+
+def test_unlisted_sim_observation_fails(sim_run):
+    _edit(
+        sim_run,
+        lambda doc: doc.update(artifacts=[a for a in doc["artifacts"] if a["path"] != SIM_PATH]),
+    )
+    with pytest.raises(checker.SimEvidenceError, match=f"no observation artifact at {SIM_PATH}"):
+        _check(sim_run)
+
+
+def test_sim_observation_missing_on_disk_fails(sim_run):
+    (sim_run.parent / SIM_PATH).unlink()
+    with pytest.raises(checker.SimEvidenceError, match="listed but not on disk"):
+        _check(sim_run)
+
+
+def test_sim_observation_with_a_different_sha256_fails(sim_run):
+    path = sim_run.parent / SIM_PATH
+    path.write_bytes(path.read_bytes() + b"\0")
+    with pytest.raises(checker.SimEvidenceError, match="does not match its listed sha256"):
+        _check(sim_run)
+
+
+def test_sim_observation_without_sim_messages_fails(sim_run):
+    # Swap in the robot's MCAP (only /robot/observation messages) and relist its sha256.
+    robot = sim_run.parent / f"trials/{TRIAL}/observation/observations.mcap"
+    shutil.copyfile(robot, sim_run.parent / SIM_PATH)
+    digest = hashlib.sha256(robot.read_bytes()).hexdigest()
+
+    def relist(doc):
+        for artifact in doc["artifacts"]:
+            if artifact["path"] == SIM_PATH:
+                artifact["sha256"] = digest
+
+    _edit(sim_run, relist)
+    with pytest.raises(checker.SimEvidenceError, match="has no /sim/observation messages"):
+        _check(sim_run)
+
+
+def test_a_different_world_fails(sim_run):
+    with pytest.raises(checker.SimEvidenceError, match="world id 'hallway-open', expected 'x'"):
+        checker.check_run(sim_run, simulator="mock", world_id="x")
+
+
+def test_results_without_any_run_fail(tmp_path):
+    with pytest.raises(checker.SimEvidenceError, match="no run.json found"):
+        checker.check_results([tmp_path])
+
+
+def _case_results(sim_run: Path, root: Path, cases: dict[str, str]) -> Path:
+    """Lay the run out as the evidence job downloads it: one folder per case's artifact."""
+    for case, verdict in cases.items():
+        folder = root / f"{PREFIX}-{case}-48251320606-1"
+        shutil.copytree(sim_run.parents[2], folder)
+        (run_json,) = folder.rglob("run.json")
+        _edit(run_json, lambda doc, verdict=verdict: doc.update(verdict=verdict))
+    return root
+
+
+def _cases(root: Path, cases: dict[str, str] = CASES):
+    return checker.check_cases([root], prefix=PREFIX, cases=cases, world_id=WORLD["id"])
+
+
+def test_each_case_maps_to_one_run_with_its_verdict(sim_run, tmp_path):
+    found = _cases(_case_results(sim_run, tmp_path / "dl", CASES))
+    assert [(item["case"], item["verdict"]) for item in found] == list(CASES.items())
+    assert all(item["name"] == "mock" and item["messages"] == 2 for item in found)
+
+
+def test_a_missing_case_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", {"pass": "PASS", "fail": "FAIL"})
+    with pytest.raises(checker.SimEvidenceError, match="case 'advisory': expected one .* found 0"):
+        _cases(root)
+
+
+def test_a_case_with_another_cases_verdict_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", {**CASES, "fail": "PASS"})
+    with pytest.raises(checker.SimEvidenceError, match="case 'fail': run recorded 'PASS'"):
+        _cases(root)
+
+
+def test_a_case_with_two_runs_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", CASES)
+    folder = root / f"{PREFIX}-advisory-48251320606-1"
+    (run_dir,) = (folder / "runs").iterdir()
+    shutil.copytree(run_dir, folder / "runs" / "second")
+    with pytest.raises(checker.SimEvidenceError, match="case 'advisory': expected one run.json"):
+        _cases(root)
+
+
+def test_an_unexpected_case_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", {**CASES, "extra": "PASS"})
+    with pytest.raises(checker.SimEvidenceError, match="unexpected system-test case 'extra'"):
+        _cases(root)
+
+
+def test_a_case_run_without_the_simulator_fails(sim_run, tmp_path):
+    root = _case_results(sim_run, tmp_path / "dl", CASES)
+    (run_json,) = (root / f"{PREFIX}-fail-48251320606-1").rglob("run.json")
+    _edit(run_json, lambda doc: doc["provenance"].pop("simulator"))
+    with pytest.raises(checker.SimEvidenceError, match="no provenance.simulator"):
+        _cases(root)
+
+
+def test_main_maps_cases_and_names_them_in_the_summary(sim_run, tmp_path, capsys):
+    root = _case_results(sim_run, tmp_path / "dl", CASES)
+    args = [str(root), "--world-id", "hallway-open", "--artifact-prefix", PREFIX]
+    for case, verdict in CASES.items():
+        args += ["--case", f"{case}={verdict}"]
+    assert checker.main(args) == 0
+    out = capsys.readouterr().out
+    for case, verdict in CASES.items():
+        assert f"Case `{case}` ({verdict}): Simulator `mock`" in out
+
+
+def test_main_prints_and_summarises_the_evidence(sim_run, tmp_path, capsys):
+    summary = tmp_path / "summary.md"
+    code = checker.main(
+        [str(sim_run.parents[2]), "--world-id", "hallway-open", "--summary", str(summary)]
+    )
+    assert code == 0
+    found = _check(sim_run)
+    for text in (capsys.readouterr().out, summary.read_text(encoding="utf-8")):
+        assert "### System test simulator evidence" in text
+        for value in ("mock", found["version"], found["entry_point"], SIM_PATH, found["sha256"]):
+            assert value in text
+        assert "2 `/sim/observation` messages" in text
+
+
+def test_main_exits_1_naming_what_is_missing(tmp_path, monkeypatch, capsys):
+    run_json = _verifier_run(tmp_path, monkeypatch, sim=None)
+    assert checker.main([str(run_json.parents[2])]) == 1
+    err = capsys.readouterr().err
+    assert "System test simulator check failed:" in err
+    assert "no provenance.simulator" in err
+
+
+# --- workflow wiring -------------------------------------------------------------------
+
+
+def _job(job: str) -> str:
+    text = VERIFY.read_text(encoding="utf-8")
+    match = re.search(rf"^  {re.escape(job)}:\s*$", text, re.MULTILINE)
+    assert match, f"missing job {job!r}"
+    rest = text[match.end() :]
+    end = re.search(r"^  \S", rest, re.MULTILINE)
+    return rest[: end.start()] if end else rest
+
+
+def test_sim_evidence_job_checks_every_system_test_case():
+    mock = _job("system-test-mock")
+    job = _job("system-test-sim-evidence")
+    assert "needs: [system-test-mock]" in job
+    assert "if: ${{ !cancelled() && needs.system-test-mock.result != 'skipped' }}" in job
+    prefix = re.search(r"^      artifact-prefix: (\S+)$", mock, re.MULTILINE).group(1)
+    assert (
+        f"pattern: {prefix}-results-*-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}" in job
+    )
+    assert "path: system-test-results" in job
+    run = re.search(r"tools/check_system_sim\.py(.*?)system-test-results\n", job, re.DOTALL)
+    assert run, "the job does not run tools/check_system_sim.py on the downloaded results"
+    args = run.group(1)
+    assert "--simulator mock" in args
+    assert "--world-id hallway-open" in args
+    assert f"--artifact-prefix {prefix}-results" in args
+    for case, verdict in CASES.items():
+        assert f"--case {case}={verdict}" in args
+    assert '--summary "$GITHUB_STEP_SUMMARY"' in args
+
+
+def test_ci_resolves_the_system_test_pin_against_its_tag():
+    verify = _job("verify")
+    assert "tools/check_workflow_pin.py --resolve-tags" in verify
+    assert "GH_TOKEN: ${{ github.token }}" in verify
+
+
+def test_release_workflow_grants_what_the_nested_system_test_needs():
+    # A reusable workflow's jobs can't ask for more than its caller grants, so Release's
+    # call to verify.yml must allow the system-test jobs' `actions: read`.
+    assert "actions: read" in _job("system-test-mock")
+    text = RELEASE.read_text(encoding="utf-8")
+    match = re.search(r"^  verify:\n((?:    .*\n)*)", text, re.MULTILINE)
+    assert match and "uses: ./.github/workflows/verify.yml" in match.group(1)
+    assert re.search(r"^      actions: read$", match.group(1), re.MULTILINE)
+
+
+# --- the system-test.yml pin -----------------------------------------------------------
+
+UNRELEASED = "54a434d3bb146ca5f02e3ffbbbb0ab1071de392d"  # livingproof main at PR 308
+RELEASED = "eeba94c8e942e598d8068298e3e3aa099e013594"  # livingproof v4.8.3
+OTHER = "76ba0f2a9eb5021897765d28b862b12e35627ce3"  # livingproof v4.8.1
+
+
+def _repin(text: str, ref: str) -> str:
+    (line,) = re.findall(rf"^    uses: {re.escape(pin.SYSTEM_TEST)}@.+$", text, re.MULTILINE)
+    return text.replace(line, f"    uses: {pin.SYSTEM_TEST}@{ref}")
+
+
+def test_system_test_pin_and_comment_agree():
+    assert pin.pin_problems(VERIFY.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize(
+    ("ref", "problem"),
+    [
+        ("fix/system-test-composite-action", "not a full SHA"),
+        (f"{OTHER} # unreleased livingproof main (PR 308)", "not a recorded unreleased pin"),
+        (f"{OTHER} # v4.8.1", "older than v4.8.3"),
+        (f"{UNRELEASED} # v4.8.3", f"v4.8.3 is recorded as {RELEASED}"),
+        (f"{RELEASED} # v4.9.0", "v4.9.0 is not a recorded release"),
+    ],
+)
+def test_a_pin_that_does_not_match_its_comment_fails(ref, problem):
+    problems = pin.pin_problems(_repin(VERIFY.read_text(encoding="utf-8"), ref))
+    assert any(problem in item for item in problems), problems
+
+
+def test_the_pin_is_the_v4_8_3_release():
+    sha, comment, _ = pin.pin_line(VERIFY.read_text(encoding="utf-8"))
+    assert (sha, comment) == (RELEASED, "v4.8.3")
+
+
+def test_an_unreleased_pin_needs_its_recorded_comment_and_re_pin_note(monkeypatch):
+    monkeypatch.setattr(pin, "UNRELEASED_PINS", {UNRELEASED: "unreleased livingproof main"})
+    text = _repin(VERIFY.read_text(encoding="utf-8"), f"{UNRELEASED} # unreleased livingproof main")
+    assert pin.pin_problems(text) == ["an unreleased pin needs the UNRELEASED PIN re-pin note"]
+    noted = text.replace(
+        f"    uses: {pin.SYSTEM_TEST}@",
+        f"    # UNRELEASED PIN: Re-pin to the v4.8.3 release.\n    uses: {pin.SYSTEM_TEST}@",
+    )
+    assert pin.pin_problems(noted) == []
+    wrong = _repin(text, f"{UNRELEASED} # unreleased")
+    assert any("must be commented" in item for item in pin.pin_problems(wrong))
+
+
+def test_a_release_pin_must_be_the_commit_its_tag_resolves_to():
+    text = VERIFY.read_text(encoding="utf-8")
+    assert pin.pin_problems(text, {"v4.8.3": RELEASED}.__getitem__) == []
+    moved = pin.pin_problems(text, {"v4.8.3": OTHER}.__getitem__)
+    assert moved == [f"v4.8.3 is {OTHER}, but system-test.yml is pinned to {RELEASED}"]
+    missing = pin.pin_problems(text, {}.__getitem__)
+    assert missing and missing[0].startswith("cannot resolve")
+
+
+def test_resolving_a_tag_peels_annotated_tags():
+    api = "https://api.github.com/repos/Living-Proof-Labs/livingproof/git"
+    objects = {
+        f"{api}/ref/tags/v4.8.3": {"object": {"type": "tag", "sha": "a" * 40}},
+        f"{api}/tags/{'a' * 40}": {"object": {"type": "commit", "sha": UNRELEASED}},
+        f"{api}/ref/tags/v4.8.2": {"object": {"type": "commit", "sha": OTHER}},
+    }
+    assert pin.resolve_tag("v4.8.3", objects.__getitem__) == UNRELEASED
+    assert pin.resolve_tag("v4.8.2", objects.__getitem__) == OTHER
