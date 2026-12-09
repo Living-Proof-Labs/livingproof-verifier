@@ -119,46 +119,22 @@ jobs:
     permissions:
       contents: read
     outputs:
-      artifact-name: ${{ steps.pages-name.outputs.name }}
-      artifact-id: ${{ steps.pages.outputs.artifact-id }}
-      tar-sha256: ${{ steps.pages-name.outputs.tar-sha256 }}
-    env:
-      RELEASE_TAG: ${{ needs.release.outputs.git-tag }}
-      VERSION: ${{ needs.release.outputs.version }}
-      SOURCE_COMMIT: ${{ needs.release.outputs.commit }}
+      artifact-name: ${{ steps.build.outputs.artifact-name }}
+      artifact-id: ${{ steps.build.outputs.artifact-id }}
+      tar-sha256: ${{ steps.build.outputs.tar-sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           ref: ${{ needs.release.outputs.git-tag }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - id: build
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@d942a5584df569dfb89e616a67ed9e32c36b64ae # v1.2.0
         with:
-          python-version: '3.12'
-      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
-        with:
-          version: '3.54.0'
-      - run: task manual:setup
-      - name: Build released manual
-        env:
-          MANUAL_VERSION: ${{ env.VERSION }}
-          SOURCE_COMMIT: ${{ env.SOURCE_COMMIT }}
-        run: task manual:build
-      - run: task manual:verify
-      - name: Archive accepted Pages bytes
-        id: pages-name
-        run: |
-          echo "name=github-pages-${RELEASE_TAG}-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
-          tar --directory artifacts/manual/html --create --file "$RUNNER_TEMP/artifact.tar" .
-          digest=$(sha256sum "$RUNNER_TEMP/artifact.tar")
-          echo "tar-sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        id: pages
-        with:
-          name: ${{ steps.pages-name.outputs.name }}
-          path: ${{ runner.temp }}/artifact.tar
-          retention-days: 1
-          if-no-files-found: error
+          mode: release
+          version: ${{ needs.release.outputs.version }}
+          release-tag: ${{ needs.release.outputs.git-tag }}
+          source-commit: ${{ needs.release.outputs.commit }}
   deploy-docs:
     needs: [release, build-manual]
     if: needs.build-manual.result == 'success'
