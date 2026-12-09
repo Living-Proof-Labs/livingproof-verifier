@@ -20,10 +20,12 @@ WORKFLOW = ROOT / ".github/workflows/verify.yml"
 
 GATE_JOB_ID = "verification-gate"
 GATE_NAME = "Repository verification gate"
-GATE_JOBS = ["verify", "manual", "release-candidate"]
+# The shared mock system test and its simulator evidence are required (#33): a failing
+# mock run or a run without the mock simulator blocks the merge.
+SYSTEM_TEST_JOBS = ["system-test-mock", "system-test-sim-evidence"]
+GATE_JOBS = ["verify", "manual", "release-candidate", *SYSTEM_TEST_JOBS]
 GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2"
 GATE_INPUTS = ["needs", "required-jobs", "allowed-skips"]
-MOCK_JOB_ID = "system-test-mock"
 ALLOWED_SKIPS = {
     "push": ["release-candidate"],
     "workflow_dispatch": ["release-candidate"],
@@ -169,12 +171,10 @@ def workflow_gate_problems(text: str) -> list[str]:
     if gate_needs != GATE_JOBS or gate_required != GATE_JOBS:
         add("job-list")
 
-    if (
-        MOCK_JOB_ID not in _jobs(text)
-        or (gate_needs is not None and MOCK_JOB_ID in gate_needs)
-        or (gate_required is not None and MOCK_JOB_ID in gate_required)
-    ):
-        add("mock-required")
+    jobs = _jobs(text)
+    for job in SYSTEM_TEST_JOBS:
+        if job not in jobs or job not in (gate_needs or []) or job not in (gate_required or []):
+            add("system-test-not-required")
     return problems
 
 
@@ -202,23 +202,50 @@ def _rename_gate_job(text: str) -> str:
 
 def _change_job_list(text: str) -> str:
     return text.replace(
-        "          required-jobs: verify,manual,release-candidate\n",
-        "          required-jobs: verify\n",
+        "          required-jobs: verify,manual,release-candidate,",
+        "          required-jobs: verify,",
         1,
     )
 
 
-def _require_mock_job(text: str) -> str:
-    return text.replace(
-        "          required-jobs: verify,manual,release-candidate\n",
-        "          required-jobs: verify,manual,release-candidate,system-test-mock\n",
-        1,
-    )
+def _drop_from_needs(job: str) -> Callable[[str], str]:
+    def mutate(text: str) -> str:
+        return re.sub(
+            rf"^(    needs: \[verify, manual, release-candidate.*?), {re.escape(job)}(.*\])$",
+            r"\1\2",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+
+    return mutate
+
+
+def _drop_from_required_jobs(job: str) -> Callable[[str], str]:
+    def mutate(text: str) -> str:
+        return re.sub(
+            rf"^(          required-jobs: verify,manual,release-candidate.*?),{re.escape(job)}",
+            r"\1",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+
+    return mutate
 
 
 def test_repository_verification_gate_uses_the_shared_action():
     problems = workflow_gate_problems(WORKFLOW.read_text(encoding="utf-8"))
     assert problems == []
+
+
+@pytest.mark.parametrize("job", SYSTEM_TEST_JOBS)
+def test_the_gate_requires_the_system_test_and_its_simulator_evidence(job: str):
+    body = _jobs(WORKFLOW.read_text(encoding="utf-8"))[GATE_JOB_ID]
+    assert job in (_job_list(_value(body, "needs")) or []), f"{job} is not in the gate's needs"
+    assert job in (_job_list(_input(body, "required-jobs")) or []), (
+        f"{job} is not in the gate's required-jobs"
+    )
 
 
 @pytest.mark.parametrize(
@@ -227,7 +254,14 @@ def test_repository_verification_gate_uses_the_shared_action():
         pytest.param(_restore_inline_gate, "inline-gate", id="inline-gate"),
         pytest.param(_rename_gate_job, "job-name", id="job-name"),
         pytest.param(_change_job_list, "job-list", id="job-list"),
-        pytest.param(_require_mock_job, "mock-required", id="mock-required"),
+        *(
+            pytest.param(mutate(job), "system-test-not-required", id=f"{name}-{job}")
+            for job in SYSTEM_TEST_JOBS
+            for name, mutate in (
+                ("needs", _drop_from_needs),
+                ("required-jobs", _drop_from_required_jobs),
+            )
+        ),
     ],
 )
 def test_reverted_verification_gate_is_rejected(mutate: Callable[[str], str], problem: str):

@@ -30,6 +30,11 @@ jobs:
         run: |
           task setup
           task verify
+      - name: Check the system-test.yml pin against its livingproof tag
+        if: hashFiles('Taskfile.yml') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --locked --no-sync --no-python-downloads python tools/check_workflow_pin.py --resolve-tags
       - name: Publish test results
         id: report
         if: ${{ !cancelled() && hashFiles('artifacts/tests.xml') != '' }}
@@ -101,7 +106,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   system-test-mock:
-    name: system-test (verifier candidate, not required)
+    name: system-test (verifier candidate)
     needs: [package-candidate]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
     # UNRELEASED PIN: livingproof main at the PR 308 merge, before v4.8.3 is tagged.
@@ -116,7 +121,7 @@ jobs:
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate
   system-test-sim-evidence:
-    name: system-test simulator evidence (not required)
+    name: system-test simulator evidence
     needs: [system-test-mock]
     if: ${{ !cancelled() && needs.system-test-mock.result != 'skipped' }}
     runs-on: ubuntu-24.04
@@ -138,12 +143,14 @@ jobs:
         run: |
           uv sync --locked --no-python-downloads
           uv run --locked --no-sync --no-python-downloads python tools/check_system_sim.py \
-            --simulator mock --world-id hallway-open --expect-runs 3 \
+            --simulator mock --world-id hallway-open \
+            --artifact-prefix verifier-candidate-results \
+            --case pass=PASS --case fail=FAIL --case advisory=INCONCLUSIVE \
             --summary "$GITHUB_STEP_SUMMARY" system-test-results
   verification-gate:
     name: Repository verification gate
     if: always()
-    needs: [verify, manual, release-candidate]
+    needs: [verify, manual, release-candidate, system-test-mock, system-test-sim-evidence]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -152,5 +159,5 @@ jobs:
         uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2
         with:
           needs: ${{ toJSON(needs) }}
-          required-jobs: verify,manual,release-candidate
+          required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence
           allowed-skips: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'
