@@ -76,9 +76,9 @@ jobs:
     permissions:
       contents: read
     outputs:
-      version: ${{ steps.meta.outputs.version }}
-      wheel-name: ${{ steps.meta.outputs.wheel-name }}
-      wheel-sha256: ${{ steps.meta.outputs.wheel-sha256 }}
+      version: ${{ steps.package.outputs.version }}
+      wheel-name: ${{ steps.package.outputs.wheel-name }}
+      wheel-sha256: ${{ steps.package.outputs.wheel-sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -86,27 +86,13 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2.2.0
-        with:
-          version: '3.54.0'
       - name: Build candidate wheel, source archive, and checksums
-        env:
-          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.release-candidate.outputs.pep440-version }}
-        run: task package
-      - name: Record packaged wheel metadata
-        id: meta
-        run: |
-          set -euo pipefail
-          wheel_path=$(ls dist/*.whl)
-          wheel_name=$(basename "$wheel_path")
-          wheel_sha256=$(awk -v name="$wheel_name" '$2 == name { print $1 }' dist/SHA256SUMS)
-          version=${wheel_name#livingproof_verifier-}
-          version=${version%%-*}
-          {
-            echo "version=$version"
-            echo "wheel-name=$wheel_name"
-            echo "wheel-sha256=$wheel_sha256"
-          } >> "$GITHUB_OUTPUT"
+        id: package
+        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@0b04d5f1df5ba15dd58831a35e4004f4e1dfe796 # v1.2.1
+        with:
+          version: ${{ needs.release-candidate.outputs.pep440-version }}
+          out-dir: dist
+          smoke-import: livingproof_verifier
       - name: Upload candidate distribution
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
