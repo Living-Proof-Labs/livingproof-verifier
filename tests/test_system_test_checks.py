@@ -57,6 +57,9 @@ def _make_synthetic_run(
     evaluator_verdict: str = "PASS",
     write_eval_file: bool = True,
     observation_counts: tuple[int, ...] = (1,),
+    evaluator_artifacts: tuple[str, ...] = ("eval-1",),
+    missing_observation_files: tuple[int, ...] = (),
+    pathless_observations: tuple[int, ...] = (),
 ) -> tuple[Path, Path]:
     run_dir = tmp_path / "run"
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -72,7 +75,11 @@ def _make_synthetic_run(
     ]
     for idx, count in enumerate(observation_counts, start=1):
         obs_rel = f"trials/mock-system-test/observation/observations-{idx}.mcap"
-        _write_mcap(run_dir / obs_rel, messages=count)
+        if idx in pathless_observations:
+            artifacts.append({"id": f"obs-{idx}", "role": "observation"})
+            continue
+        if idx not in missing_observation_files:
+            _write_mcap(run_dir / obs_rel, messages=count)
         artifacts.append({"id": f"obs-{idx}", "role": "observation", "path": obs_rel})
 
     doc = {
@@ -85,7 +92,7 @@ def _make_synthetic_run(
             {
                 "id": evaluator_id,
                 "verdict": evaluator_verdict,
-                "artifacts": ["eval-1"],
+                "artifacts": list(evaluator_artifacts),
             }
         ],
         "artifacts": artifacts,
@@ -154,6 +161,14 @@ def test_verify_run_result_passes_on_valid_mock_run(tmp_path):
         ({"observation_counts": ()}, "observation artifact"),
         ({"observation_counts": (0,)}, "at least 1 MCAP observation message"),
         ({"observation_counts": (2, 0)}, "observations-2.mcap"),
+        ({"evaluator_artifacts": ()}, "recorded no artifact references"),
+        ({"evaluator_artifacts": ("eval-missing",)}, "references missing artifact 'eval-missing'"),
+        ({"missing_observation_files": (1,)}, "Observation MCAP file missing"),
+        (
+            {"observation_counts": (2, 3), "missing_observation_files": (2,)},
+            "Observation MCAP file missing at .*observations-2.mcap",
+        ),
+        ({"pathless_observations": (1,)}, "Observation artifact missing 'path'"),
     ],
 )
 def test_verify_run_result_rejects_broken_runs(tmp_path, kwargs, expected_error):
