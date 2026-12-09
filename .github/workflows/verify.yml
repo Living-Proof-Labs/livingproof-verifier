@@ -133,6 +133,8 @@ jobs:
           name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
           path: dist/
       - name: Run mock system test in pinned runtime image
+        env:
+          MOCK_RUN_ARTIFACT_NAME: mock-run-${{ github.event.pull_request.head.sha || github.sha }}
         run: task system:mock:run
       - name: Upload mock run folder
         if: always()
@@ -141,23 +143,6 @@ jobs:
           name: mock-run-${{ github.event.pull_request.head.sha || github.sha }}
           path: artifacts/mock-run/
           retention-days: 14
-      - name: Summarize mock system test
-        if: always()
-        env:
-          ARTIFACT_NAME: mock-run-${{ github.event.pull_request.head.sha || github.sha }}
-          VERIFIER_VERSION: ${{ needs.package-candidate.outputs.version }}
-          WHEEL_NAME: ${{ needs.package-candidate.outputs.wheel-name }}
-          WHEEL_SHA256: ${{ needs.package-candidate.outputs.wheel-sha256 }}
-        run: |
-          image=$(sed -n "s/^[[:space:]]*LIVINGPROOF_RUNTIME_IMAGE: '\(.*\)'/\1/p" Taskfile.yml)
-          {
-            echo "### Mock system test"
-            echo "- Artifact: \`$ARTIFACT_NAME\`"
-            echo "- Runtime image: \`$image\`"
-            echo "- Verifier version: \`$VERIFIER_VERSION\`"
-            echo "- Wheel: \`$WHEEL_NAME\`"
-            echo "- Wheel SHA256: \`$WHEEL_SHA256\`"
-          } >> "$GITHUB_STEP_SUMMARY"
   verification-gate:
     name: Repository verification gate
     if: always()

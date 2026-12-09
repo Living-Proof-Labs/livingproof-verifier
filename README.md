@@ -18,21 +18,23 @@ Every option can also come from an environment variable: `LIVINGPROOF_VERIFIER_C
 
 ## Run the mock system test
 
-To build the verifier wheel and run it end to end inside the pinned Living Proof runtime image with the built-in `mock` robot and the image's `mock-evaluator-pass` evaluator (offline, `--network none`):
+Prerequisites: Docker and Task (`task`), plus `uv` to build the wheel. Network access is only needed on the first run to pull the pinned `livingproof` runtime image; the container itself runs offline (`--network none`). Expected runtime is about 16 s in CI (including image pull) and about 1 s locally once the image is cached.
+
+To build the verifier wheel and run it end to end inside the pinned Living Proof runtime image with the built-in `mock` robot and the image's `mock-evaluator-pass` evaluator:
 
 ```bash
 task system:mock
 ```
 
-This builds `dist/*.whl` with `task package`, installs that wheel into the container's `/opt/livingproof` environment, runs `livingproof verifier run --robot mock` into `artifacts/mock-run/`, and verifies the result with `livingproof-results verify`.
+This builds `dist/*.whl` with `task package`, installs that wheel into the container's `/opt/livingproof` environment, runs `livingproof verifier run --robot mock` into `artifacts/mock-run/`, asserts the verdict, provenance version, evaluator result, and MCAP messages, and verifies the run folder with `livingproof-results verify`.
 
 Output files under `artifacts/mock-run/`:
 
 - `index.json`: Derived index of all runs in the results folder.
-- `runs/<run-id>/run.json`: Versioned run record (`livingproof-run-result/2.0.0`) with verdict, timestamps, provenance, and artifact metadata.
-- `runs/<run-id>/artifacts/.../*.mcap`: MCAP observation recording written from the `mock` robot's `observe()` output.
-- `runs/<run-id>/artifacts/.../manifest.json`: Copy of the trial's input evidence manifest.
-- `runs/<run-id>/artifacts/.../result.json`: Output written by `mock-evaluator-pass`.
+- `runs/<id>/run.json`: Versioned run record (`livingproof-run-result/2.0.0`) with verdict, timestamps, provenance, and artifact metadata.
+- `runs/<id>/trials/<trial>/observation/observations.mcap`: MCAP observation recording written from the `mock` robot's `observe()` output.
+- `runs/<id>/trials/<trial>/evidence-manifest/manifest.json`: Copy of the trial's input evidence manifest.
+- `runs/<id>/evaluators/mock-evaluator-pass/<trial>.json`: Output written by `mock-evaluator-pass`.
 
 In CI, the `system-test-mock` job uploads `artifacts/mock-run/` as the `mock-run-<sha>` workflow artifact (retained for 14 days). You can download it from the GitHub Actions run page or with the GitHub CLI:
 
