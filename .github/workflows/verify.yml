@@ -104,7 +104,9 @@ jobs:
     name: system-test (verifier candidate, not required)
     needs: [package-candidate]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@fix/system-test-composite-action
+    # UNRELEASED PIN: livingproof main at the PR 308 merge, before v4.8.3 is tagged.
+    # Re-pin to the v4.8.3 (or later) release's full SHA with a "# v4.8.3" comment before merge.
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@54a434d3bb146ca5f02e3ffbbbb0ab1071de392d # unreleased livingproof main (PR 308)
     permissions:
       contents: read
       actions: read
@@ -113,6 +115,31 @@ jobs:
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate
+  system-test-sim-evidence:
+    name: system-test simulator evidence (not required)
+    needs: [system-test-mock]
+    if: ${{ !cancelled() && needs.system-test-mock.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Download every system-test case's results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: verifier-candidate-results-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: system-test-results
+      - name: Require the mock simulator in every system-test run
+        run: |
+          uv sync --locked --no-python-downloads
+          uv run --locked --no-sync --no-python-downloads python tools/check_system_sim.py \
+            --simulator mock --world-id hallway-open --expect-runs 3 \
+            --summary "$GITHUB_STEP_SUMMARY" system-test-results
   verification-gate:
     name: Repository verification gate
     if: always()
