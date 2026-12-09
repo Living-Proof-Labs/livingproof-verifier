@@ -18,7 +18,6 @@ variable (shown next to it). A flag beats its environment variable.
 LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
-\b
 With --sim NAME the simulator is set up with the trial name, the config's optional
 trial.world ({"id": ..., "version": ...}, passed unchanged) and the robot name;
 the robot is driven; the simulator runs; and it is always stopped. Its observations
