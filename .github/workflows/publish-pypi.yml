@@ -67,7 +67,7 @@ jobs:
             --output pypi-dist
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Check staged metadata against the uploader runtime
-        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/check-pypi-metadata@d8192d8af6d671de422b9ea2ae0105ab43bf877f # v9.21.3
+        uses: Living-Proof-Labs/pypi-action/.github/actions/check-pypi-metadata@0b04d5f1df5ba15dd58831a35e4004f4e1dfe796 # v1.2.1
         with:
           packages-dir: pypi-dist/
       - name: Validate clean installs from the original distributions
@@ -113,7 +113,7 @@ jobs:
           path: pypi-dist/
           merge-multiple: true
       - name: Recheck transferred bytes before publication
-        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/verify-pypi@d8192d8af6d671de422b9ea2ae0105ab43bf877f # v9.21.3
+        uses: Living-Proof-Labs/pypi-action/.github/actions/verify-pypi@0b04d5f1df5ba15dd58831a35e4004f4e1dfe796 # v1.2.1
         with:
           checksums: ${{ needs.prepare.outputs.checksums }}
       - name: Publish the tested bytes through Trusted Publishing
