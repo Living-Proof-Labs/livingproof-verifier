@@ -193,3 +193,50 @@ def test_supports_result_dir_and_conditional_args(monkeypatch, tmp_path):
     assert artifact["path"] == "evaluators/dir-eval/trial-01.json"
     assert artifact["trial"] == "trial-01"
     assert sys.executable
+
+
+def _sim_evaluator() -> dict:
+    return {
+        "id": "fake",
+        "grading": "none",
+        "entrypoint": {"module": "fake_eval"},
+        "arguments": ["{evidence_manifest}", "--out", "{result}"],
+        "exit_codes": {"0": "result"},
+        "result": "livingproof-evaluator-result/2.0.0",
+    }
+
+
+def test_run_verification_records_the_simulator_through_the_api(monkeypatch, tmp_path):
+    from livingproof_results import verify_run
+    from livingproof_sim import describe_sim
+
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    world = {"id": "unit-world", "version": "0.1.0"}
+    cfg = _write_config(tmp_path, {"verdict": "PASS"}, [_sim_evaluator()], {"world": world})
+    outcome = run_verification(cfg, tmp_path / "out", sim="mock")
+    info = describe_sim("mock")
+    assert outcome.result["provenance"]["simulator"] == {
+        "name": "mock",
+        "distribution": info.distribution,
+        "version": info.version,
+        "entry_point": info.entry_point,
+    }
+    paths = [a["path"] for a in outcome.result["artifacts"] if a["role"] == "observation"]
+    assert paths == ["trials/unit-trial/observation/sim-observations.mcap"]
+    verify_run(outcome.result_path.parent)
+
+
+@pytest.mark.parametrize("sim", [None, ""])
+def test_run_verification_without_sim_records_no_simulator(monkeypatch, tmp_path, sim):
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    cfg = _write_config(tmp_path, {"verdict": "PASS"}, [_sim_evaluator()])
+    outcome = run_verification(cfg, tmp_path / "out", sim=sim)
+    assert "simulator" not in outcome.result["provenance"]
+    assert all(a["role"] != "observation" for a in outcome.result["artifacts"])
+
+
+def test_unknown_sim_is_an_execution_error_naming_it(tmp_path):
+    cfg = _write_config(tmp_path, {"verdict": "PASS"}, [_sim_evaluator()])
+    with pytest.raises(VerificationExecutionError, match=r"simulator 'nope'.*Available"):
+        run_verification(cfg, tmp_path / "out", sim="nope")
+    assert not (tmp_path / "out").exists()

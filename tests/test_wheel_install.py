@@ -65,7 +65,7 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     # The wheel's own dependency specs are passed as direct requirements, so lowest-direct
     # resolves each of them to its floor rather than to whatever is newest on the index.
     requirements = _declared_requirements(verifier_wheel)
-    assert {r.name for r in requirements} >= {"click", "livingproof-results"}
+    assert {r.name for r in requirements} >= {"click", "livingproof-results", "livingproof-sim"}
     _run(
         [
             "uv",
@@ -114,7 +114,9 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
 
     cli = bin_dir / "livingproof-verifier"
     assert "run" in _run([cli, "--help"], tmp_path)
-    assert "--config" in _run([cli, "run", "--help"], tmp_path)
+    run_help = _run([cli, "run", "--help"], tmp_path)
+    assert "--config" in run_help
+    assert "--sim" in run_help
 
     out_dir = tmp_path / "run-output"
     fixture_cfg = ROOT / "fixtures/local/config.json"
@@ -131,3 +133,41 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     # The installed results package's own CLI accepts the run folder against its shipped schema.
     verified = _run([bin_dir / "livingproof-results", "verify", run_json.parent], tmp_path)
     assert doc["id"] in verified
+    assert "simulator" not in doc["provenance"]
+
+    # The installed mock simulator runs the fixture trial, in its world, beside the mock robot.
+    sim_out = tmp_path / "sim-output"
+    sim_run = _run(
+        [
+            cli,
+            "run",
+            "--config",
+            fixture_cfg,
+            "--output",
+            sim_out,
+            "--robot",
+            "mock",
+            "--sim",
+            "mock",
+        ],
+        tmp_path,
+    )
+    assert "PASS" in sim_run
+    (sim_json,) = sim_out.glob("runs/*/run.json")
+    sim_doc = json.loads(sim_json.read_text(encoding="utf-8"))
+    simulator = sim_doc["provenance"]["simulator"]
+    assert simulator["name"] == "mock"
+    assert simulator["distribution"] == "livingproof-sim"
+    sim_version = _run(
+        [python, "-c", "from importlib.metadata import version; print(version('livingproof-sim'))"],
+        tmp_path,
+    ).strip()
+    assert simulator["version"] == sim_version
+    trial = sim_doc["trial"]["name"]
+    assert sorted(a["path"] for a in sim_doc["artifacts"] if a["role"] == "observation") == [
+        f"trials/{trial}/observation/observations.mcap",
+        f"trials/{trial}/observation/sim-observations.mcap",
+    ]
+    assert sim_doc["id"] in _run(
+        [bin_dir / "livingproof-results", "verify", sim_json.parent], tmp_path
+    )

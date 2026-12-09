@@ -18,7 +18,8 @@ from packaging.version import Version
 from livingproof_verifier.runner import CONFIG_FORMAT, run_verification
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS_FLOOR = Version("2.1.0")
+RESULTS_FLOOR = Version("2.6.0")  # first release with provenance.simulator
+SIM_FLOOR = Version("1.2.0")  # first release with livingproof.sims, load_sim and describe_sim
 
 EVALUATOR_MODULE = """
 import argparse, json
@@ -91,10 +92,21 @@ def _results_dependency() -> str:
     return dependency
 
 
-def test_livingproof_results_floor_is_at_least_2_1_0():
+def test_livingproof_results_floor_is_at_least_2_6_0():
     requirement = Requirement(_results_dependency())
     (floor,) = [spec.version for spec in requirement.specifier if spec.operator == ">="]
     assert Version(floor) >= RESULTS_FLOOR
+
+
+def test_livingproof_sim_floor_is_at_least_1_2_0():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    (dependency,) = [
+        item for item in project["dependencies"] if Requirement(item).name == "livingproof-sim"
+    ]
+    requirement = Requirement(dependency)
+    assert requirement.url is None, "livingproof-sim must come from a release, not a URL"
+    (floor,) = [spec.version for spec in requirement.specifier if spec.operator == ">="]
+    assert Version(floor) >= SIM_FLOOR
 
 
 def test_written_results_and_each_run_folder_conform(evaluator_env):

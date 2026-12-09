@@ -22,6 +22,14 @@ from livingproof_robot import (
     RobotResolutionError,
     load_robot,
 )
+from livingproof_sim import (
+    SimInfo,
+    SimResolutionError,
+    SimulationObservation,
+    Simulator,
+    describe_sim,
+    load_sim,
+)
 from mcap.writer import Writer
 
 from . import __version__
@@ -33,6 +41,11 @@ ROLE_EVALUATOR_OUTPUT = "evaluator-output"
 ROLE_THRESHOLDS = "thresholds"
 ROLE_EVIDENCE_MANIFEST = "evidence-manifest"
 THRESHOLDS_FILE = "thresholds.json"
+SIM_OBSERVATION_FILE = "sim-observations.mcap"
+ROBOT_TOPIC = "/robot/observation"
+ROBOT_SCHEMA = "livingproof.RobotObservation"
+SIM_TOPIC = "/sim/observation"
+SIM_SCHEMA = "livingproof.SimulationObservation"
 
 
 class VerificationExecutionError(RuntimeError):
@@ -243,6 +256,88 @@ def _drive_robot(robot: Robot, name: str) -> RobotObservation:
     return observation
 
 
+def _resolve_sim(name: str) -> tuple[Simulator, SimInfo]:
+    """Return a new simulator for ``name`` and where it comes from, through livingproof-sim."""
+    try:
+        return load_sim(name), describe_sim(name)
+    except SimResolutionError as exc:
+        raise VerificationExecutionError(f"Cannot resolve simulator {name!r}: {exc}") from exc
+
+
+def _trial_world(trial: dict[str, Any], sim_name: str) -> dict[str, str] | None:
+    """Return the optional ``trial.world`` object, checked but not interpreted."""
+    if "world" not in trial or trial["world"] is None:
+        return None
+    world = trial["world"]
+    problem = None
+    if not isinstance(world, dict):
+        problem = f"must be an object, got {type(world).__name__}"
+    elif set(world) != {"id", "version"}:
+        problem = f"must have exactly the keys 'id' and 'version', got {sorted(world)}"
+    elif not all(isinstance(world[key], str) and world[key] for key in ("id", "version")):
+        problem = "'id' and 'version' must be non-empty strings"
+    if problem is not None:
+        raise VerificationExecutionError(
+            f"Cannot set up simulator {sim_name!r}: configuration 'trial.world' {problem}."
+        )
+    return world
+
+
+def _run_trial(
+    sim: Simulator | None,
+    sim_name: str | None,
+    setup_config: dict[str, Any],
+    robot: Robot | None,
+    robot_name: str | None,
+) -> tuple[RobotObservation | None, list[SimulationObservation] | None]:
+    """Run one trial: ``sim.setup``, drive the robot, ``sim.run``, then always ``sim.stop``.
+
+    ``stop`` runs even when ``setup``, the robot drive or ``run`` fails, so a
+    partly started simulator is released.
+
+    Without a simulator the robot (if any) is driven alone. The robot never
+    receives the simulator, and the simulator only receives the robot's name.
+    Any failure, including ``stop()`` raising after a good run, is a
+    VerificationExecutionError that names the simulator and the step.
+    """
+    if sim is None:
+        observation = _drive_robot(robot, robot_name) if robot is not None else None
+        return observation, None
+
+    try:
+        try:
+            sim.setup(setup_config)
+        except Exception as exc:
+            raise VerificationExecutionError(
+                f"Simulator {sim_name!r} setup() failed: {exc}"
+            ) from exc
+        observation = _drive_robot(robot, robot_name) if robot is not None else None
+        try:
+            sim_observations = sim.run({"name": setup_config["trial"]})
+        except Exception as exc:
+            raise VerificationExecutionError(f"Simulator {sim_name!r} run() failed: {exc}") from exc
+        if not isinstance(sim_observations, list) or not all(
+            isinstance(item, SimulationObservation) for item in sim_observations
+        ):
+            raise VerificationExecutionError(
+                f"Simulator {sim_name!r} run() did not return a list of SimulationObservation "
+                f"(got {type(sim_observations).__name__})."
+            )
+    except BaseException as failure:
+        try:
+            sim.stop()
+        except Exception as stop_exc:
+            raise VerificationExecutionError(
+                f"{failure} Simulator {sim_name!r} stop() then also failed: {stop_exc}"
+            ) from stop_exc
+        raise
+    try:
+        sim.stop()
+    except Exception as exc:
+        raise VerificationExecutionError(f"Simulator {sim_name!r} stop() failed: {exc}") from exc
+    return observation, sim_observations
+
+
 # MCAP log_time is an unsigned 64-bit nanosecond count.
 _NS_PER_S = 1_000_000_000
 _UINT64_MAX_NS = (1 << 64) - 1
@@ -273,21 +368,48 @@ def _observation_time_ns(time_s: float) -> int:
     return stamped
 
 
-def _observation_payload(observation: RobotObservation) -> bytes:
+def _observation_fields(observation: RobotObservation | SimulationObservation) -> dict[str, Any]:
+    """Return the message fields: ``{time_s, values}``, plus ``step`` for a simulator."""
+    if isinstance(observation, SimulationObservation):
+        step = observation.step
+        if isinstance(step, bool) or not isinstance(step, int) or step < 0:
+            raise ValueError(f"step must be a non-negative integer, got {step!r}.")
+        return {"step": step, "time_s": observation.time_s, "values": observation.values}
+    return {"time_s": observation.time_s, "values": observation.values}
+
+
+def _observation_payload(observation: RobotObservation | SimulationObservation) -> bytes:
     """Encode one observation as strict JSON. NaN and inf are refused."""
+    fields = _observation_fields(observation)
     try:
-        return json.dumps(
-            {"time_s": observation.time_s, "values": observation.values},
-            allow_nan=False,
-        ).encode()
+        return json.dumps(fields, allow_nan=False).encode()
     except ValueError as exc:
         raise ValueError(f"observation values are not strict JSON: {exc}") from exc
 
 
-def _write_observation_mcap(observations: list[RobotObservation], path: Path) -> Path:
+def _observation_schema(with_step: bool) -> bytes:
+    properties: dict[str, Any] = {
+        "time_s": {"type": "number"},
+        "values": {"type": "object"},
+    }
+    required = ["time_s", "values"]
+    if with_step:
+        properties = {"step": {"type": "integer", "minimum": 0}, **properties}
+        required = ["step", *required]
+    return json.dumps({"type": "object", "properties": properties, "required": required}).encode()
+
+
+def _write_observation_mcap(
+    observations: list[RobotObservation] | list[SimulationObservation],
+    path: Path,
+    *,
+    topic: str = ROBOT_TOPIC,
+    schema_name: str = ROBOT_SCHEMA,
+) -> Path:
     """Write each observation as one JSON message in an MCAP file at ``path``.
 
-    One schema (``jsonschema``) and one channel (``/robot/observation``, JSON).
+    One schema (``jsonschema``) and one channel (``topic``, JSON). Robot
+    observations are ``{time_s, values}``; simulator observations add ``step``.
     ``log_time`` and ``publish_time`` are ``time_s`` in nanoseconds, so the file
     does not depend on the wall clock. Times and payloads are checked before
     any byte is written.
@@ -296,26 +418,17 @@ def _write_observation_mcap(observations: list[RobotObservation], path: Path) ->
         (_observation_time_ns(item.time_s), _observation_payload(item)) for item in observations
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
-    schema = json.dumps(
-        {
-            "type": "object",
-            "properties": {
-                "time_s": {"type": "number"},
-                "values": {"type": "object"},
-            },
-            "required": ["time_s", "values"],
-        }
-    ).encode()
+    schema = _observation_schema(schema_name == SIM_SCHEMA)
     with path.open("wb") as handle:
         writer = Writer(handle)
         writer.start()
         schema_id = writer.register_schema(
-            name="livingproof.RobotObservation",
+            name=schema_name,
             encoding="jsonschema",
             data=schema,
         )
         channel_id = writer.register_channel(
-            topic="/robot/observation",
+            topic=topic,
             message_encoding="json",
             schema_id=schema_id,
         )
@@ -335,6 +448,7 @@ def run_verification(
     output_dir: Path,
     evaluators: list[Path] | None = None,
     robot: str | None = None,
+    sim: str | None = None,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
 
@@ -345,6 +459,11 @@ def run_verification(
     ``robot``, when a non-empty name, is resolved and driven before anything is written,
     and what ``observe()`` returns is recorded as one MCAP observation for the trial.
     An empty string selects no robot and records nothing.
+    ``sim``, when a non-empty name, is resolved through livingproof-sim's ``load_sim``.
+    The trial is then ``setup`` (with the trial name, ``trial.world`` and the robot's
+    name), robot drive, ``run`` and, always, ``stop``. Its observations are recorded as
+    ``trials/<trial>/observation/sim-observations.mcap`` and ``describe_sim`` fills
+    ``provenance.simulator``. An empty string selects no simulator and records nothing.
     """
     config_file = config_path.resolve()
     config = _load_json(config_file, "configuration")
@@ -398,9 +517,22 @@ def run_verification(
     # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT, often
     # as "", and Click does not promise one handling of that value. Drive before
     # any write; record the observation with the trial once the writer exists.
-    observation: RobotObservation | None = None
-    if robot is not None and robot != "":
-        observation = _drive_robot(_resolve_robot(robot), robot)
+    robot_name = robot if robot else None
+    sim_name = sim if sim else None
+    resolved_robot = _resolve_robot(robot_name) if robot_name is not None else None
+    resolved_sim: Simulator | None = None
+    sim_info: SimInfo | None = None
+    setup_config: dict[str, Any] = {}
+    if sim_name is not None:
+        resolved_sim, sim_info = _resolve_sim(sim_name)
+        setup_config = {
+            "trial": trial_name,
+            "world": _trial_world(trial, sim_name),
+            "robot": robot_name,
+        }
+    observation, sim_observations = _run_trial(
+        resolved_sim, sim_name, setup_config, resolved_robot, robot_name
+    )
 
     output_root = output_dir.resolve()
 
@@ -422,6 +554,24 @@ def run_verification(
                     f"Cannot record robot {robot!r} observation for trial {trial_name!r}: {exc}"
                 ) from exc
             _add(writer, recorded, ROLE_OBSERVATION, trial=trial_name)
+        if sim_observations is not None:
+            sim_path = scratch / "sim-observations" / trial_name / SIM_OBSERVATION_FILE
+            try:
+                sim_recorded = _write_observation_mcap(
+                    sim_observations, sim_path, topic=SIM_TOPIC, schema_name=SIM_SCHEMA
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                raise VerificationExecutionError(
+                    f"Cannot record simulator {sim_name!r} observations for trial "
+                    f"{trial_name!r}: {exc}"
+                ) from exc
+            _add(
+                writer,
+                sim_recorded,
+                ROLE_OBSERVATION,
+                trial=trial_name,
+                dest=f"trials/{trial_name}/observation/{SIM_OBSERVATION_FILE}",
+            )
 
         for position, spec in enumerate(specs):
             eval_id = spec["id"]
@@ -573,19 +723,27 @@ def run_verification(
                 result_format=record["result_format"],
                 artifacts=record["artifacts"],
             )
+        provenance: dict[str, Any] = {
+            "verifier_version": __version__,
+            "config_ref": config_file.name,
+            "config_sha256": _sha256_file(config_file),
+            "commit": provenance_cfg.get("commit"),
+            "completed_at": completed_at,
+            "ci_run_url": provenance_cfg.get("ci_run_url"),
+        }
+        if sim_info is not None:
+            provenance["simulator"] = {
+                "name": sim_name,
+                "distribution": sim_info.distribution,
+                "version": sim_info.version,
+                "entry_point": sim_info.entry_point,
+            }
         try:
             writer.finish(
                 trial=trial_name,
                 verdict=overall_verdict,
                 started_at=started_at,
-                provenance={
-                    "verifier_version": __version__,
-                    "config_ref": config_file.name,
-                    "config_sha256": _sha256_file(config_file),
-                    "commit": provenance_cfg.get("commit"),
-                    "completed_at": completed_at,
-                    "ci_run_url": provenance_cfg.get("ci_run_url"),
-                },
+                provenance=provenance,
             )
             stored = save_run(output_root, scratch / "run")
         except (OSError, ValueError) as exc:
