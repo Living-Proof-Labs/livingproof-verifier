@@ -14,8 +14,13 @@ integration.
   [repository overview](../README.md) is the design agreed on 2026-12-07 and is mostly
   not built yet.
 - `--scenario` is accepted but has no effect yet.
-- `--sim` runs a trial through an installed simulator; only the built-in `mock`
-  exists so far, and worlds are passed through, not resolved.
+- `--sim` runs a trial through an installed simulator. `trial.world` may be
+  `{id, version}`, passed through unchanged, or a `document` path to a world
+  file (relative to the config file). A document is passed to the simulator as
+  `{spec, sha256}` of the file that was read. A configured `id` or `version`
+  must match the document's `id` and `content_version`. The verifier does not
+  look a world up or download one, and it passes the same value to every
+  simulator, including `mock`.
 
 ## First useful action
 

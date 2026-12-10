@@ -286,23 +286,95 @@ def _resolve_sim(name: str) -> tuple[Simulator, SimInfo]:
         raise VerificationExecutionError(f"Cannot resolve simulator {name!r}: {exc}") from exc
 
 
-def _trial_world(trial: dict[str, Any], sim_name: str) -> dict[str, str] | None:
-    """Return the optional ``trial.world`` object, checked but not interpreted."""
+def _world_problem(sim_name: str, detail: str) -> VerificationExecutionError:
+    return VerificationExecutionError(
+        f"Cannot set up simulator {sim_name!r}: configuration 'trial.world' {detail}."
+    )
+
+
+def _trial_world(trial: dict[str, Any], sim_name: str, base_dir: Path) -> dict[str, Any] | None:
+    """Return the ``world`` value for ``sim.setup``.
+
+    ``{"id", "version"}`` is checked and returned unchanged, for a simulator that only
+    needs the world's name. ``{"document": <path>}`` reads that file (relative to the
+    config file, like the other configured paths) and returns ``{"spec", "sha256"}``,
+    where ``sha256`` is the digest of the bytes that were read and ``spec`` is those
+    bytes parsed as a JSON object. ``id`` and ``version`` are included only when the
+    configuration names them, and then each must match the document (``id`` against
+    ``id``, ``version`` against ``content_version``). Nothing here looks up, downloads,
+    or substitutes a world. ``trial.worlds_root`` is not consulted.
+    """
     if "world" not in trial or trial["world"] is None:
         return None
     world = trial["world"]
-    problem = None
-    if not isinstance(world, dict):
-        problem = f"must be an object, got {type(world).__name__}"
-    elif set(world) != {"id", "version"}:
-        problem = f"must have exactly the keys 'id' and 'version', got {sorted(world)}"
-    elif not all(isinstance(world[key], str) and world[key] for key in ("id", "version")):
-        problem = "'id' and 'version' must be non-empty strings"
+    problem = _world_shape_problem(world)
     if problem is not None:
-        raise VerificationExecutionError(
-            f"Cannot set up simulator {sim_name!r}: configuration 'trial.world' {problem}."
+        raise _world_problem(sim_name, problem)
+    if "document" not in world:
+        return world
+    return _load_world_document(world, sim_name, base_dir)
+
+
+def _world_shape_problem(world: Any) -> str | None:
+    """The shape error for ``trial.world``, or None when the object is usable."""
+    if not isinstance(world, dict):
+        return f"must be an object, got {type(world).__name__}"
+    keys = set(world)
+    named = keys == {"id", "version"}
+    documented = "document" in keys and keys <= {"document", "id", "version"}
+    if not named and not documented:
+        return (
+            "must be {id, version}, or {document} with optional id and version, "
+            f"got {sorted(keys)}"
         )
-    return world
+    if documented and (not isinstance(world["document"], str) or not world["document"]):
+        return "'document' must be a non-empty path string"
+    for key in ("id", "version"):
+        if key in world and (not isinstance(world[key], str) or not world[key]):
+            return f"'{key}' must be a non-empty string"
+    return None
+
+
+def _load_world_document(world: dict[str, Any], sim_name: str, base_dir: Path) -> dict[str, Any]:
+    """Read the configured world file and return ``{spec, sha256}`` for ``sim.setup``.
+
+    ``id`` and ``version`` are copied from the configuration only. They are not filled
+    in from the document. A name that does not match the document is an execution error
+    before the simulator is set up.
+    """
+    path = _resolve_path(base_dir, world["document"], "trial.world.document")
+    if not path.is_file():
+        raise _world_problem(sim_name, f"world document not found: {path}")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise _world_problem(sim_name, f"cannot read world document {path}: {exc}") from exc
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise _world_problem(sim_name, f"world document {path} is not UTF-8 text: {exc}") from exc
+    except ValueError as exc:
+        raise _world_problem(sim_name, f"invalid JSON in world document {path}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise _world_problem(
+            sim_name,
+            f"world document {path} must be a JSON object, got {type(parsed).__name__}",
+        )
+    mismatches: list[str] = []
+    if "id" in world and world["id"] != parsed.get("id"):
+        mismatches.append(f"id {world['id']!r} does not match the document id {parsed.get('id')!r}")
+    if "version" in world and world["version"] != parsed.get("content_version"):
+        mismatches.append(
+            f"version {world['version']!r} does not match the document content_version "
+            f"{parsed.get('content_version')!r}"
+        )
+    if mismatches:
+        raise _world_problem(sim_name, "; ".join(mismatches))
+    passed: dict[str, Any] = {"spec": parsed, "sha256": hashlib.sha256(raw).hexdigest()}
+    for key in ("id", "version"):
+        if key in world:
+            passed[key] = world[key]
+    return passed
 
 
 def _trial_loop(trial: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
@@ -685,8 +757,11 @@ def run_verification(
     and what ``observe()`` returns is recorded as one MCAP observation for the trial.
     An empty string selects no robot and records nothing.
     ``sim``, when a non-empty name, is resolved through livingproof-sim's ``load_sim``.
-    The trial is then ``setup`` (with the trial name, ``trial.world`` and the robot's
-    name), robot drive, ``run`` and, always, ``stop``. Its observations are recorded as
+    The trial is then ``setup`` (with the trial name, the world value from ``trial.world``
+    and the robot's name), robot drive, ``run`` and, always, ``stop``. A ``trial.world``
+    of ``{"id", "version"}`` is passed unchanged. A ``trial.world`` with ``document`` is
+    read from that path and passed as ``{"spec", "sha256"}`` of the file, plus ``id`` and
+    ``version`` only when the configuration names them. Its observations are recorded as
     ``trials/<trial>/observation/sim-observations.mcap`` and ``describe_sim`` fills
     ``provenance.simulator``. An empty string selects no simulator and records nothing.
 
@@ -761,7 +836,7 @@ def run_verification(
         resolved_sim, sim_info = _resolve_sim(sim_name)
         setup_config = {
             "trial": trial_name,
-            "world": _trial_world(trial, sim_name),
+            "world": _trial_world(trial, sim_name, base_dir),
             "robot": robot_name,
         }
     loop = _plan_closed_loop(duration_s, loop_command, resolved_sim, resolved_robot, robot_name)

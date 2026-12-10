@@ -19,10 +19,16 @@ LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
 With --sim NAME the simulator is set up with the trial name, the config's optional
-trial.world ({"id": ..., "version": ...}, passed unchanged) and the robot name;
-the robot is driven; the simulator runs; and it is always stopped. Its observations
-are recorded as trials/<trial>/observation/sim-observations.mcap and the run.json
-gains provenance.simulator (name, distribution, version, entry_point).
+trial.world and the robot name; the robot is driven; the simulator runs; and it is
+always stopped. trial.world {"id", "version"} is passed unchanged. trial.world
+{"document": path} is read (the path is relative to the config file, like the other
+configured paths) and passed as {"spec", "sha256"} of that file's bytes. id and
+version are included only when the configuration names them, and then they must match
+the document's id and content_version; a mismatch is exit 1 and no run folder is
+written. The verifier does not look up or download a world. The same value is passed
+to every simulator, including mock. Observations are recorded as
+trials/<trial>/observation/sim-observations.mcap and the run.json gains
+provenance.simulator (name, distribution, version, entry_point).
 
 \b
 With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the optional
@@ -35,9 +41,10 @@ Exit codes:
   0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
   1  The run could not execute; no run folder (or --result-file) was written. This
      includes an unknown --robot or --sim name (the message lists the installed
-     ones), an invalid trial.duration_s or trial.command, a robot whose control()
-     raises (the message names the robot and the tick), and a simulator whose
-     setup, run or stop fails.
+     ones), an invalid trial.world (including a missing world document, or an id
+     or version that does not match that document), an invalid trial.duration_s
+     or trial.command, a robot whose control() raises (the message names the
+     robot and the tick), and a simulator whose setup, run or stop fails.
   2  Usage error, such as a missing required option.
 """
 
