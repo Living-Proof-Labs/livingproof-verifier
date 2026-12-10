@@ -25,11 +25,19 @@ are recorded as trials/<trial>/observation/sim-observations.mcap and the run.jso
 gains provenance.simulator (name, distribution, version, entry_point).
 
 \b
+With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the optional
+trial.command (a JSON object) close the control loop when the simulator has
+run_with_robot and the robot has model() and control(): the simulator is given the
+robot and calls its control() every control period. Otherwise nothing changes.
+
+\b
 Exit codes:
   0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
   1  The run could not execute; no run folder (or --result-file) was written. This
      includes an unknown --robot or --sim name (the message lists the installed
-     ones) and a simulator whose setup, run or stop fails.
+     ones), an invalid trial.duration_s or trial.command, a robot whose control()
+     raises (the message names the robot and the tick), and a simulator whose
+     setup, run or stop fails.
   2  Usage error, such as a missing required option.
 """
 

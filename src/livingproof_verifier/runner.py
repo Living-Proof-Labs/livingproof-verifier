@@ -9,6 +9,7 @@ import math
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,13 +18,16 @@ from typing import Any
 from livingproof_results import ROLE_OBSERVATION, Artifact, RunWriter, save_run
 from livingproof_results.run import default_layout
 from livingproof_robot import (
+    ControllableRobot,
     Robot,
     RobotCapability,
+    RobotModel,
     RobotObservation,
     RobotResolutionError,
     load_robot,
 )
 from livingproof_sim import (
+    ControlledSimulator,
     SimInfo,
     SimResolutionError,
     SimulationObservation,
@@ -47,6 +51,8 @@ ROBOT_TOPIC = "/robot/observation"
 ROBOT_SCHEMA = "livingproof.RobotObservation"
 SIM_TOPIC = "/sim/observation"
 SIM_SCHEMA = "livingproof.SimulationObservation"
+MAX_DURATION_S = 600
+MAX_LOOP_TICKS = 1_000_000
 
 
 class VerificationExecutionError(RuntimeError):
@@ -299,12 +305,166 @@ def _trial_world(trial: dict[str, Any], sim_name: str) -> dict[str, str] | None:
     return world
 
 
+def _trial_loop(trial: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
+    """Return the checked ``trial.duration_s`` (or None) and ``trial.command`` (default ``{}``).
+
+    Both are optional, and a null value is the same as absent. They are checked before any
+    robot or simulator is resolved, so a bad value never reaches either.
+    """
+    duration = trial.get("duration_s")
+    if duration is not None and (
+        isinstance(duration, bool)
+        or not isinstance(duration, (int, float))
+        or not math.isfinite(duration)
+        or not 0 < duration <= MAX_DURATION_S
+    ):
+        raise VerificationExecutionError(
+            f"Configuration 'trial.duration_s' must be a number greater than 0 and at most "
+            f"{MAX_DURATION_S}, got {duration!r}."
+        )
+    command = trial.get("command")
+    if command is None:
+        command = {}
+    if not isinstance(command, dict):
+        raise VerificationExecutionError(
+            f"Configuration 'trial.command' must be an object, got {type(command).__name__}."
+        )
+    try:
+        json.dumps(command, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise VerificationExecutionError(
+            f"Configuration 'trial.command' must be strict JSON: {exc}"
+        ) from exc
+    return duration, command
+
+
+class _ControlRecorder:
+    """The robot as the simulator sees it: forwards ``model`` and ``control``, and records.
+
+    The simulator closes the loop, so the verifier hands it this object instead of the robot.
+    ``model()`` is asked of the robot once and cached. Every ``control`` call is counted, the
+    targets it returned are kept with that call's own tick number for the robot's observation
+    MCAP, and a failure is kept so the run can name the robot and the tick whatever the
+    simulator does with the error (re-raise it as something else, or swallow it).
+    """
+
+    def __init__(self, robot: ControllableRobot, name: str) -> None:
+        self._robot = robot
+        self._name = name
+        self._model: RobotModel | None = None
+        self.calls = 0
+        self.recorded: list[tuple[int, dict[str, Any]]] = []  # (the call's own tick, targets)
+        self.failure: tuple[int, Exception] | None = None
+
+    def model(self) -> RobotModel:
+        if self._model is None:
+            self._model = self._robot.model()
+        return self._model
+
+    def control(self, sensors: dict[str, Any], command: dict[str, Any]) -> dict[str, float]:
+        self.calls += 1
+        tick = self.calls
+        try:
+            targets = self._robot.control(sensors, command)
+            if targets is not None and not isinstance(targets, Mapping):
+                raise TypeError(
+                    f"control() did not return a mapping of actuator targets "
+                    f"(got {type(targets).__name__})"
+                )
+        except Exception as exc:
+            self.failure = (tick, exc)
+            raise
+        self.recorded.append((tick, dict(targets or {})))
+        return targets
+
+
+@dataclass
+class _ClosedLoop:
+    """The closed-loop plan for one trial: who drives it, how long, and with what command."""
+
+    recorder: _ControlRecorder
+    robot_name: str
+    steps: int
+    control_dt_s: float
+    command: dict[str, Any]
+    robot_model: dict[str, Any]
+
+    def trial(self, name: str) -> dict[str, Any]:
+        return {"name": name, "steps": self.steps, "command": self.command}
+
+    def robot_observations(self) -> list[RobotObservation]:
+        """One observation per successful control call: its targets and its own 1-based tick."""
+        return [
+            RobotObservation(
+                time_s=round((tick - 1) * self.control_dt_s, 9),
+                values={"tick": tick, "actuator_targets": targets},
+            )
+            for tick, targets in self.recorder.recorded
+        ]
+
+
+def _plan_closed_loop(
+    duration_s: float | None,
+    command: dict[str, Any],
+    sim: Simulator | None,
+    robot: Robot | None,
+    robot_name: str | None,
+) -> _ClosedLoop | None:
+    """Return the closed-loop plan, or None to keep the open-loop path unchanged.
+
+    The loop is used only when ``trial.duration_s`` is set, the simulator is a
+    ``ControlledSimulator`` (it has ``run_with_robot``) and the robot is a
+    ``ControllableRobot`` (it has ``model`` and ``control``). Anything else is today's path.
+    The robot's ``model()`` is called here, once, before the simulator is set up.
+    """
+    if (
+        duration_s is None
+        or sim is None
+        or robot is None
+        or not isinstance(sim, ControlledSimulator)
+        or not isinstance(robot, ControllableRobot)
+    ):
+        return None
+    recorder = _ControlRecorder(robot, robot_name)
+    try:
+        model = recorder.model()
+        model_config = model.to_config()
+        control_dt_s = model_config["control_dt_s"]
+    except Exception as exc:
+        raise VerificationExecutionError(f"Robot {robot_name!r} model() failed: {exc}") from exc
+    if (
+        isinstance(control_dt_s, bool)
+        or not isinstance(control_dt_s, (int, float))
+        or not math.isfinite(control_dt_s)
+        or control_dt_s <= 0
+    ):
+        raise VerificationExecutionError(
+            f"Robot {robot_name!r} model() control_dt_s must be a positive number, "
+            f"got {control_dt_s!r}."
+        )
+    steps = round(duration_s / control_dt_s)
+    if not 1 <= steps <= MAX_LOOP_TICKS:
+        raise VerificationExecutionError(
+            f"trial.duration_s {duration_s!r} with control_dt_s {control_dt_s!r} gives {steps} "
+            f"control ticks; it must be between 1 and {MAX_LOOP_TICKS}."
+        )
+    return _ClosedLoop(
+        recorder=recorder,
+        robot_name=robot_name,
+        steps=steps,
+        control_dt_s=float(control_dt_s),
+        command=command,
+        robot_model=model_config,
+    )
+
+
 def _run_trial(
     sim: Simulator | None,
     sim_name: str | None,
     setup_config: dict[str, Any],
     robot: Robot | None,
     robot_name: str | None,
+    loop: _ClosedLoop | None = None,
 ) -> tuple[RobotObservation | None, list[SimulationObservation] | None]:
     """Run one trial: ``sim.setup``, drive the robot, ``sim.run``, then always ``sim.stop``.
 
@@ -313,6 +473,8 @@ def _run_trial(
 
     Without a simulator the robot (if any) is driven alone. The robot never
     receives the simulator, and the simulator only receives the robot's name.
+    With a closed-loop plan, ``run`` is replaced by ``sim.run_with_robot``: the simulator
+    calls the robot's ``control`` every control period and the verifier only records.
     Any failure, including ``stop()`` raising after a good run, is a
     VerificationExecutionError that names the simulator and the step.
     """
@@ -328,10 +490,15 @@ def _run_trial(
                 f"Simulator {sim_name!r} setup() failed: {exc}"
             ) from exc
         observation = _drive_robot(robot, robot_name) if robot is not None else None
-        try:
-            sim_observations = sim.run({"name": setup_config["trial"]})
-        except Exception as exc:
-            raise VerificationExecutionError(f"Simulator {sim_name!r} run() failed: {exc}") from exc
+        if loop is None:
+            try:
+                sim_observations = sim.run({"name": setup_config["trial"]})
+            except Exception as exc:
+                raise VerificationExecutionError(
+                    f"Simulator {sim_name!r} run() failed: {exc}"
+                ) from exc
+        else:
+            sim_observations = _run_closed_loop(sim, sim_name, setup_config["trial"], loop)
         if not isinstance(sim_observations, list) or not all(
             isinstance(item, SimulationObservation) for item in sim_observations
         ):
@@ -356,6 +523,44 @@ def _run_trial(
     except Exception as exc:
         raise VerificationExecutionError(f"Simulator {sim_name!r} stop() failed: {exc}") from exc
     return observation, sim_observations
+
+
+def _run_closed_loop(
+    sim: ControlledSimulator, sim_name: str, trial_name: str, loop: _ClosedLoop
+) -> Any:
+    """Hand the robot to ``sim.run_with_robot``; name the robot and tick if its control fails."""
+    try:
+        observations = sim.run_with_robot(loop.trial(trial_name), loop.recorder)
+    except Exception as exc:
+        if loop.recorder.failure is not None:
+            raise _control_failure(loop) from exc
+        raise VerificationExecutionError(
+            f"Simulator {sim_name!r} run_with_robot() failed: {exc}"
+        ) from exc
+    if loop.recorder.failure is not None:
+        # The simulator caught the robot's failure and carried on. The verifier is the trust
+        # anchor for the run, so a robot failure fails it whatever the simulator did.
+        raise _control_failure(loop)
+    if loop.recorder.calls == 0:
+        raise VerificationExecutionError(
+            f"Simulator {sim_name!r} run_with_robot() never called control() on robot "
+            f"{loop.robot_name!r}, so the loop was not closed."
+        )
+    if loop.recorder.calls != loop.steps:
+        raise VerificationExecutionError(
+            f"Simulator {sim_name!r} run_with_robot() called control() on robot "
+            f"{loop.robot_name!r} {loop.recorder.calls} times, but the trial planned "
+            f"{loop.steps} control ticks."
+        )
+    return observations
+
+
+def _control_failure(loop: _ClosedLoop) -> VerificationExecutionError:
+    assert loop.recorder.failure is not None
+    tick, cause = loop.recorder.failure
+    return VerificationExecutionError(
+        f"Robot {loop.robot_name!r} control() failed on tick {tick}: {cause}"
+    )
 
 
 # MCAP log_time is an unsigned 64-bit nanosecond count.
@@ -484,6 +689,13 @@ def run_verification(
     name), robot drive, ``run`` and, always, ``stop``. Its observations are recorded as
     ``trials/<trial>/observation/sim-observations.mcap`` and ``describe_sim`` fills
     ``provenance.simulator``. An empty string selects no simulator and records nothing.
+
+    With ``trial.duration_s`` set, a simulator that has ``run_with_robot`` and a robot that
+    has ``model`` and ``control``, the loop is closed: ``robot.model().to_config()`` is added
+    to the setup config as ``robot_model``, and instead of ``run`` the simulator is given
+    the robot and calls its ``control`` every control period for ``duration_s`` (``trial.command``
+    is passed to each call). Each call's targets are recorded in the robot's observation MCAP.
+    Otherwise the trial runs as it always has.
     """
     config_file = config_path.resolve()
     config = _load_json(config_file, "configuration")
@@ -529,6 +741,7 @@ def run_verification(
         raise VerificationExecutionError("Configuration requires at least one evaluator.")
 
     specs = [_load_evaluator_spec(entry, base_dir) for entry in raw_evaluators]
+    duration_s, loop_command = _trial_loop(trial)
     robot_graders = [s["id"] for s in specs if s.get("grading") == "robot"]
     if len(robot_graders) > 1:
         raise VerificationExecutionError(
@@ -551,9 +764,15 @@ def run_verification(
             "world": _trial_world(trial, sim_name),
             "robot": robot_name,
         }
+    loop = _plan_closed_loop(duration_s, loop_command, resolved_sim, resolved_robot, robot_name)
+    if loop is not None:
+        setup_config = {**setup_config, "robot_model": loop.robot_model}
     observation, sim_observations = _run_trial(
-        resolved_sim, sim_name, setup_config, resolved_robot, robot_name
+        resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop
     )
+    robot_observations = [observation] if observation is not None else []
+    if loop is not None:
+        robot_observations += loop.robot_observations()
 
     output_root = output_dir.resolve()
 
@@ -566,10 +785,10 @@ def run_verification(
         scratch = Path(scratch_name)
         writer = RunWriter(scratch / "run", run_id=run_id)
         _add(writer, manifest_path, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
-        if observation is not None:
+        if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"
             try:
-                recorded = _write_observation_mcap([observation], mcap_path)
+                recorded = _write_observation_mcap(robot_observations, mcap_path)
             except (OSError, ValueError, TypeError) as exc:
                 raise VerificationExecutionError(
                     f"Cannot record robot {robot!r} observation for trial {trial_name!r}: {exc}"

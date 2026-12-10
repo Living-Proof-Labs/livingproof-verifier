@@ -13,8 +13,8 @@ license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
     "livingproof-results>=2.6.0",
-    "livingproof-robot>=1.2.0",
-    "livingproof-sim>=1.2.0",
+    "livingproof-robot>=1.3.0",
+    "livingproof-sim>=1.3.0",
     "mcap>=0.0.15",
 ]
 
