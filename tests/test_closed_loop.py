@@ -142,13 +142,20 @@ LOOP_SIM = textwrap.dedent(
             observations = [SimulationObservation(step=0, time_s=0.0, values={"targets": {}})]
             if mode == "no-control":
                 return observations
-            for tick in range(1, trial["steps"] + 1):
+            steps = trial["steps"]
+            if mode == "short":
+                steps = steps // 2
+            elif mode == "extra":
+                steps += 1
+            targets = {}
+            for tick in range(1, steps + 1):
                 try:
                     targets = robot.control(dict(observations[-1].values), dict(trial["command"]))
                 except Exception as exc:
                     if mode == "wrap":
                         raise RuntimeError(f"simulator lost the robot: {exc}") from exc
-                    raise
+                    if mode != "swallow":  # "swallow" keeps the previous targets and carries on
+                        raise
                 observations.append(
                     SimulationObservation(
                         step=tick, time_s=tick * 0.02, values={"targets": dict(targets)}
@@ -415,6 +422,88 @@ def test_control_raising_on_tick_7_names_the_robot_and_tick(
     _failure(workspace, "ctl", "loop", "Robot 'ctl'", "tick 7", "control exploded", duration_s=1.0)
     assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
     assert len(plugins["ctl"].CALLS) == 7
+
+
+def test_a_simulator_that_swallows_the_tick_7_failure_still_fails_the_run(
+    workspace, plugins, monkeypatch
+):
+    monkeypatch.setenv("CTL_MODE", "raise-on-7")
+    monkeypatch.setenv("LOOP_SIM_MODE", "swallow")
+    _failure(workspace, "ctl", "loop", "Robot 'ctl'", "tick 7", "control exploded", duration_s=1.0)
+    # The simulator carried on to the end of the loop, and the run failed anyway.
+    assert len(plugins["ctl"].CALLS) == 50
+    assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
+    assert plugins["loop"].EVENTS.count("stop") == 1
+
+
+def test_a_swallowing_simulator_fails_the_run_from_the_cli_with_no_run_folder(
+    workspace, plugins, monkeypatch
+):
+    monkeypatch.setenv("CTL_MODE", "raise-on-7")
+    monkeypatch.setenv("LOOP_SIM_MODE", "swallow")
+    result = _cli(_config(workspace, duration_s=1.0), workspace, "--robot", "ctl", "--sim", "loop")
+    assert result.exit_code == 1
+    assert "Robot 'ctl' control() failed on tick 7: control exploded" in result.stderr
+    assert plugins["loop"].EVENTS.count("stop") == 1
+    assert not workspace["out"].exists()
+
+
+def test_each_recorded_tick_is_the_calls_own_tick(workspace, plugins, monkeypatch):
+    # A tick whose call failed leaves a gap in the list of successful results. The recorded
+    # ticks must still be the call numbers, not positions in that list. Run the recorder
+    # directly, so the gap survives (a run with a failed call is refused as a whole).
+    from livingproof_verifier.runner import _ClosedLoop, _ControlRecorder
+
+    calls = []
+
+    class Robot:
+        def control(self, sensors, command):
+            calls.append(1)
+            if len(calls) == 7:
+                raise RuntimeError("control exploded")
+            return {"hip": len(calls) / 10}
+
+    recorder = _ControlRecorder(Robot(), "ctl")  # type: ignore[arg-type]
+    for _ in range(10):
+        try:
+            recorder.control({}, {})
+        except RuntimeError:
+            pass
+    loop = _ClosedLoop(recorder, "ctl", 10, 0.02, {}, {})
+    recorded = [
+        (o.values["tick"], o.values["actuator_targets"]["hip"]) for o in loop.robot_observations()
+    ]
+    assert recorded == [
+        (1, 0.1),
+        (2, 0.2),
+        (3, 0.3),
+        (4, 0.4),
+        (5, 0.5),
+        (6, 0.6),
+        (8, 0.8),
+        (9, 0.9),
+        (10, 1.0),
+    ]
+    assert [o.time_s for o in loop.robot_observations()][6] == round(7 * 0.02, 9)
+
+
+@pytest.mark.parametrize("mode", ["short", "extra"])
+def test_a_simulator_that_calls_control_a_different_number_of_times_fails_the_run(
+    workspace, plugins, monkeypatch, mode
+):
+    monkeypatch.setenv("LOOP_SIM_MODE", mode)
+    calls = {"short": 25, "extra": 51}[mode]
+    _failure(
+        workspace,
+        "ctl",
+        "loop",
+        "robot 'ctl'",
+        f"{calls} times",
+        "planned 50 control ticks",
+        duration_s=1.0,
+    )
+    assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
+    assert len(plugins["ctl"].CALLS) == calls
 
 
 def test_control_failure_exits_1_from_the_cli_with_no_run_folder(workspace, plugins, monkeypatch):

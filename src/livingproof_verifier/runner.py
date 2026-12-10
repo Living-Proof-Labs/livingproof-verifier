@@ -343,8 +343,9 @@ class _ControlRecorder:
 
     The simulator closes the loop, so the verifier hands it this object instead of the robot.
     ``model()`` is asked of the robot once and cached. Every ``control`` call is counted, the
-    targets it returned are kept for the robot's observation MCAP, and a failure is kept so the
-    run can name the robot and the tick even if the simulator re-raises it as something else.
+    targets it returned are kept with that call's own tick number for the robot's observation
+    MCAP, and a failure is kept so the run can name the robot and the tick whatever the
+    simulator does with the error (re-raise it as something else, or swallow it).
     """
 
     def __init__(self, robot: ControllableRobot, name: str) -> None:
@@ -352,7 +353,7 @@ class _ControlRecorder:
         self._name = name
         self._model: RobotModel | None = None
         self.calls = 0
-        self.targets: list[dict[str, Any]] = []
+        self.recorded: list[tuple[int, dict[str, Any]]] = []  # (the call's own tick, targets)
         self.failure: tuple[int, Exception] | None = None
 
     def model(self) -> RobotModel:
@@ -373,7 +374,7 @@ class _ControlRecorder:
         except Exception as exc:
             self.failure = (tick, exc)
             raise
-        self.targets.append(dict(targets or {}))
+        self.recorded.append((tick, dict(targets or {})))
         return targets
 
 
@@ -392,13 +393,13 @@ class _ClosedLoop:
         return {"name": name, "steps": self.steps, "command": self.command}
 
     def robot_observations(self) -> list[RobotObservation]:
-        """One observation per control call: the targets it returned and its 1-based tick."""
+        """One observation per successful control call: its targets and its own 1-based tick."""
         return [
             RobotObservation(
-                time_s=round(index * self.control_dt_s, 9),
-                values={"tick": index + 1, "actuator_targets": targets},
+                time_s=round((tick - 1) * self.control_dt_s, 9),
+                values={"tick": tick, "actuator_targets": targets},
             )
-            for index, targets in enumerate(self.recorder.targets)
+            for tick, targets in self.recorder.recorded
         ]
 
 
@@ -532,19 +533,34 @@ def _run_closed_loop(
         observations = sim.run_with_robot(loop.trial(trial_name), loop.recorder)
     except Exception as exc:
         if loop.recorder.failure is not None:
-            tick, cause = loop.recorder.failure
-            raise VerificationExecutionError(
-                f"Robot {loop.robot_name!r} control() failed on tick {tick}: {cause}"
-            ) from exc
+            raise _control_failure(loop) from exc
         raise VerificationExecutionError(
             f"Simulator {sim_name!r} run_with_robot() failed: {exc}"
         ) from exc
+    if loop.recorder.failure is not None:
+        # The simulator caught the robot's failure and carried on. The verifier is the trust
+        # anchor for the run, so a robot failure fails it whatever the simulator did.
+        raise _control_failure(loop)
     if loop.recorder.calls == 0:
         raise VerificationExecutionError(
             f"Simulator {sim_name!r} run_with_robot() never called control() on robot "
             f"{loop.robot_name!r}, so the loop was not closed."
         )
+    if loop.recorder.calls != loop.steps:
+        raise VerificationExecutionError(
+            f"Simulator {sim_name!r} run_with_robot() called control() on robot "
+            f"{loop.robot_name!r} {loop.recorder.calls} times, but the trial planned "
+            f"{loop.steps} control ticks."
+        )
     return observations
+
+
+def _control_failure(loop: _ClosedLoop) -> VerificationExecutionError:
+    assert loop.recorder.failure is not None
+    tick, cause = loop.recorder.failure
+    return VerificationExecutionError(
+        f"Robot {loop.robot_name!r} control() failed on tick {tick}: {cause}"
+    )
 
 
 # MCAP log_time is an unsigned 64-bit nanosecond count.
