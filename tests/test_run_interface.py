@@ -1191,6 +1191,249 @@ def test_invalid_trial_world_exits_1_before_the_sim_is_set_up(
     assert not workspace["out"].exists()
 
 
+# Pretty-printed on purpose: the digest is of these bytes, not of a re-encoding.
+WORLD_DOCUMENT = (
+    b"{\n"
+    b'  "id": "hallway-open",\n'
+    b'  "content_version": "0.1.0",\n'
+    b'  "note": "brought-by-someone-else"\n'
+    b"}\n"
+)
+WORLD_DOCUMENT_RELATIVE = "worlds/hallway-open.json"
+
+
+def _plant_world_document(workspace: dict, raw: bytes = WORLD_DOCUMENT) -> bytes:
+    """Write ``raw`` beside the config and point ``trial.world.document`` at it."""
+    path = Path(workspace["config"]).parent / WORLD_DOCUMENT_RELATIVE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+    return raw
+
+
+def _document_world(**extra: str) -> dict:
+    return {"document": WORLD_DOCUMENT_RELATIVE, **extra}
+
+
+def _refuse_network(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Record any ``urlopen`` and fail the call. A world must not be fetched."""
+    calls: list = []
+
+    def urlopen(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise RuntimeError("world fetch")
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    return calls
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_world_document_reaches_the_simulator_as_spec_and_file_sha256(
+    workspace, tmp_path, monkeypatch, absolute
+):
+    raw = _plant_world_document(workspace)
+    parsed = json.loads(raw)
+    file_digest = hashlib.sha256(raw).hexdigest()
+    assert file_digest != hashlib.sha256(json.dumps(parsed).encode()).hexdigest()
+    document = (
+        str(Path(workspace["config"]).parent / WORLD_DOCUMENT_RELATIVE)
+        if absolute
+        else WORLD_DOCUMENT_RELATIVE
+    )
+    _with_world(workspace, {"document": document})
+    calls = _refuse_network(monkeypatch)
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    assert result.exit_code == 0, result.stderr
+    assert calls == []
+    (setup,) = spy.SETUP
+    assert setup["world"] == {"spec": parsed, "sha256": file_digest}
+    assert setup["world"]["spec"]["note"] == "brought-by-someone-else"
+    assert set(setup["world"]) == {"spec", "sha256"}
+    run_dir, _document = _one_run(workspace["out"])
+    verify_run(run_dir)
+
+
+def test_a_foreign_world_document_is_passed_through_without_substitution(
+    workspace, tmp_path, monkeypatch
+):
+    raw = b'{"supplier": "other-lab", "layout": {"kind": "room"}}\n'
+    _plant_world_document(workspace, raw)
+    _with_world(workspace, _document_world())
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    assert result.exit_code == 0, result.stderr
+    assert spy.SETUP[0]["world"] == {
+        "spec": json.loads(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"id": "hallway-open"},
+        {"version": "0.1.0"},
+        {"id": "hallway-open", "version": "0.1.0"},
+    ],
+)
+def test_id_and_version_are_forwarded_only_when_the_configuration_names_them(
+    workspace, tmp_path, monkeypatch, extra
+):
+    raw = _plant_world_document(workspace)
+    _with_world(workspace, _document_world(**extra))
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    assert result.exit_code == 0, result.stderr
+    world = spy.SETUP[0]["world"]
+    assert world["spec"] == json.loads(raw)
+    assert world["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert set(world) == {"spec", "sha256", *extra}
+    for key, value in extra.items():
+        assert world[key] == value
+
+
+@pytest.mark.parametrize(
+    ("extra", "needle"),
+    [
+        ({"id": "not-this-world"}, "id 'not-this-world'"),
+        ({"version": "9.9.9"}, "content_version '0.1.0'"),
+        ({"id": "hallway-open", "version": "9.9.9"}, "version '9.9.9'"),
+        ({"id": "not-this-world", "version": "0.1.0"}, "id 'not-this-world'"),
+    ],
+)
+def test_a_mismatched_world_id_or_version_is_an_execution_error(
+    workspace, tmp_path, monkeypatch, extra, needle
+):
+    _plant_world_document(workspace)
+    _with_world(workspace, _document_world(**extra))
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result, "simulator 'spy'", "trial.world", needle)
+    assert spy.EVENTS == []
+    assert spy.SETUP == []
+    assert not workspace["out"].exists()
+
+
+def test_a_named_id_the_document_does_not_carry_is_an_execution_error(
+    workspace, tmp_path, monkeypatch
+):
+    _plant_world_document(workspace, b'{"supplier": "other-lab"}\n')
+    _with_world(workspace, _document_world(id="hallway-open"))
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result, "id 'hallway-open'", "None")
+    assert spy.EVENTS == []
+    assert not workspace["out"].exists()
+
+
+def test_mock_receives_a_configured_world_document_as_spec_and_sha256(workspace, monkeypatch):
+    raw = _plant_world_document(workspace)
+    _with_world(workspace, _document_world())
+    calls = _refuse_network(monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "mock")
+    assert result.exit_code == 0, result.stderr
+    assert calls == []
+    run_dir, document = _one_run(workspace["out"])
+    (artifact,) = _sim_artifacts(document)
+    (message,) = _read_observation_messages(run_dir / artifact["path"])[:1]
+    assert _payload(message[2])["values"]["world"] == {
+        "spec": json.loads(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def test_an_id_and_version_world_is_not_looked_up_or_fetched(workspace, tmp_path, monkeypatch):
+    config_dir = Path(workspace["config"]).parent
+    marker = b'{"looked-up": true, "id": "hallway-open", "content_version": "9.9.9"}\n'
+    catalog = config_dir / "catalog"
+    for directory in (catalog, config_dir):
+        for relative in (
+            "hallway-open.json",
+            "hallway-open/world.json",
+            "worlds/hallway-open.json",
+        ):
+            path = directory / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(marker)
+    config = json.loads(Path(workspace["config"]).read_text(encoding="utf-8"))
+    config["trial"]["world"] = {"id": "hallway-open", "version": "0.1.0"}
+    config["trial"]["worlds_root"] = "catalog"
+    Path(workspace["config"]).write_text(json.dumps(config), encoding="utf-8")
+    calls = _refuse_network(monkeypatch)
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    assert result.exit_code == 0, result.stderr
+    assert calls == []
+    assert spy.SETUP[0]["world"] == {"id": "hallway-open", "version": "0.1.0"}
+    assert "looked-up" not in json.dumps(spy.SETUP)
+
+
+def test_a_world_document_url_is_not_fetched(workspace, tmp_path, monkeypatch):
+    calls = _refuse_network(monkeypatch)
+    _with_world(workspace, {"document": "https://example.invalid/hallway-open.json"})
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result, "world document not found", "example.invalid")
+    assert calls == []
+    assert spy.EVENTS == []
+    assert not workspace["out"].exists()
+
+
+@pytest.mark.parametrize(
+    ("world", "needle"),
+    [
+        ({"document": "missing-world.json"}, "world document not found"),
+        ({"document": "worlds"}, "world document not found"),
+        ({"document": WORLD_DOCUMENT_RELATIVE, "sha256": "ab"}, "trial.world"),
+        ({"document": {"id": "inline"}}, "'document' must be a non-empty path string"),
+        ({"document": ""}, "'document' must be a non-empty path string"),
+        ({"document": WORLD_DOCUMENT_RELATIVE, "content_version": "0.1.0"}, "trial.world"),
+        ({"document": WORLD_DOCUMENT_RELATIVE, "id": ""}, "'id' must be a non-empty string"),
+        (
+            {"document": WORLD_DOCUMENT_RELATIVE, "version": 1},
+            "'version' must be a non-empty string",
+        ),
+    ],
+)
+def test_a_bad_world_document_exits_1_before_the_simulator_is_set_up(
+    workspace, tmp_path, monkeypatch, world, needle
+):
+    _plant_world_document(workspace)
+    worlds = Path(workspace["config"]).parent / "worlds"
+    worlds.mkdir(parents=True, exist_ok=True)
+    if world.get("document") == WORLD_DOCUMENT_RELATIVE:
+        (worlds / "not-json.json").write_text("{", encoding="utf-8")
+    _with_world(workspace, world)
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result, "simulator 'spy'", needle)
+    assert spy.EVENTS == []
+    assert spy.SETUP == []
+    assert not workspace["out"].exists()
+
+
+@pytest.mark.parametrize(
+    ("raw", "needle"),
+    [
+        (b"{", "invalid JSON"),
+        (b"[1, 2]", "JSON object"),
+        (b"\xff", "not UTF-8"),
+        (b'"just-a-string"', "JSON object"),
+    ],
+)
+def test_an_unreadable_world_document_exits_1_before_the_simulator_is_set_up(
+    workspace, tmp_path, monkeypatch, raw, needle
+):
+    _plant_world_document(workspace, raw)
+    _with_world(workspace, _document_world())
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    _assert_execution_failure(result, "simulator 'spy'", "trial.world", needle)
+    assert spy.EVENTS == []
+    assert not workspace["out"].exists()
+
+
 INVALID_TRIAL_NAMES = ["../evil", "..", ".", "a/b", "a\\b"]
 
 
@@ -1298,6 +1541,7 @@ def test_recorded_simulator_is_enforced_by_the_results_schema(workspace):
 def test_readme_and_help_document_sim():
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     help_text = _runner().invoke(verify, ["run", "--help"]).output
+    index = (Path(__file__).resolve().parents[1] / "docs" / "index.md").read_text(encoding="utf-8")
     for needle in (
         "--sim",
         "LIVINGPROOF_VERIFIER_SIM",
@@ -1308,6 +1552,10 @@ def test_readme_and_help_document_sim():
         assert needle in readme, needle
         assert needle in help_text, needle
     assert "no simulator is involved" not in readme.lower()
+    for text in (readme, help_text, index):
+        for needle in ("document", "sha256", "content_version", "download"):
+            assert needle in text, needle
+    assert "does not open or interpret world files" not in readme
 
 
 def test_run_and_stop_failures_are_joined_with_a_separator(workspace, tmp_path, monkeypatch):
