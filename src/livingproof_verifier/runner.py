@@ -588,6 +588,59 @@ class _ClosedLoop:
         ]
 
 
+@dataclass
+class _TrialState:
+    """How a simulator trial executed, once it started (``run`` or ``run_with_robot``).
+
+    ``error`` is the trial's execution error, or None. A trial that started is always
+    recorded: with an error its ``trial.outcome`` is ERROR, never FAIL.
+    """
+
+    error: VerificationExecutionError | None = None
+
+    def fail(self, problem: VerificationExecutionError, sim_name: str | None = None) -> None:
+        """Keep ``problem`` as the trial's execution error so the trial is recorded as ERROR.
+
+        With ``sim_name``, ``problem`` is a ``stop()`` failure. When the trial already
+        failed, it is added to that error's message instead of replacing it.
+        """
+        if self.error is not None and sim_name is not None:
+            cause = problem.__cause__ if problem.__cause__ is not None else problem
+            problem = VerificationExecutionError(
+                f"{str(self.error).rstrip('.')}; simulator {sim_name!r} stop() then also "
+                f"failed: {cause}"
+            )
+        elif self.error is not None:
+            return
+        self.error = problem
+
+    def outcome(self, loop: _ClosedLoop | None) -> str:
+        """The recorded ``trial.outcome``: ERROR, then FAIL for a mission failure, else PASS.
+
+        This is how the trial executed, not how it was graded: the run verdict is the grade.
+        """
+        if self.error is not None:
+            return TRIAL_ERROR
+        return TRIAL_FAIL if loop is not None and loop.mission is not None else TRIAL_PASS
+
+    def error_result(self, loop: _ClosedLoop | None) -> RunResult:
+        """The execution error as livingproof-sim's ``RunResult``, for ``stop.json``.
+
+        An open-loop trial plans no control ticks and makes no ``control`` call, so both
+        counts are 0 and there is no stop.
+        """
+        assert self.error is not None
+        if loop is None:
+            return RunResult(TrialEnd.EXECUTION_ERROR, 0, 0, None, str(self.error))
+        return RunResult(
+            TrialEnd.EXECUTION_ERROR,
+            loop.steps,
+            loop.recorder.calls,
+            loop.recorder.stop,
+            str(self.error),
+        )
+
+
 def _plan_closed_loop(
     duration_s: float | None,
     command: dict[str, Any],
@@ -652,6 +705,7 @@ def _run_trial(
     robot_name: str | None,
     loop: _ClosedLoop | None = None,
     timeout_s: float = DEFAULT_ROBOT_CALL_TIMEOUT_S,
+    state: _TrialState | None = None,
 ) -> tuple[RobotObservation | None, list[SimulationObservation] | None]:
     """Run one trial: ``sim.setup``, drive the robot, ``sim.run``, then always ``sim.stop``.
 
@@ -662,9 +716,14 @@ def _run_trial(
     receives the simulator, and the simulator only receives the robot's name.
     With a closed-loop plan, ``run`` is replaced by ``sim.run_with_robot``: the simulator
     calls the robot's ``control`` every control period and the verifier only records.
-    Any failure, including ``stop()`` raising after a good run, is a
-    VerificationExecutionError that names the simulator and the step.
+    A ``setup`` or robot-drive failure is a VerificationExecutionError that names the
+    simulator and the step: the trial never started. Once ``run`` or ``run_with_robot``
+    has been called the trial started, so its failure, a return that is not a list of
+    ``SimulationObservation``, and a ``stop()`` failure are kept on ``state.error``
+    instead, and the trial is recorded as ERROR.
     """
+    if state is None:
+        state = _TrialState()
     if sim is None:
         observation = _drive_robot(robot, robot_name, timeout_s) if robot is not None else None
         return observation, None
@@ -677,22 +736,28 @@ def _run_trial(
                 f"Simulator {sim_name!r} setup() failed: {exc}"
             ) from exc
         observation = _drive_robot(robot, robot_name, timeout_s) if robot is not None else None
+        # The trial starts here. From now on a failure is recorded, not raised.
+        sim_observations: Any
         if loop is None:
             try:
                 sim_observations = sim.run({"name": setup_config["trial"]})
-            except Exception as exc:
-                raise VerificationExecutionError(
-                    f"Simulator {sim_name!r} run() failed: {exc}"
-                ) from exc
+            except Exception as exc:  # noqa: BLE001 - the started trial is recorded as ERROR
+                problem = VerificationExecutionError(f"Simulator {sim_name!r} run() failed: {exc}")
+                problem.__cause__ = exc
+                state.fail(problem)
+                sim_observations = []
         else:
-            sim_observations = _run_closed_loop(sim, sim_name, setup_config["trial"], loop)
+            sim_observations = _run_closed_loop(sim, sim_name, setup_config["trial"], loop, state)
         if not isinstance(sim_observations, list) or not all(
             isinstance(item, SimulationObservation) for item in sim_observations
         ):
-            raise VerificationExecutionError(
-                f"Simulator {sim_name!r} run() did not return a list of SimulationObservation "
-                f"(got {type(sim_observations).__name__})."
+            state.fail(
+                VerificationExecutionError(
+                    f"Simulator {sim_name!r} run() did not return a list of "
+                    f"SimulationObservation (got {type(sim_observations).__name__})."
+                )
             )
+            sim_observations = []
     except BaseException as failure:
         try:
             sim.stop()
@@ -707,13 +772,20 @@ def _run_trial(
         raise
     try:
         sim.stop()
-    except Exception as exc:
-        raise VerificationExecutionError(f"Simulator {sim_name!r} stop() failed: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 - the started trial is recorded as ERROR
+        # The trial ran, so it is recorded: a stop() failure makes it ERROR.
+        problem = VerificationExecutionError(f"Simulator {sim_name!r} stop() failed: {exc}")
+        problem.__cause__ = exc
+        state.fail(problem, sim_name)
     return observation, sim_observations
 
 
 def _run_closed_loop(
-    sim: ControlledSimulator, sim_name: str, trial_name: str, loop: _ClosedLoop
+    sim: ControlledSimulator,
+    sim_name: str,
+    trial_name: str,
+    loop: _ClosedLoop,
+    state: _TrialState,
 ) -> Any:
     """Hand the robot to ``sim.run_with_robot`` and classify how the loop ended.
 
@@ -721,7 +793,8 @@ def _run_closed_loop(
     swallows it. Otherwise :func:`classify_run` decides. A completed trial returns the
     observations. A mission failure stores :class:`RunResult` on ``loop.mission`` and
     returns whatever observations the simulator returned, or an empty list when the
-    stop propagated. An execution error raises, and no run folder is written.
+    stop propagated. An execution error is kept on ``state.error`` the same way, so the
+    run folder is still written and the trial is recorded as ERROR.
     """
     raised: BaseException | None = None
     observations: Any = None
@@ -733,7 +806,10 @@ def _run_closed_loop(
         # The simulator may have re-raised the robot's error or swallowed it. The verifier
         # is the trust anchor for the run, so a robot failure fails it either way. A stop
         # is checked before the robot, so this is a tick the evaluator did not stop.
-        raise _control_failure(loop) from raised
+        problem = _control_failure(loop)
+        problem.__cause__ = raised
+        state.fail(problem)
+        return _observation_list(observations)
     result = classify_run(
         planned_steps=loop.steps,
         control_calls=loop.recorder.calls,
@@ -744,8 +820,20 @@ def _run_closed_loop(
         return observations
     if result.outcome is TrialEnd.MISSION_FAILURE:
         loop.mission = result
-        return observations if isinstance(observations, list) else []
-    raise _loop_execution_error(sim_name, loop, result, raised) from raised
+        return _observation_list(observations)
+    problem = _loop_execution_error(sim_name, loop, result, raised)
+    problem.__cause__ = raised
+    state.fail(problem)
+    return _observation_list(observations)
+
+
+def _observation_list(observations: Any) -> list[SimulationObservation]:
+    """What a stopped or failed loop returned, or an empty list when it is not a list."""
+    if isinstance(observations, list) and all(
+        isinstance(item, SimulationObservation) for item in observations
+    ):
+        return observations
+    return []
 
 
 def _loop_execution_error(
@@ -945,6 +1033,14 @@ def _manifest_for_named_trial(
 # ``time-limit``). It is recorded only for that successful closed loop.
 CLOSED_LOOP_END = "time_limit"
 
+# The recorded ``trial.outcome`` of a simulator trial (robot-capability-specs run
+# manifest), how the trial executed: PASS when it ran as planned, FAIL for a closed-loop
+# mission failure, and ERROR when it could not run as planned. ERROR is a test-system
+# status, never a robot grade. The run verdict, not this, is how the run was graded.
+TRIAL_PASS = "PASS"
+TRIAL_FAIL = "FAIL"
+TRIAL_ERROR = "ERROR"
+
 
 def _trial_evidence_bytes(
     observations: list[SimulationObservation], *, end: str | None = None
@@ -973,12 +1069,14 @@ def _record_driven_trial(
     observations: list[SimulationObservation],
     *,
     end: str | None = None,
+    outcome: str | None = None,
 ) -> Path:
     """Record the driven trial and return the evidence manifest path inside the run.
 
     The recorded manifest's ``trial`` carries the trial name, the manifest-relative
-    path of the evidence file, and the sha256 of that file. ``end``, when set, is
-    also ``trial.outcome``. Evaluators receive this recorded manifest. The name is
+    path of the evidence file, and the sha256 of that file. ``end``, when set, is the
+    trial file's ``end``. ``outcome``, when set, is ``trial.outcome`` (PASS, FAIL or
+    ERROR for a closed loop). Evaluators receive this recorded manifest. The name is
     the trial this run is driving; nothing here reads ``run.json`` for it.
     """
     relative = _trial_evidence_path(trial_name)
@@ -989,8 +1087,8 @@ def _record_driven_trial(
         "path": relative,
         "sha256": _sha256_file(evidence_src),
     }
-    if end is not None:
-        evidence["outcome"] = end
+    if outcome is not None:
+        evidence["outcome"] = outcome
     recorded = _manifest_for_named_trial(configured, trial_name, evidence)
     rewritten = scratch / "evidence-manifest" / manifest_path.name
     rewritten.parent.mkdir(parents=True, exist_ok=True)
@@ -1049,10 +1147,12 @@ def run_verification(
     ``trials.count`` and ``trials.results`` with top-level ``trial``: ``name`` (the trial
     this run is driving, the same value ``run.json`` stores as ``trial.name``), ``path``
     (``trials/<name>/trial.json``, beside the manifest) and ``sha256`` of that file.
-    A successful closed loop also records ``end`` ``time_limit`` in the trial file and
-    the same word as ``trial.outcome``, because the trial ran for its planned
-    ``duration_s``. Any other simulator trial, including a mission failure, leaves both
-    out. Evaluators receive the recorded manifest. The configured file is left unchanged.
+    Every simulator trial records ``trial.outcome``, how the trial executed (the run
+    verdict stays the grade): PASS when it ran as planned (a completed closed loop or an
+    open-loop ``run`` that returned), FAIL for a mission failure and ERROR for an
+    execution error. A completed loop also records ``end`` ``time_limit`` in the trial
+    file, because the trial ran for its planned ``duration_s``. Evaluators receive
+    the recorded manifest. The configured file is left unchanged.
     An empty string selects no simulator: the configured manifest is recorded unchanged,
     and nothing else is.
 
@@ -1067,7 +1167,11 @@ def run_verification(
     ``RunResult.to_record()``, and ``run.json`` lists it with role ``stop-record``. The declared
     evaluators are not run. A stop the simulator swallows or follows with further ``control``
     calls is an execution error, as is any closed loop with no stop whose call count is not the
-    plan. Otherwise the trial runs as it always has.
+    plan. Such an execution error, and any failure of an open-loop trial once ``run``
+    was called (including ``stop()``), still writes the run folder:
+    verdict INCONCLUSIVE, ``trial.outcome`` ERROR, ``stop.json`` with livingproof-sim's
+    ``execution-error`` record, no evaluators, and then VerificationExecutionError is
+    raised naming that run.json. Otherwise the trial runs as it always has.
 
     ``robot_timeout_s`` is how long, in seconds, each robot call may take:
     ``capabilities``, ``observe``, and, when the loop is closed, ``model`` and
@@ -1152,10 +1256,12 @@ def run_verification(
         raise VerificationExecutionError(
             "Evidence manifest must be a JSON object so the driven trial can be recorded."
         )
+    state = _TrialState()
     observation, sim_observations = _run_trial(
-        resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop, timeout_s
+        resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop, timeout_s, state
     )
     mission = loop.mission if loop is not None else None
+    trial_error = state.error
     robot_observations = [observation] if observation is not None else []
     if loop is not None:
         robot_observations += loop.robot_observations()
@@ -1187,7 +1293,12 @@ def run_verification(
                 manifest_path,
                 trial_name,
                 sim_observations,
-                end=CLOSED_LOOP_END if loop is not None and mission is None else None,
+                end=(
+                    CLOSED_LOOP_END
+                    if loop is not None and mission is None and trial_error is None
+                    else None
+                ),
+                outcome=state.outcome(loop),
             )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"
@@ -1217,7 +1328,11 @@ def run_verification(
                 dest=f"trials/{trial_name}/observation/{SIM_OBSERVATION_FILE}",
             )
 
-        if mission is not None:
+        if trial_error is not None:
+            # The trial is recorded as ERROR with the error in stop.json. Nothing is graded.
+            _record_stop(writer, scratch, state.error_result(loop))
+            specs = []
+        elif mission is not None:
             # The stop ends the run. The declared evaluators are not run.
             _record_stop(writer, scratch, mission)
             specs = []
@@ -1356,7 +1471,12 @@ def run_verification(
             )
 
         completed_at = _utc_now()
-        overall_verdict = "FAIL" if mission is not None else _aggregate_verdict(verdicts)
+        if trial_error is not None:
+            overall_verdict = "INCONCLUSIVE"
+        elif mission is not None:
+            overall_verdict = "FAIL"
+        else:
+            overall_verdict = _aggregate_verdict(verdicts)
 
         provenance_cfg = config.get("provenance")
         if provenance_cfg is not None and not isinstance(provenance_cfg, dict):
@@ -1401,6 +1521,11 @@ def run_verification(
             raise VerificationExecutionError(f"Cannot write the run result: {exc}") from exc
 
     result_path = stored / "run.json"
+    if trial_error is not None:
+        # The run still could not execute: exit 1, with the recorded ERROR trial named.
+        raise VerificationExecutionError(
+            f"{str(trial_error).rstrip('.')}. The trial is recorded as ERROR in {result_path}."
+        ) from trial_error
     run_result = json.loads(result_path.read_text(encoding="utf-8"))
     return RunOutcome(
         run_id=run_id, verdict=overall_verdict, result_path=result_path, result=run_result

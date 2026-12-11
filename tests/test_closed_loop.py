@@ -198,10 +198,14 @@ LOOP_SIM = textwrap.dedent(
                 )
             if mode == "continue-reraise" and caught is not None:
                 raise caught
+            if mode == "not-observations":
+                return ["not an observation"]
             return observations
 
         def stop(self):
             EVENTS.append("stop")
+            if os.environ.get("LOOP_SIM_STOP") == "raise":
+                raise RuntimeError("stop exploded")
 
 
     def build():
@@ -260,6 +264,7 @@ def plugins(tmp_path, monkeypatch):
     """The controllable robot, the observe-only robot and the two spy simulators."""
     monkeypatch.delenv("CTL_MODE", raising=False)
     monkeypatch.delenv("LOOP_SIM_MODE", raising=False)
+    monkeypatch.delenv("LOOP_SIM_STOP", raising=False)
     return {
         "ctl": _plugin(tmp_path / "p1", monkeypatch, "robots", "ctl", "ctl_robot", CTL_ROBOT),
         "plain": _plugin(
@@ -332,6 +337,54 @@ def _failure(workspace, robot, sim, *needles, **trial):
     for needle in needles:
         assert needle in str(caught.value), str(caught.value)
     assert not workspace["out"].exists()
+
+
+def _manifest_trial(run_folder: Path, result: dict) -> tuple[dict, dict]:
+    """The recorded manifest's ``trial`` and the trial file it points at, digest checked."""
+    (artifact,) = [item for item in result["artifacts"] if item["role"] == "evidence-manifest"]
+    manifest_path = run_folder / artifact["path"]
+    trial = json.loads(manifest_path.read_text(encoding="utf-8"))["trial"]
+    assert trial["name"] == result["trial"]["name"] == TRIAL
+    assert trial["path"] == f"trials/{TRIAL}/trial.json"
+    trial_file = manifest_path.parent / trial["path"]
+    assert trial["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
+    return trial, json.loads(trial_file.read_text(encoding="utf-8"))
+
+
+def _assert_error_recorded(out: Path, *needles: str) -> Path:
+    """The closed loop failed, and its run folder still records the trial as ERROR.
+
+    run.json has verdict INCONCLUSIVE (never FAIL) and no evaluator; the recorded
+    manifest has ``trial.outcome`` ERROR; ``stop.json`` is livingproof-sim's
+    ``execution-error`` record with the error text. Returns the run.json path.
+    """
+    (run_json,) = out.glob("runs/*/run.json")
+    verify_run(run_json.parent)
+    assert_conforms(out)
+    result = json.loads(run_json.read_text(encoding="utf-8"))
+    assert result["verdict"] == "INCONCLUSIVE"
+    assert result["evaluators"] == []
+    trial, trial_document = _manifest_trial(run_json.parent, result)
+    assert trial["outcome"] == "ERROR"
+    assert not (isinstance(trial_document, dict) and "end" in trial_document)
+    (stop,) = [item for item in result["artifacts"] if item["role"] == "stop-record"]
+    record = json.loads((run_json.parent / stop["path"]).read_text(encoding="utf-8"))
+    assert record["outcome"] == "execution-error"
+    for needle in needles:
+        assert needle in record["error"], record["error"]
+    return run_json
+
+
+def _recorded_error(workspace, robot, sim, *needles, **trial) -> str:
+    """Run a closed loop that fails: it still raises, and it records the trial as ERROR."""
+    with pytest.raises(VerificationExecutionError) as caught:
+        _run(workspace, robot, sim, **trial)
+    message = str(caught.value)
+    for needle in needles:
+        assert needle in message, message
+    run_json = _assert_error_recorded(workspace["out"], *needles)
+    assert message.endswith(f"The trial is recorded as ERROR in {run_json}.")
+    return message
 
 
 # --- the closed loop, with the mock robot and the mock simulator -----------------------------
@@ -456,7 +509,9 @@ def test_control_raising_on_tick_7_names_the_robot_and_tick(
 ):
     monkeypatch.setenv("CTL_MODE", "raise-on-7")
     monkeypatch.setenv("LOOP_SIM_MODE", sim_mode)
-    _failure(workspace, "ctl", "loop", "Robot 'ctl'", "tick 7", "control exploded", duration_s=1.0)
+    _recorded_error(
+        workspace, "ctl", "loop", "Robot 'ctl'", "tick 7", "control exploded", duration_s=1.0
+    )
     assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
     assert len(plugins["ctl"].CALLS) == 7
 
@@ -466,14 +521,16 @@ def test_a_simulator_that_swallows_the_tick_7_failure_still_fails_the_run(
 ):
     monkeypatch.setenv("CTL_MODE", "raise-on-7")
     monkeypatch.setenv("LOOP_SIM_MODE", "swallow")
-    _failure(workspace, "ctl", "loop", "Robot 'ctl'", "tick 7", "control exploded", duration_s=1.0)
+    _recorded_error(
+        workspace, "ctl", "loop", "Robot 'ctl'", "tick 7", "control exploded", duration_s=1.0
+    )
     # The simulator carried on to the end of the loop, and the run failed anyway.
     assert len(plugins["ctl"].CALLS) == 50
     assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
     assert plugins["loop"].EVENTS.count("stop") == 1
 
 
-def test_a_swallowing_simulator_fails_the_run_from_the_cli_with_no_run_folder(
+def test_a_swallowing_simulator_fails_the_run_from_the_cli_and_records_error(
     workspace, plugins, monkeypatch
 ):
     monkeypatch.setenv("CTL_MODE", "raise-on-7")
@@ -482,7 +539,7 @@ def test_a_swallowing_simulator_fails_the_run_from_the_cli_with_no_run_folder(
     assert result.exit_code == 1
     assert "Robot 'ctl' control() failed on tick 7: control exploded" in result.stderr
     assert plugins["loop"].EVENTS.count("stop") == 1
-    assert not workspace["out"].exists()
+    _assert_error_recorded(workspace["out"], "control exploded")
 
 
 def test_each_recorded_tick_is_the_calls_own_tick(workspace, plugins, monkeypatch):
@@ -534,7 +591,7 @@ def test_a_simulator_that_calls_control_a_different_number_of_times_fails_the_ru
 ):
     monkeypatch.setenv("LOOP_SIM_MODE", mode)
     calls = {"short": 25, "extra": 51}[mode]
-    _failure(
+    _recorded_error(
         workspace,
         "ctl",
         "loop",
@@ -547,7 +604,7 @@ def test_a_simulator_that_calls_control_a_different_number_of_times_fails_the_ru
     assert len(plugins["ctl"].CALLS) == calls
 
 
-def test_control_failure_exits_1_from_the_cli_with_no_run_folder(workspace, plugins, monkeypatch):
+def test_control_failure_exits_1_from_the_cli_and_records_error(workspace, plugins, monkeypatch):
     monkeypatch.setenv("CTL_MODE", "raise-on-7")
     config = _config(workspace, duration_s=1.0)
     result = _cli(config, workspace, "--robot", "ctl", "--sim", "loop")
@@ -555,7 +612,59 @@ def test_control_failure_exits_1_from_the_cli_with_no_run_folder(workspace, plug
     assert "Robot 'ctl' control() failed on tick 7: control exploded" in result.stderr
     assert "Traceback" not in result.stderr
     assert plugins["loop"].EVENTS.count("stop") == 1
-    assert not workspace["out"].exists()
+    run_json = _assert_error_recorded(workspace["out"], "tick 7", "control exploded")
+    assert f"The trial is recorded as ERROR in {run_json}." in result.stderr
+
+
+def test_a_completed_loop_whose_stop_fails_records_error(workspace, plugins, monkeypatch):
+    monkeypatch.setenv("LOOP_SIM_STOP", "raise")
+    message = _recorded_error(
+        workspace, "ctl", "loop", "Simulator 'loop' stop() failed: stop exploded", duration_s=1.0
+    )
+    assert "then also failed" not in message
+    assert len(plugins["ctl"].CALLS) == 50
+    assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
+
+
+def test_a_failed_loop_whose_stop_also_fails_records_both_errors(workspace, plugins, monkeypatch):
+    monkeypatch.setenv("CTL_MODE", "raise-on-7")
+    monkeypatch.setenv("LOOP_SIM_STOP", "raise")
+    _recorded_error(
+        workspace,
+        "ctl",
+        "loop",
+        "Robot 'ctl' control() failed on tick 7: control exploded; "
+        "simulator 'loop' stop() then also failed: stop exploded",
+        duration_s=1.0,
+    )
+    assert plugins["loop"].EVENTS.count("stop") == 1
+
+
+def test_a_completed_loop_that_returns_no_observations_records_error(
+    workspace, plugins, monkeypatch
+):
+    monkeypatch.setenv("LOOP_SIM_MODE", "not-observations")
+    _recorded_error(
+        workspace, "ctl", "loop", "did not return a list of SimulationObservation", duration_s=1.0
+    )
+    assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
+
+
+def test_an_open_loop_stop_failure_records_error(workspace, plugins, monkeypatch):
+    # No trial.duration_s: the open-loop run() path. Its trial is recorded as ERROR too.
+    monkeypatch.setenv("LOOP_SIM_STOP", "raise")
+    with pytest.raises(VerificationExecutionError) as caught:
+        _run(workspace, "ctl", "loop")
+    assert "Simulator 'loop' stop() failed: stop exploded" in str(caught.value)
+    (run_json,) = workspace["out"].glob("runs/*/run.json")
+    verify_run(run_json.parent)
+    assert_conforms(workspace["out"])
+    result = json.loads(run_json.read_text(encoding="utf-8"))
+    assert result["verdict"] == "INCONCLUSIVE"
+    trial, trial_document = _manifest_trial(run_json.parent, result)
+    assert trial["outcome"] == "ERROR"
+    assert isinstance(trial_document, list) and trial_document  # run() returned before stop()
+    assert plugins["loop"].EVENTS == ["setup", "run", "stop"]
 
 
 def _cli(config: Path, workspace, *args: str):
@@ -572,7 +681,7 @@ def test_a_simulator_that_never_calls_control_did_not_close_the_loop(
     workspace, plugins, monkeypatch
 ):
     monkeypatch.setenv("LOOP_SIM_MODE", "no-control")
-    _failure(workspace, "ctl", "loop", "never called control()", "'ctl'", duration_s=1.0)
+    _recorded_error(workspace, "ctl", "loop", "never called control()", "'ctl'", duration_s=1.0)
     assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
 
 
@@ -727,7 +836,7 @@ def test_a_closed_loop_gives_the_evaluator_the_recorded_manifest(workspace):
     trial = document["trial"]
     assert trial["name"] == outcome.result["trial"]["name"] == TRIAL
     assert trial["path"] == f"trials/{TRIAL}/trial.json"
-    assert trial["outcome"] == "time_limit"
+    assert trial["outcome"] == "PASS"
     trial_file = recorded.parent / trial["path"]
     assert trial["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
     assert "trial-01" not in json.dumps(document)
@@ -855,7 +964,7 @@ def test_a_stop_on_tick_3_of_10_is_a_mission_failure(workspace, plugins, monkeyp
     trial = recorded_manifest["trial"]
     assert trial["name"] == outcome.result["trial"]["name"] == TRIAL
     assert trial["path"] == f"trials/{TRIAL}/trial.json"
-    assert "outcome" not in trial
+    assert trial["outcome"] == "FAIL"
     trial_file = manifest_path.parent / trial["path"]
     assert trial["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
     trial_document = json.loads(trial_file.read_text(encoding="utf-8"))
@@ -863,6 +972,15 @@ def test_a_stop_on_tick_3_of_10_is_a_mission_failure(workspace, plugins, monkeyp
     assert "trial-01" not in json.dumps(recorded_manifest)
     verify_run(outcome.result_path.parent)
     assert_conforms(workspace["out"])
+
+
+def test_a_mission_failure_whose_stop_fails_records_error(workspace, plugins, monkeypatch):
+    _arm(monkeypatch, [], stop_at=3)
+    monkeypatch.setenv("LOOP_SIM_STOP", "raise")
+    marker = _mark_evaluator(workspace)
+    _recorded_error(workspace, "ctl", "loop", "stop() failed: stop exploded", duration_s=0.2)
+    assert len(plugins["ctl"].CALLS) == 2
+    assert not marker.exists()
 
 
 def test_mission_failure_exits_0_and_writes_the_run_folder(workspace, plugins, monkeypatch):
@@ -881,7 +999,7 @@ def test_a_simulator_that_swallows_the_stop_is_an_execution_error(workspace, plu
     monkeypatch.setenv("LOOP_SIM_MODE", "swallow-stop")
     ticks: list[int] = []
     _arm(monkeypatch, ticks, stop_at=3)
-    _failure(
+    _recorded_error(
         workspace,
         "ctl",
         "loop",
@@ -892,7 +1010,6 @@ def test_a_simulator_that_swallows_the_stop_is_an_execution_error(workspace, plu
     assert len(plugins["ctl"].CALLS) == 2
     assert len(plugins["loop"].CAUGHT) == 8
     assert set(plugins["loop"].CAUGHT) == {("StopRequested", 3, STOP_REASON)}
-    assert not (workspace["out"] / "stop.json").exists()
 
 
 def test_a_simulator_that_continues_and_reraise_is_an_execution_error(
@@ -901,11 +1018,10 @@ def test_a_simulator_that_continues_and_reraise_is_an_execution_error(
     monkeypatch.setenv("LOOP_SIM_MODE", "continue-reraise")
     ticks: list[int] = []
     _arm(monkeypatch, ticks, stop_at=3)
-    _failure(workspace, "ctl", "loop", "did not stop fully", duration_s=0.2)
+    _recorded_error(workspace, "ctl", "loop", "did not stop fully", duration_s=0.2)
     assert ticks == [1, 2, 3]
     assert len(plugins["ctl"].CALLS) == 2
     assert plugins["loop"].CAUGHT == [("StopRequested", 3, STOP_REASON)] * 8
-    assert not workspace["out"].exists()
 
 
 def test_no_stop_keeps_todays_completed_closed_loop(workspace, plugins, monkeypatch):
@@ -913,6 +1029,9 @@ def test_no_stop_keeps_todays_completed_closed_loop(workspace, plugins, monkeypa
     _arm(monkeypatch, ticks, stop_at=None)
     outcome = _run(workspace, "ctl", "mock", duration_s=0.2)
     assert outcome.verdict == "PASS"
+    trial, trial_document = _manifest_trial(outcome.result_path.parent, outcome.result)
+    assert trial["outcome"] == "PASS"
+    assert trial_document["end"] == "time_limit"
     assert ticks == list(range(1, 11))
     assert len(plugins["ctl"].CALLS) == 10
     assert not any(item["role"] == "stop-record" for item in outcome.result["artifacts"])
@@ -921,13 +1040,13 @@ def test_no_stop_keeps_todays_completed_closed_loop(workspace, plugins, monkeypa
     verify_run(outcome.result_path.parent)
 
 
-def test_swallowed_stop_exits_1_from_the_cli_with_no_run_folder(workspace, plugins, monkeypatch):
+def test_swallowed_stop_exits_1_from_the_cli_and_records_error(workspace, plugins, monkeypatch):
     monkeypatch.setenv("LOOP_SIM_MODE", "swallow-stop")
     _arm(monkeypatch, [], stop_at=3)
     result = _cli(_config(workspace, duration_s=0.2), workspace, "--robot", "ctl", "--sim", "loop")
     assert result.exit_code == 1
     assert "returned instead of letting StopRequested propagate" in result.stderr
-    assert not workspace["out"].exists()
+    _assert_error_recorded(workspace["out"], "returned instead of letting StopRequested propagate")
 
 
 # --- docs -------------------------------------------------------------------------------------

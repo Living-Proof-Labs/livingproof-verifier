@@ -43,7 +43,15 @@ robot and calls its control() every control period. Otherwise nothing changes.
 An evaluator stop that run_with_robot lets propagate on that tick is a mission failure:
 exit 0, verdict FAIL, and stop.json listed in run.json with role stop-record.
 The configured evaluators are not run. A stop the simulator swallows, or follows
-with further control calls, is exit 1 and no run folder.
+with further control calls, is an execution error. The recorded manifest's
+trial.outcome is PASS for a completed loop, FAIL for a mission failure and ERROR for
+an execution error. An open-loop simulator trial (no closed loop) is PASS when run()
+returns. trial.outcome is how the trial executed, not the grade: the run.json verdict
+is the overall result. A simulator trial that started (run or run_with_robot was
+called) and then failed (run or control() raising or timing out, a wrong control()
+call count, a swallowed stop, a bad return, or stop() failing) is exit 1, but the run
+folder is still written: verdict INCONCLUSIVE, trial.outcome ERROR, and stop.json
+holding the error.
 
 \b
 --robot-timeout SECONDS bounds each robot call: capabilities(), observe(), and, when
@@ -55,7 +63,9 @@ the call. apply() is not called.
 \b
 Exit codes:
   0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
-  1  The run could not execute; no run folder (or --result-file) was written. This
+  1  The run could not execute; no --result-file was written, and no run folder
+     either, except for a simulator trial that started and failed (its trial is
+     recorded as ERROR, see above). This
      includes an unknown --robot or --sim name (the message lists the installed
      ones), an invalid trial.world (including a missing world document, or an id
      or version that does not match that document), an invalid trial.duration_s

@@ -1157,10 +1157,58 @@ def test_spy_sim_is_delegated_to_in_order(workspace, tmp_path, monkeypatch, with
     verify_run(run_dir)
 
 
+def test_failing_sim_setup_exits_1_stops_it_and_leaves_output_untouched(
+    workspace, tmp_path, monkeypatch
+):
+    # setup() failing means the trial never started, so nothing is recorded.
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    first = _run(*_drive_args(workspace))
+    assert first.exit_code == 0, first.stderr
+    before = _snapshot(workspace["out"])
+    result_file = tmp_path / "result.env"
+    result_file.write_text("verdict=PASS\n", encoding="utf-8")
+    monkeypatch.setenv("SPY_SIM_MODE", "raise-setup")
+    result = _run(*_drive_args(workspace), "--sim", "spy", "--result-file", str(result_file))
+    _assert_execution_failure(result, "'spy'", "setup() failed", "setup exploded")
+    assert spy.EVENTS == ["setup", "stop"]
+    assert _snapshot(workspace["out"]) == before
+    assert not result_file.exists()
+
+
+def _assert_open_loop_error_recorded(out: Path, before: set[Path], *needles: str) -> Path:
+    """The started open-loop trial failed, and its new run folder records it as ERROR.
+
+    run.json has verdict INCONCLUSIVE and no evaluator; the recorded manifest has
+    ``trial.outcome`` ERROR with ``trial.sha256`` of the trial file, which has no ``end``;
+    ``stop.json`` is livingproof-sim's ``execution-error`` record with no control ticks.
+    """
+    (run_json,) = set(out.glob("runs/*/run.json")) - before
+    verify_run(run_json.parent)
+    assert_conforms(out)
+    document = json.loads(run_json.read_text(encoding="utf-8"))
+    assert document["verdict"] == "INCONCLUSIVE"
+    assert document["evaluators"] == []
+    (manifest,) = [a for a in document["artifacts"] if a["role"] == "evidence-manifest"]
+    manifest_path = run_json.parent / manifest["path"]
+    trial = json.loads(manifest_path.read_text(encoding="utf-8"))["trial"]
+    assert trial["name"] == document["trial"]["name"]
+    assert trial["path"] == f"trials/{trial['name']}/trial.json"
+    assert trial["outcome"] == "ERROR"
+    trial_file = manifest_path.parent / trial["path"]
+    assert trial["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
+    assert isinstance(json.loads(trial_file.read_text(encoding="utf-8")), list)
+    (stop,) = [a for a in document["artifacts"] if a["role"] == "stop-record"]
+    record = json.loads((run_json.parent / stop["path"]).read_text(encoding="utf-8"))
+    assert record["outcome"] == "execution-error"
+    assert (record["planned_steps"], record["control_calls"], record["stop"]) == (0, 0, None)
+    for needle in needles:
+        assert needle in record["error"], record["error"]
+    return run_json
+
+
 @pytest.mark.parametrize(
     ("mode", "needles", "events"),
     [
-        ("raise-setup", ["setup() failed", "setup exploded"], ["setup", "stop"]),
         ("raise-run", ["run() failed", "run exploded"], ["setup", "run", "stop"]),
         ("bad-run", ["did not return a list of SimulationObservation"], ["setup", "run", "stop"]),
         ("bad-item", ["did not return a list of SimulationObservation"], ["setup", "run", "stop"]),
@@ -1172,20 +1220,24 @@ def test_spy_sim_is_delegated_to_in_order(workspace, tmp_path, monkeypatch, with
         ),
     ],
 )
-def test_failing_sim_exits_1_stops_it_and_leaves_output_untouched(
+def test_failing_open_loop_sim_exits_1_stops_it_and_records_error(
     workspace, tmp_path, monkeypatch, mode, needles, events
 ):
     spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
     first = _run(*_drive_args(workspace))
     assert first.exit_code == 0, first.stderr
-    before = _snapshot(workspace["out"])
+    before = set(workspace["out"].glob("runs/*/run.json"))
+    first_run = _snapshot(next(iter(before)).parent)
     result_file = tmp_path / "result.env"
     result_file.write_text("verdict=PASS\n", encoding="utf-8")
     monkeypatch.setenv("SPY_SIM_MODE", mode)
     result = _run(*_drive_args(workspace), "--sim", "spy", "--result-file", str(result_file))
     _assert_execution_failure(result, "'spy'", *needles)
     assert spy.EVENTS == events
-    assert _snapshot(workspace["out"]) == before
+    run_json = _assert_open_loop_error_recorded(workspace["out"], before, *needles)
+    assert result.stderr.endswith(f"The trial is recorded as ERROR in {run_json}.\n")
+    # The earlier run is untouched, and no --result-file is written for a failed run.
+    assert _snapshot(next(iter(before)).parent) == first_run
     assert not result_file.exists()
 
 
@@ -1620,9 +1672,11 @@ def test_run_and_stop_failures_are_joined_with_a_separator(workspace, tmp_path, 
     monkeypatch.setenv("SPY_SIM_MODE", "raise-run-and-stop")
     result = _run(*_drive_args(workspace), "--sim", "spy")
     _assert_execution_failure(result)
+    (run_json,) = workspace["out"].glob("runs/*/run.json")
     assert result.stderr == (
         "Error: Simulator 'spy' run() failed: run exploded; "
-        "simulator 'spy' stop() then also failed: stop exploded\n"
+        "simulator 'spy' stop() then also failed: stop exploded. "
+        f"The trial is recorded as ERROR in {run_json}.\n"
     )
 
 
