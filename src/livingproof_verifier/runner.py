@@ -892,13 +892,51 @@ def _write_observation_mcap(
     return path
 
 
-def _trial_result_path(index: int) -> str:
-    """Return the manifest-relative path of one driven trial's evidence file.
+def _trial_evidence_path(trial_name: str) -> str:
+    """Return the manifest-relative path of the one driven trial's evidence file.
 
-    Run Integrity's plan check accepts ``trials/trial-NN.json`` for index ``NN``
-    and resolves it from the evidence manifest's directory.
+    The file is ``trials/<name>/trial.json`` beside the manifest. ``name`` is the
+    trial this run is driving, the same value ``run.json`` stores as ``trial.name``.
     """
-    return f"trials/trial-{index:02d}.json"
+    return f"trials/{trial_name}/trial.json"
+
+
+def _drop_recorded_trial_counts(recorded: dict[str, Any]) -> None:
+    """Drop ``plan.trials.count``, ``trials.count`` and ``trials.results``.
+
+    Empty objects left by those keys are removed. Other fields stay. This edits
+    the recorded copy only; the configured file on disk is not written.
+    """
+    plan = recorded.get("plan")
+    if isinstance(plan, dict):
+        plan_trials = plan.get("trials")
+        if isinstance(plan_trials, dict):
+            plan_trials.pop("count", None)
+            if not plan_trials:
+                del plan["trials"]
+        if not plan:
+            del recorded["plan"]
+    trials = recorded.get("trials")
+    if isinstance(trials, dict):
+        trials.pop("count", None)
+        trials.pop("results", None)
+        if not trials:
+            del recorded["trials"]
+
+
+def _manifest_for_named_trial(
+    configured: dict[str, Any], trial_name: str, evidence: dict[str, Any]
+) -> dict[str, Any]:
+    """Return the configured manifest with the one driven trial filled in.
+
+    Other configured fields stay. The recorded copy has no trial count and no
+    ``trials.results``. Top-level ``trial`` is ``name``, plus ``path``, ``sha256``
+    and, when ``evidence`` includes it, ``outcome``.
+    """
+    recorded = copy.deepcopy(configured)
+    _drop_recorded_trial_counts(recorded)
+    recorded["trial"] = {"name": trial_name, **evidence}
+    return recorded
 
 
 # A closed-loop trial that returns ran for its planned duration: ``control()`` was
@@ -926,35 +964,6 @@ def _trial_evidence_bytes(
         raise VerificationExecutionError(f"Cannot record trial evidence: {exc}") from exc
 
 
-def _manifest_for_driven_trials(
-    configured: dict[str, Any], results: list[dict[str, Any]]
-) -> dict[str, Any]:
-    """Return the configured manifest with the trials this run drove filled in.
-
-    The configured manifest stays the plan input: its other fields are kept.
-    ``plan.trials.count`` and ``trials.count`` become the number of trials driven,
-    and ``trials.results`` is that list. The configured file on disk is not changed.
-    """
-    recorded = copy.deepcopy(configured)
-    count = len(results)
-    plan = recorded.get("plan")
-    if not isinstance(plan, dict):
-        plan = {}
-        recorded["plan"] = plan
-    plan_trials = plan.get("trials")
-    if not isinstance(plan_trials, dict):
-        plan_trials = {}
-        plan["trials"] = plan_trials
-    plan_trials["count"] = count
-    trials = recorded.get("trials")
-    if not isinstance(trials, dict):
-        trials = {}
-        recorded["trials"] = trials
-    trials["count"] = count
-    trials["results"] = results
-    return recorded
-
-
 def _record_driven_trial(
     writer: RunWriter,
     scratch: Path,
@@ -967,24 +976,22 @@ def _record_driven_trial(
 ) -> Path:
     """Record the driven trial and return the evidence manifest path inside the run.
 
-    The result entry is ``index``, ``path`` and ``sha256`` of the trial evidence
-    file as written. ``end``, when set, is also ``trials.results[].outcome``.
-    Evaluators receive this recorded manifest, so they see the trial that ran
-    rather than the configured placeholder.
+    The recorded manifest's ``trial`` carries the trial name, the manifest-relative
+    path of the evidence file, and the sha256 of that file. ``end``, when set, is
+    also ``trial.outcome``. Evaluators receive this recorded manifest. The name is
+    the trial this run is driving; nothing here reads ``run.json`` for it.
     """
-    index = 1
-    relative = _trial_result_path(index)
-    evidence_src = scratch / "trial-evidence" / f"trial-{index:02d}.json"
+    relative = _trial_evidence_path(trial_name)
+    evidence_src = scratch / "trial-evidence" / "trial.json"
     evidence_src.parent.mkdir(parents=True, exist_ok=True)
     evidence_src.write_bytes(_trial_evidence_bytes(observations, end=end))
-    result: dict[str, Any] = {
-        "index": index,
+    evidence: dict[str, Any] = {
         "path": relative,
         "sha256": _sha256_file(evidence_src),
     }
     if end is not None:
-        result["outcome"] = end
-    recorded = _manifest_for_driven_trials(configured, [result])
+        evidence["outcome"] = end
+    recorded = _manifest_for_named_trial(configured, trial_name, evidence)
     rewritten = scratch / "evidence-manifest" / manifest_path.name
     rewritten.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1038,14 +1045,16 @@ def run_verification(
     ``version`` only when the configuration names them. Its observations are recorded as
     ``trials/<trial>/observation/sim-observations.mcap`` and ``describe_sim`` fills
     ``provenance.simulator``. The configured evidence manifest is the plan input. The copy
-    recorded in the run sets ``plan.trials.count`` and ``trials.count`` to the trials this
-    run drove, and ``trials.results`` to one entry for that trial: ``index``, ``path``
-    (``trials/trial-01.json``, beside the manifest) and ``sha256`` of that file.
+    recorded in the run keeps that document's other fields and replaces ``plan.trials.count``,
+    ``trials.count`` and ``trials.results`` with top-level ``trial``: ``name`` (the trial
+    this run is driving, the same value ``run.json`` stores as ``trial.name``), ``path``
+    (``trials/<name>/trial.json``, beside the manifest) and ``sha256`` of that file.
     A successful closed loop also records ``end`` ``time_limit`` in the trial file and
-    the same word as ``trials.results[].outcome``, because the trial ran for its planned
-    ``duration_s``. Any other simulator trial leaves both out. Evaluators receive the
-    recorded manifest. The configured file is left unchanged. An empty string selects
-    no simulator: the configured manifest is recorded unchanged, and nothing else is.
+    the same word as ``trial.outcome``, because the trial ran for its planned
+    ``duration_s``. Any other simulator trial, including a mission failure, leaves both
+    out. Evaluators receive the recorded manifest. The configured file is left unchanged.
+    An empty string selects no simulator: the configured manifest is recorded unchanged,
+    and nothing else is.
 
     With ``trial.duration_s`` set, a simulator that has ``run_with_robot`` and a robot that
     has ``model`` and ``control``, the loop is closed: ``robot.model().to_config()`` is added
