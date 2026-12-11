@@ -750,17 +750,27 @@ def _trial_result_path(index: int) -> str:
     return f"trials/trial-{index:02d}.json"
 
 
-def _trial_evidence_bytes(observations: list[SimulationObservation]) -> bytes:
+# A closed-loop trial that returns ran for its planned duration: ``control()`` was
+# called exactly ``round(duration_s / control_dt_s)`` times, or the run failed earlier.
+# Run Integrity's runner vocabulary calls that ending ``time_limit`` (stop reason
+# ``time-limit``). It is recorded only for that successful closed loop.
+CLOSED_LOOP_END = "time_limit"
+
+
+def _trial_evidence_bytes(
+    observations: list[SimulationObservation], *, end: str | None = None
+) -> bytes:
     """Encode the simulator observations for the trial this run drove.
 
-    The records are the observation fields the simulator returned (``step``,
-    ``time_s``, ``values``). The file has no ``end``. The simulator contract does
-    not report a stop reason, and Run Integrity's termination check reads ``end``
-    here and ``trials.results[].outcome`` on the manifest.
+    Each record is ``step``, ``time_s`` and ``values``. With ``end`` set, the file
+    is a JSON object ``{"end", "observations"}``. Without it, the file is the list
+    of records and carries no ending: an open-loop simulator trial, including one
+    with no ``trial.duration_s``, does not say why it stopped.
     """
     try:
         records = [_observation_fields(item) for item in observations]
-        return (json.dumps(records, indent=2, allow_nan=False) + "\n").encode()
+        payload: Any = records if end is None else {"end": end, "observations": records}
+        return (json.dumps(payload, indent=2, allow_nan=False) + "\n").encode()
     except (TypeError, ValueError) as exc:
         raise VerificationExecutionError(f"Cannot record trial evidence: {exc}") from exc
 
@@ -801,22 +811,29 @@ def _record_driven_trial(
     manifest_path: Path,
     trial_name: str,
     observations: list[SimulationObservation],
+    *,
+    end: str | None = None,
 ) -> Path:
     """Record the driven trial and return the evidence manifest path inside the run.
 
     The result entry is ``index``, ``path`` and ``sha256`` of the trial evidence
-    file. Evaluators receive this recorded manifest, so they see the trial that
-    ran rather than the configured placeholder.
+    file as written. ``end``, when set, is also ``trials.results[].outcome``.
+    Evaluators receive this recorded manifest, so they see the trial that ran
+    rather than the configured placeholder.
     """
     index = 1
     relative = _trial_result_path(index)
     evidence_src = scratch / "trial-evidence" / f"trial-{index:02d}.json"
     evidence_src.parent.mkdir(parents=True, exist_ok=True)
-    evidence_src.write_bytes(_trial_evidence_bytes(observations))
-    recorded = _manifest_for_driven_trials(
-        configured,
-        [{"index": index, "path": relative, "sha256": _sha256_file(evidence_src)}],
-    )
+    evidence_src.write_bytes(_trial_evidence_bytes(observations, end=end))
+    result: dict[str, Any] = {
+        "index": index,
+        "path": relative,
+        "sha256": _sha256_file(evidence_src),
+    }
+    if end is not None:
+        result["outcome"] = end
+    recorded = _manifest_for_driven_trials(configured, [result])
     rewritten = scratch / "evidence-manifest" / manifest_path.name
     rewritten.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -860,10 +877,11 @@ def run_verification(
     ``provenance.simulator``. The configured evidence manifest is the plan input. The copy
     recorded in the run sets ``plan.trials.count`` and ``trials.count`` to the trials this
     run drove, and ``trials.results`` to one entry for that trial: ``index``, ``path``
-    (``trials/trial-01.json``, beside the manifest) and ``sha256`` of the simulator
-    observations written there. Evaluators receive that recorded manifest. The configured
-    file is left unchanged. The entry has no ``outcome`` and the trial file has no ``end``,
-    because the simulator contract does not report a stop reason. An empty string selects
+    (``trials/trial-01.json``, beside the manifest) and ``sha256`` of that file.
+    A successful closed loop also records ``end`` ``time_limit`` in the trial file and
+    the same word as ``trials.results[].outcome``, because the trial ran for its planned
+    ``duration_s``. Any other simulator trial leaves both out. Evaluators receive the
+    recorded manifest. The configured file is left unchanged. An empty string selects
     no simulator: the configured manifest is recorded unchanged, and nothing else is.
 
     With ``trial.duration_s`` set, a simulator that has ``run_with_robot`` and a robot that
@@ -981,6 +999,7 @@ def run_verification(
                 manifest_path,
                 trial_name,
                 sim_observations,
+                end=CLOSED_LOOP_END if loop is not None else None,
             )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"

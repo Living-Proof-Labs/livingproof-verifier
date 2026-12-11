@@ -253,6 +253,37 @@ def test_driven_simulator_trial_records_a_result_entry(monkeypatch, tmp_path):
     verify_run(outcome.result_path.parent)
 
 
+def test_closed_loop_trial_records_time_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()], extra_trial={"duration_s": 0.2})
+    outcome = run_verification(cfg, tmp_path / "out", robot="mock", sim="mock")
+    manifest_path, recorded = _recorded_manifest(outcome)
+    (entry,) = recorded["trials"]["results"]
+    evidence_path = manifest_path.parent / entry["path"]
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert isinstance(evidence, dict)
+    assert set(evidence) == {"end", "observations"}
+    assert evidence["end"] == "time_limit"
+    assert entry["outcome"] == "time_limit"
+    assert entry["outcome"] == evidence["end"]
+    assert entry["sha256"] == hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+    observations = evidence["observations"]
+    assert isinstance(observations, list) and observations
+    assert set(observations[0]) == {"step", "time_s", "values"}
+
+
+def test_simulator_trial_without_a_closed_loop_omits_the_ending(monkeypatch, tmp_path):
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()], extra_trial={"duration_s": 0.2})
+    outcome = run_verification(cfg, tmp_path / "out", sim="mock")
+    manifest_path, recorded = _recorded_manifest(outcome)
+    (entry,) = recorded["trials"]["results"]
+    assert "outcome" not in entry
+    evidence = json.loads((manifest_path.parent / entry["path"]).read_text(encoding="utf-8"))
+    assert isinstance(evidence, list) and evidence
+    assert "end" not in evidence[0]
+
+
 def test_run_without_simulator_keeps_the_configured_manifest(monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
     cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()])
