@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -12,11 +13,11 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from livingproof_results import ROLE_OBSERVATION, Artifact, RunWriter, save_run
-from livingproof_results.run import default_layout
+from livingproof_results.run import ROLE_FILE, default_layout
 from livingproof_robot import (
     ControllableRobot,
     Robot,
@@ -740,6 +741,114 @@ def _write_observation_mcap(
     return path
 
 
+def _trial_result_path(index: int) -> str:
+    """Return the manifest-relative path of one driven trial's evidence file.
+
+    Run Integrity's plan check accepts ``trials/trial-NN.json`` for index ``NN``
+    and resolves it from the evidence manifest's directory.
+    """
+    return f"trials/trial-{index:02d}.json"
+
+
+# A closed-loop trial that returns ran for its planned duration: ``control()`` was
+# called exactly ``round(duration_s / control_dt_s)`` times, or the run failed earlier.
+# Run Integrity's runner vocabulary calls that ending ``time_limit`` (stop reason
+# ``time-limit``). It is recorded only for that successful closed loop.
+CLOSED_LOOP_END = "time_limit"
+
+
+def _trial_evidence_bytes(
+    observations: list[SimulationObservation], *, end: str | None = None
+) -> bytes:
+    """Encode the simulator observations for the trial this run drove.
+
+    Each record is ``step``, ``time_s`` and ``values``. With ``end`` set, the file
+    is a JSON object ``{"end", "observations"}``. Without it, the file is the list
+    of records and carries no ending: an open-loop simulator trial, including one
+    with no ``trial.duration_s``, does not say why it stopped.
+    """
+    try:
+        records = [_observation_fields(item) for item in observations]
+        payload: Any = records if end is None else {"end": end, "observations": records}
+        return (json.dumps(payload, indent=2, allow_nan=False) + "\n").encode()
+    except (TypeError, ValueError) as exc:
+        raise VerificationExecutionError(f"Cannot record trial evidence: {exc}") from exc
+
+
+def _manifest_for_driven_trials(
+    configured: dict[str, Any], results: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Return the configured manifest with the trials this run drove filled in.
+
+    The configured manifest stays the plan input: its other fields are kept.
+    ``plan.trials.count`` and ``trials.count`` become the number of trials driven,
+    and ``trials.results`` is that list. The configured file on disk is not changed.
+    """
+    recorded = copy.deepcopy(configured)
+    count = len(results)
+    plan = recorded.get("plan")
+    if not isinstance(plan, dict):
+        plan = {}
+        recorded["plan"] = plan
+    plan_trials = plan.get("trials")
+    if not isinstance(plan_trials, dict):
+        plan_trials = {}
+        plan["trials"] = plan_trials
+    plan_trials["count"] = count
+    trials = recorded.get("trials")
+    if not isinstance(trials, dict):
+        trials = {}
+        recorded["trials"] = trials
+    trials["count"] = count
+    trials["results"] = results
+    return recorded
+
+
+def _record_driven_trial(
+    writer: RunWriter,
+    scratch: Path,
+    configured: dict[str, Any],
+    manifest_path: Path,
+    trial_name: str,
+    observations: list[SimulationObservation],
+    *,
+    end: str | None = None,
+) -> Path:
+    """Record the driven trial and return the evidence manifest path inside the run.
+
+    The result entry is ``index``, ``path`` and ``sha256`` of the trial evidence
+    file as written. ``end``, when set, is also ``trials.results[].outcome``.
+    Evaluators receive this recorded manifest, so they see the trial that ran
+    rather than the configured placeholder.
+    """
+    index = 1
+    relative = _trial_result_path(index)
+    evidence_src = scratch / "trial-evidence" / f"trial-{index:02d}.json"
+    evidence_src.parent.mkdir(parents=True, exist_ok=True)
+    evidence_src.write_bytes(_trial_evidence_bytes(observations, end=end))
+    result: dict[str, Any] = {
+        "index": index,
+        "path": relative,
+        "sha256": _sha256_file(evidence_src),
+    }
+    if end is not None:
+        result["outcome"] = end
+    recorded = _manifest_for_driven_trials(configured, [result])
+    rewritten = scratch / "evidence-manifest" / manifest_path.name
+    rewritten.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        rewritten.write_text(
+            json.dumps(recorded, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+        )
+    except (TypeError, ValueError) as exc:
+        raise VerificationExecutionError(f"Cannot record the evidence manifest: {exc}") from exc
+    manifest = _add(writer, rewritten, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+    manifest_dir = PurePosixPath(manifest.path).parent.as_posix()
+    _add(writer, evidence_src, ROLE_FILE, trial=trial_name, dest=f"{manifest_dir}/{relative}")
+    return writer.folder / manifest.path
+
+
 def run_verification(
     config_path: Path,
     output_dir: Path,
@@ -765,7 +874,15 @@ def run_verification(
     read from that path and passed as ``{"spec", "sha256"}`` of the file, plus ``id`` and
     ``version`` only when the configuration names them. Its observations are recorded as
     ``trials/<trial>/observation/sim-observations.mcap`` and ``describe_sim`` fills
-    ``provenance.simulator``. An empty string selects no simulator and records nothing.
+    ``provenance.simulator``. The configured evidence manifest is the plan input. The copy
+    recorded in the run sets ``plan.trials.count`` and ``trials.count`` to the trials this
+    run drove, and ``trials.results`` to one entry for that trial: ``index``, ``path``
+    (``trials/trial-01.json``, beside the manifest) and ``sha256`` of that file.
+    A successful closed loop also records ``end`` ``time_limit`` in the trial file and
+    the same word as ``trials.results[].outcome``, because the trial ran for its planned
+    ``duration_s``. Any other simulator trial leaves both out. Evaluators receive the
+    recorded manifest. The configured file is left unchanged. An empty string selects
+    no simulator: the configured manifest is recorded unchanged, and nothing else is.
 
     With ``trial.duration_s`` set, a simulator that has ``run_with_robot`` and a robot that
     has ``model`` and ``control``, the loop is closed: ``robot.model().to_config()`` is added
@@ -795,7 +912,7 @@ def run_verification(
     manifest_path = _resolve_path(base_dir, manifest_raw, "trial.evidence_manifest")
     if not manifest_path.is_file():
         raise VerificationExecutionError(f"Evidence manifest not found: {manifest_path}")
-    _load_json(manifest_path, "evidence manifest")
+    manifest_doc = _load_json(manifest_path, "evidence manifest")
     _check_trial_name(trial_name, manifest_path)
 
     optional_paths: dict[str, str | None] = {
@@ -844,6 +961,10 @@ def run_verification(
     loop = _plan_closed_loop(duration_s, loop_command, resolved_sim, resolved_robot, robot_name)
     if loop is not None:
         setup_config = {**setup_config, "robot_model": loop.robot_model}
+    if sim_name is not None and not isinstance(manifest_doc, dict):
+        raise VerificationExecutionError(
+            "Evidence manifest must be a JSON object so the driven trial can be recorded."
+        )
     observation, sim_observations = _run_trial(
         resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop
     )
@@ -861,7 +982,25 @@ def run_verification(
     with tempfile.TemporaryDirectory(prefix="livingproof-verifier-") as scratch_name:
         scratch = Path(scratch_name)
         writer = RunWriter(scratch / "run", run_id=run_id)
-        _add(writer, manifest_path, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+        # Without a simulator the configured manifest is recorded unchanged. With one,
+        # it is the plan input: the recorded copy names the trial this run drove.
+        if sim_observations is None:
+            _add(writer, manifest_path, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+            evidence_manifest = manifest_path
+        else:
+            if not isinstance(manifest_doc, dict):
+                raise VerificationExecutionError(
+                    "Evidence manifest must be a JSON object so the driven trial can be recorded."
+                )
+            evidence_manifest = _record_driven_trial(
+                writer,
+                scratch,
+                manifest_doc,
+                manifest_path,
+                trial_name,
+                sim_observations,
+                end=CLOSED_LOOP_END if loop is not None else None,
+            )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"
             try:
@@ -899,7 +1038,7 @@ def run_verification(
             result_subdir.mkdir(parents=True)
 
             variables: dict[str, str | None] = {
-                "evidence_manifest": str(manifest_path),
+                "evidence_manifest": str(evidence_manifest),
                 "result": str(result_file),
                 "result_dir": str(result_subdir),
                 **optional_paths,
