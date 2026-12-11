@@ -112,7 +112,8 @@ def verify():
     show_envvar=True,
     metavar="NAME",
     help="Robot to drive, by installed name. Resolved through livingproof-robot's "
-    "load_robot; mock is built in. An empty value drives no robot.",
+    "load_robot; mock is built in. An empty value drives no robot. When a robot runs, "
+    "run.json records its name in provenance.robot.",
 )
 @click.option(
     "--sim",

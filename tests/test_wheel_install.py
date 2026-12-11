@@ -134,6 +134,7 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     verified = _run([bin_dir / "livingproof-results", "verify", run_json.parent], tmp_path)
     assert doc["id"] in verified
     assert "simulator" not in doc["provenance"]
+    assert "robot" not in doc["provenance"]
 
     # The installed mock simulator runs the fixture trial, in its world, beside the mock robot.
     sim_out = tmp_path / "sim-output"
@@ -155,6 +156,7 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     assert "PASS" in sim_run
     (sim_json,) = sim_out.glob("runs/*/run.json")
     sim_doc = json.loads(sim_json.read_text(encoding="utf-8"))
+    assert sim_doc["provenance"]["robot"] == {"name": "mock"}
     simulator = sim_doc["provenance"]["simulator"]
     assert simulator["name"] == "mock"
     assert simulator["distribution"] == "livingproof-sim"

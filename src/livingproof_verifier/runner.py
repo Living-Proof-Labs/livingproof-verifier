@@ -755,6 +755,8 @@ def run_verification(
     ``evaluators``, when given, are descriptor paths that replace the config's evaluators.
     ``robot``, when a non-empty name, is resolved and driven before anything is written,
     and what ``observe()`` returns is recorded as one MCAP observation for the trial.
+    The resolved name is recorded as ``provenance.robot``. livingproof-robot has no public
+    helper for the providing distribution, so only the name is written.
     An empty string selects no robot and records nothing.
     ``sim``, when a non-empty name, is resolved through livingproof-sim's ``load_sim``.
     The trial is then ``setup`` (with the trial name, the world value from ``trial.world``
@@ -1046,6 +1048,8 @@ def run_verification(
             "completed_at": completed_at,
             "ci_run_url": provenance_cfg.get("ci_run_url"),
         }
+        if robot_name is not None:
+            provenance["robot"] = {"name": robot_name}
         if sim_info is not None:
             provenance["simulator"] = {
                 "name": sim_name,
