@@ -202,7 +202,8 @@ def test_robot_mock_writes_a_conforming_run(workspace):
     assert_conforms(runs[0].parent)
     document = json.loads(runs[0].read_text(encoding="utf-8"))
     assert "robot" not in document
-    assert "robot" not in document.get("provenance", {})
+    assert document["provenance"]["robot"] == {"name": "mock"}
+    verify_run(runs[0].parent)
     assert {artifact["role"] for artifact in document["artifacts"]} == {
         "evaluator-result",
         "evidence-manifest",
@@ -260,7 +261,33 @@ def test_robot_env_var_drives_mock_without_a_placeholder_warning(workspace):
     )
     assert result.exit_code == 0, result.stderr
     assert "not wired yet" not in (result.stderr or "")
-    assert len(list(workspace["out"].glob("runs/*/run.json"))) == 1
+    run_dir, document = _one_run(workspace["out"])
+    assert document["provenance"]["robot"] == {"name": "mock"}
+    verify_run(run_dir)
+    assert_conforms(workspace["out"])
+    assert_conforms(run_dir)
+
+
+def test_robot_env_var_records_the_same_provenance_as_the_flag(workspace, tmp_path):
+    """LIVINGPROOF_VERIFIER_ROBOT records the same robot provenance as --robot."""
+    recorded = []
+    for env, extra in (
+        (None, ["--robot", "mock"]),
+        ({"LIVINGPROOF_VERIFIER_ROBOT": "mock"}, []),
+    ):
+        out = tmp_path / ("env" if env else "flag")
+        args = _drive_args(workspace)
+        args[args.index(str(workspace["out"]))] = str(out)
+        result = _run(*args, *extra, env=env)
+        assert result.exit_code == 0, result.stderr
+        run_dir, document = _one_run(out)
+        verify_run(run_dir)
+        assert_conforms(out)
+        assert_conforms(run_dir)
+        (artifact,) = _robot_artifacts(document)
+        recorded.append((document["provenance"]["robot"], artifact["path"], artifact["sha256"]))
+    assert recorded[0] == recorded[1]
+    assert recorded[0][0] == {"name": "mock"}
 
 
 def test_flags_beat_env_vars(workspace, tmp_path):
@@ -295,6 +322,7 @@ def test_flags_beat_env_vars(workspace, tmp_path):
     assert "'flag-scenario'" in result.stderr
     assert "env-" not in result.stderr
     assert "env-robot" not in result.output
+    assert _run_json(workspace["out"])["provenance"]["robot"] == {"name": "mock"}
     assert flag_result.is_file()
     assert not (tmp_path / "env-result.env").exists()
 
@@ -484,6 +512,10 @@ def test_spy_robot_is_driven_only_through_the_contract(workspace, tmp_path, monk
     assert "not wired yet" not in (result.stderr or "")
     runs = list(workspace["out"].glob("runs/*/run.json"))
     assert len(runs) == 1
+    document = json.loads(runs[0].read_text(encoding="utf-8"))
+    # The recorded name is the entry-point name the run resolved.
+    assert document["provenance"]["robot"] == {"name": "spy"}
+    verify_run(runs[0].parent)
     assert_conforms(workspace["out"])
     assert_conforms(runs[0].parent)
 
@@ -603,7 +635,27 @@ def test_empty_robot_is_unset(workspace, tmp_path, monkeypatch, via_env):
     assert resolved == []
     assert spy_robot.BUILT == 0
     assert spy_robot.CALLS == []
-    assert len(list(workspace["out"].glob("runs/*/run.json"))) == 1
+    _run_dir, document = _one_run(workspace["out"])
+    assert "robot" not in document["provenance"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "env"),
+    [
+        ([], None),
+        (["--robot", ""], None),
+        ([], {"LIVINGPROOF_VERIFIER_ROBOT": ""}),
+    ],
+    ids=["omitted", "empty-flag", "empty-env"],
+)
+def test_absent_or_empty_robot_records_no_provenance_robot(workspace, extra, env):
+    result = _run(*_drive_args(workspace), *extra, env=env)
+    assert result.exit_code == 0, result.stderr
+    run_dir, document = _one_run(workspace["out"])
+    assert "robot" not in document["provenance"]
+    verify_run(run_dir)
+    assert_conforms(workspace["out"])
+    assert_conforms(run_dir)
 
 
 def _one_run(out: Path) -> tuple[Path, dict]:
@@ -799,6 +851,7 @@ def test_no_robot_records_no_observation(workspace, robot):
     result = _run(*args)
     assert result.exit_code == 0, result.stderr
     run_dir, document = _one_run(workspace["out"])
+    assert "robot" not in document["provenance"]
     assert _observation_artifacts(document) == []
     assert list(run_dir.rglob("*.mcap")) == []
 
@@ -975,6 +1028,7 @@ def test_sim_alone_works_without_a_robot(workspace, via_env):
     assert result.exit_code == 0, result.stderr
     run_dir, document = _one_run(workspace["out"])
     assert document["provenance"]["simulator"]["name"] == "mock"
+    assert "robot" not in document["provenance"]
     assert len(_sim_artifacts(document)) == 1
     assert _robot_artifacts(document) == []
     messages = _read_observation_messages(run_dir / _sim_artifacts(document)[0]["path"])
@@ -987,6 +1041,7 @@ def test_robot_alone_writes_no_simulator(workspace):
     assert result.exit_code == 0, result.stderr
     run_dir, document = _one_run(workspace["out"])
     assert "simulator" not in document["provenance"]
+    assert document["provenance"]["robot"] == {"name": "mock"}
     assert _sim_artifacts(document) == []
     assert not list(run_dir.rglob("sim-observations.mcap"))
     assert len(_robot_artifacts(document)) == 1

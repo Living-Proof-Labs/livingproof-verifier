@@ -226,6 +226,26 @@ def test_run_verification_records_the_simulator_through_the_api(monkeypatch, tmp
     verify_run(outcome.result_path.parent)
 
 
+def test_run_verification_records_the_resolved_robot_name(monkeypatch, tmp_path):
+    from livingproof_results import assert_conforms, verify_run
+
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    cfg = _write_config(tmp_path, {"verdict": "PASS"}, [_sim_evaluator()])
+    outcome = run_verification(cfg, tmp_path / "out", robot="mock")
+    assert outcome.result["provenance"]["robot"] == {"name": "mock"}
+    verify_run(outcome.result_path.parent)
+    assert_conforms(tmp_path / "out")
+    assert_conforms(outcome.result_path.parent)
+
+
+@pytest.mark.parametrize("robot", [None, ""])
+def test_run_verification_without_robot_records_no_robot(monkeypatch, tmp_path, robot):
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    cfg = _write_config(tmp_path, {"verdict": "PASS"}, [_sim_evaluator()])
+    outcome = run_verification(cfg, tmp_path / "out", robot=robot)
+    assert "robot" not in outcome.result["provenance"]
+
+
 @pytest.mark.parametrize("sim", [None, ""])
 def test_run_verification_without_sim_records_no_simulator(monkeypatch, tmp_path, sim):
     monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
