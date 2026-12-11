@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for verification runner, UUIDv7, FAIL vs execution error, and provenance."""
 
+import hashlib
 import json
 import sys
 import uuid
@@ -204,6 +205,62 @@ def _sim_evaluator() -> dict:
         "exit_codes": {"0": "result"},
         "result": "livingproof-evaluator-result/2.0.0",
     }
+
+
+def _recorded_manifest(outcome) -> tuple[Path, dict]:
+    artifacts = outcome.result["artifacts"]
+    (artifact,) = [item for item in artifacts if item["role"] == "evidence-manifest"]
+    path = outcome.result_path.parent / artifact["path"]
+    return path, json.loads(path.read_text(encoding="utf-8"))
+
+
+_PLACEHOLDER = {
+    "format": "livingproof-hallway-evidence/2.0.0",
+    "id": "stock-hallway",
+    "plan": {"trials": {"count": 3}},
+    "trials": {"count": 3, "results": []},
+}
+
+
+def test_driven_simulator_trial_records_a_result_entry(monkeypatch, tmp_path):
+    from livingproof_results import verify_run
+
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()])
+    source = tmp_path / "evidence" / "manifest.json"
+    source_bytes = source.read_bytes()
+    outcome = run_verification(cfg, tmp_path / "out", sim="mock")
+    manifest_path, recorded = _recorded_manifest(outcome)
+    assert recorded["id"] == "stock-hallway"
+    assert recorded["format"] == "livingproof-hallway-evidence/2.0.0"
+    results = recorded["trials"]["results"]
+    assert results, "driven trial left trials.results empty"
+    assert recorded["plan"]["trials"]["count"] == 1
+    assert recorded["trials"]["count"] == 1
+    (entry,) = results
+    assert entry == {
+        "index": 1,
+        "path": "trials/trial-01.json",
+        "sha256": entry["sha256"],
+    }
+    evidence = manifest_path.parent / entry["path"]
+    assert evidence.is_file()
+    assert entry["sha256"] == hashlib.sha256(evidence.read_bytes()).hexdigest()
+    observations = json.loads(evidence.read_text(encoding="utf-8"))
+    assert isinstance(observations, list) and observations
+    assert set(observations[0]) == {"step", "time_s", "values"}
+    assert source.read_bytes() == source_bytes
+    verify_run(outcome.result_path.parent)
+
+
+def test_run_without_simulator_keeps_the_configured_manifest(monkeypatch, tmp_path):
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()])
+    outcome = run_verification(cfg, tmp_path / "out", sim=None)
+    _path, recorded = _recorded_manifest(outcome)
+    assert recorded == _PLACEHOLDER
+    assert recorded["trials"]["count"] == 3
+    assert recorded["trials"]["results"] == []
 
 
 def test_run_verification_records_the_simulator_through_the_api(monkeypatch, tmp_path):
