@@ -10,7 +10,8 @@ import math
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -54,6 +55,10 @@ SIM_TOPIC = "/sim/observation"
 SIM_SCHEMA = "livingproof.SimulationObservation"
 MAX_DURATION_S = 600
 MAX_LOOP_TICKS = 1_000_000
+# One robot call (capabilities, observe, model, control). The default is 60 seconds.
+# Nothing can raise it above the trial duration cap, so a hung call cannot wait forever.
+DEFAULT_ROBOT_CALL_TIMEOUT_S = 60
+MAX_ROBOT_CALL_TIMEOUT_S = MAX_DURATION_S
 
 
 class VerificationExecutionError(RuntimeError):
@@ -250,14 +255,76 @@ def _resolve_robot(name: str) -> Robot:
         raise VerificationExecutionError(f"Cannot resolve robot {name!r}: {exc}") from exc
 
 
-def _drive_robot(robot: Robot, name: str) -> RobotObservation:
+class _RobotCallFailure(Exception):
+    """A robot call raised ``SystemExit`` or did not return within its timeout.
+
+    Callers already turn an ``Exception`` from a robot method into a
+    ``VerificationExecutionError``, which the command reports as exit 1.
+    ``SystemExit`` is a ``BaseException``, so without this it would leave the
+    process with the robot's own status and no message.
+    """
+
+
+def _check_robot_call_timeout(timeout_s: float) -> float:
+    """Return ``timeout_s`` as a float, or refuse a value outside ``(0, MAX]``."""
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or not 0 < timeout_s <= MAX_ROBOT_CALL_TIMEOUT_S
+    ):
+        raise VerificationExecutionError(
+            f"Robot call timeout must be a number of seconds greater than 0 and at most "
+            f"{MAX_ROBOT_CALL_TIMEOUT_S:g}, got {timeout_s!r}."
+        )
+    return float(timeout_s)
+
+
+def _call_robot(name: str, method: str, call: Callable[[], Any], timeout_s: float) -> Any:
+    """Run one robot method and wait at most ``timeout_s`` seconds.
+
+    The method runs on a daemon thread. ``SystemExit`` is reported as
+    ``_RobotCallFailure`` so the verifier exits 1 with a message, the same way
+    it reports any other failure of this method. ``KeyboardInterrupt`` is raised
+    again. A method that is still running when the limit is reached fails the
+    same way; the process can exit because the thread is a daemon. ``apply`` is
+    not involved.
+    """
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            box["value"] = call()
+        except KeyboardInterrupt as exc:
+            box["error"] = exc
+        except SystemExit as exc:
+            box["error"] = exc
+        except Exception as exc:  # noqa: BLE001 - recorded here and raised on the caller thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=target, name=f"livingproof-robot-{method}", daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        raise _RobotCallFailure(f"timed out after {timeout_s:g} seconds")
+    if "error" not in box:
+        return box["value"]
+    error = box["error"]
+    if isinstance(error, KeyboardInterrupt):
+        raise error
+    if isinstance(error, SystemExit):
+        raise _RobotCallFailure(f"SystemExit({error.code!r})") from error
+    raise error
+
+
+def _drive_robot(robot: Robot, name: str, timeout_s: float) -> RobotObservation:
     """Drive ``robot`` through the contract: capabilities once, then observe once.
 
     ``apply`` is not called; scenario inputs do not exist yet. The caller records
-    the returned observation.
+    the returned observation. Each call waits at most ``timeout_s`` seconds.
     """
     try:
-        capabilities = robot.capabilities()
+        capabilities = _call_robot(name, "capabilities", robot.capabilities, timeout_s)
     except Exception as exc:
         raise VerificationExecutionError(f"Robot {name!r} capabilities() failed: {exc}") from exc
     if not isinstance(capabilities, list) or not all(
@@ -268,7 +335,7 @@ def _drive_robot(robot: Robot, name: str) -> RobotObservation:
             f"(got {type(capabilities).__name__})."
         )
     try:
-        observation = robot.observe()
+        observation = _call_robot(name, "observe", robot.observe, timeout_s)
     except Exception as exc:
         raise VerificationExecutionError(f"Robot {name!r} observe() failed: {exc}") from exc
     if not isinstance(observation, RobotObservation):
@@ -421,9 +488,10 @@ class _ControlRecorder:
     simulator does with the error (re-raise it as something else, or swallow it).
     """
 
-    def __init__(self, robot: ControllableRobot, name: str) -> None:
+    def __init__(self, robot: ControllableRobot, name: str, timeout_s: float) -> None:
         self._robot = robot
         self._name = name
+        self._timeout_s = timeout_s
         self._model: RobotModel | None = None
         self.calls = 0
         self.recorded: list[tuple[int, dict[str, Any]]] = []  # (the call's own tick, targets)
@@ -431,14 +499,19 @@ class _ControlRecorder:
 
     def model(self) -> RobotModel:
         if self._model is None:
-            self._model = self._robot.model()
+            self._model = _call_robot(self._name, "model", self._robot.model, self._timeout_s)
         return self._model
 
     def control(self, sensors: dict[str, Any], command: dict[str, Any]) -> dict[str, float]:
         self.calls += 1
         tick = self.calls
         try:
-            targets = self._robot.control(sensors, command)
+            targets = _call_robot(
+                self._name,
+                "control",
+                lambda: self._robot.control(sensors, command),
+                self._timeout_s,
+            )
             if targets is not None and not isinstance(targets, Mapping):
                 raise TypeError(
                     f"control() did not return a mapping of actuator targets "
@@ -482,6 +555,7 @@ def _plan_closed_loop(
     sim: Simulator | None,
     robot: Robot | None,
     robot_name: str | None,
+    timeout_s: float,
 ) -> _ClosedLoop | None:
     """Return the closed-loop plan, or None to keep the open-loop path unchanged.
 
@@ -498,7 +572,7 @@ def _plan_closed_loop(
         or not isinstance(robot, ControllableRobot)
     ):
         return None
-    recorder = _ControlRecorder(robot, robot_name)
+    recorder = _ControlRecorder(robot, robot_name, timeout_s)
     try:
         model = recorder.model()
         model_config = model.to_config()
@@ -538,6 +612,7 @@ def _run_trial(
     robot: Robot | None,
     robot_name: str | None,
     loop: _ClosedLoop | None = None,
+    timeout_s: float = DEFAULT_ROBOT_CALL_TIMEOUT_S,
 ) -> tuple[RobotObservation | None, list[SimulationObservation] | None]:
     """Run one trial: ``sim.setup``, drive the robot, ``sim.run``, then always ``sim.stop``.
 
@@ -552,7 +627,7 @@ def _run_trial(
     VerificationExecutionError that names the simulator and the step.
     """
     if sim is None:
-        observation = _drive_robot(robot, robot_name) if robot is not None else None
+        observation = _drive_robot(robot, robot_name, timeout_s) if robot is not None else None
         return observation, None
 
     try:
@@ -562,7 +637,7 @@ def _run_trial(
             raise VerificationExecutionError(
                 f"Simulator {sim_name!r} setup() failed: {exc}"
             ) from exc
-        observation = _drive_robot(robot, robot_name) if robot is not None else None
+        observation = _drive_robot(robot, robot_name, timeout_s) if robot is not None else None
         if loop is None:
             try:
                 sim_observations = sim.run({"name": setup_config["trial"]})
@@ -855,6 +930,7 @@ def run_verification(
     evaluators: list[Path] | None = None,
     robot: str | None = None,
     sim: str | None = None,
+    robot_timeout_s: float = DEFAULT_ROBOT_CALL_TIMEOUT_S,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
 
@@ -890,7 +966,14 @@ def run_verification(
     the robot and calls its ``control`` every control period for ``duration_s`` (``trial.command``
     is passed to each call). Each call's targets are recorded in the robot's observation MCAP.
     Otherwise the trial runs as it always has.
+
+    ``robot_timeout_s`` is how long, in seconds, each robot call may take:
+    ``capabilities``, ``observe``, and, when the loop is closed, ``model`` and
+    ``control``. It must be greater than 0 and at most 600 (the trial duration
+    cap). The default is 60. A call that raises ``SystemExit``, or that is still
+    running when the limit is reached, fails the run. ``apply`` is not called.
     """
+    timeout_s = _check_robot_call_timeout(robot_timeout_s)
     config_file = config_path.resolve()
     config = _load_json(config_file, "configuration")
     if not isinstance(config, dict):
@@ -958,7 +1041,9 @@ def run_verification(
             "world": _trial_world(trial, sim_name, base_dir),
             "robot": robot_name,
         }
-    loop = _plan_closed_loop(duration_s, loop_command, resolved_sim, resolved_robot, robot_name)
+    loop = _plan_closed_loop(
+        duration_s, loop_command, resolved_sim, resolved_robot, robot_name, timeout_s
+    )
     if loop is not None:
         setup_config = {**setup_config, "robot_model": loop.robot_model}
     if sim_name is not None and not isinstance(manifest_doc, dict):
@@ -966,7 +1051,7 @@ def run_verification(
             "Evidence manifest must be a JSON object so the driven trial can be recorded."
         )
     observation, sim_observations = _run_trial(
-        resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop
+        resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop, timeout_s
     )
     robot_observations = [observation] if observation is not None else []
     if loop is not None:

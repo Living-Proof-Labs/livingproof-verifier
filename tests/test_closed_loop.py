@@ -452,7 +452,11 @@ def test_each_recorded_tick_is_the_calls_own_tick(workspace, plugins, monkeypatc
     # A tick whose call failed leaves a gap in the list of successful results. The recorded
     # ticks must still be the call numbers, not positions in that list. Run the recorder
     # directly, so the gap survives (a run with a failed call is refused as a whole).
-    from livingproof_verifier.runner import _ClosedLoop, _ControlRecorder
+    from livingproof_verifier.runner import (
+        DEFAULT_ROBOT_CALL_TIMEOUT_S,
+        _ClosedLoop,
+        _ControlRecorder,
+    )
 
     calls = []
 
@@ -463,7 +467,7 @@ def test_each_recorded_tick_is_the_calls_own_tick(workspace, plugins, monkeypatc
                 raise RuntimeError("control exploded")
             return {"hip": len(calls) / 10}
 
-    recorder = _ControlRecorder(Robot(), "ctl")  # type: ignore[arg-type]
+    recorder = _ControlRecorder(Robot(), "ctl", DEFAULT_ROBOT_CALL_TIMEOUT_S)  # type: ignore[arg-type]
     for _ in range(10):
         try:
             recorder.control({}, {})
