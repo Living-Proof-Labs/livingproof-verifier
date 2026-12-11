@@ -114,7 +114,7 @@ jobs:
       contents: read
       actions: read
     with:
-      image-ref: ghcr.io/living-proof-labs/livingproof:4.8.7@sha256:b0b6b8cd9f72e0fb0fc1375bf2c764ddd88a853d4e7f2cbfb03086578d479ac2
+      image-ref: ghcr.io/living-proof-labs/livingproof:4.8.8@sha256:7c340d104f3e168bb32158c40019e675046cf965a03317ee2d633e94e39c34a6
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate

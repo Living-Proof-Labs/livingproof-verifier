@@ -94,10 +94,15 @@ def test_verifier_source_imports_no_concrete_robot():
 SIM_ALLOWED = frozenset(
     {
         "ControlledSimulator",
+        "RunOutcome",
+        "RunResult",
         "SimInfo",
         "SimResolutionError",
         "SimulationObservation",
         "Simulator",
+        "StopRequest",
+        "StopRequested",
+        "classify_run",
         "describe_sim",
         "load_sim",
     }
