@@ -245,6 +245,26 @@ def _assert_exit_1(result, message: str, out: Path) -> None:
     assert not out.exists()
 
 
+def _assert_exit_1_recorded(result, message: str, out: Path) -> None:
+    """A closed-loop robot call failed: exit 1, and the trial is recorded as ERROR."""
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert result.exception.code == 1
+    assert "Traceback" not in (result.output or "")
+    assert "Traceback" not in (result.stderr or "")
+    (run_json,) = out.glob("runs/*/run.json")
+    assert result.stderr == f"Error: {message}. The trial is recorded as ERROR in {run_json}.\n"
+    run = json.loads(run_json.read_text(encoding="utf-8"))
+    assert run["verdict"] == "INCONCLUSIVE"
+    (manifest,) = [a for a in run["artifacts"] if a["role"] == "evidence-manifest"]
+    recorded = json.loads((run_json.parent / manifest["path"]).read_text(encoding="utf-8"))
+    assert recorded["trial"]["outcome"] == "ERROR"
+    (stop,) = [a for a in run["artifacts"] if a["role"] == "stop-record"]
+    record = json.loads((run_json.parent / stop["path"]).read_text(encoding="utf-8"))
+    assert record["outcome"] == "execution-error"
+    assert record["error"] == message
+
+
 def _open(workspace, monkeypatch):
     return _plugin(
         workspace["dir"] / "open", monkeypatch, "robots", "callbot", "call_robot", OPEN_ROBOT
@@ -312,7 +332,10 @@ def test_system_exit_from_a_closed_loop_robot_call_exits_1(
         "--sim",
         "callsim",
     )
-    _assert_exit_1(result, message, workspace["out"])
+    if mode == "exit-control":
+        _assert_exit_1_recorded(result, message, workspace["out"])
+    else:
+        _assert_exit_1(result, message, workspace["out"])
     assert "apply" not in robot.CALLS
     assert sim.EVENTS == events
 
@@ -440,7 +463,10 @@ def test_closed_loop_robot_call_timeout_exits_1(workspace, monkeypatch, mode, me
         TIMEOUT_S,
     )
     elapsed = time.monotonic() - started
-    _assert_exit_1(result, message, workspace["out"])
+    if mode == "hang-control":
+        _assert_exit_1_recorded(result, message, workspace["out"])
+    else:
+        _assert_exit_1(result, message, workspace["out"])
     assert elapsed < 1.5
     assert "apply" not in robot.CALLS
     assert sim.EVENTS == events

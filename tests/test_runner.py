@@ -273,7 +273,7 @@ def test_recorded_manifest_names_the_one_trial(monkeypatch, tmp_path):
     verify_run(run_folder)
 
 
-def test_closed_loop_trial_records_time_limit(monkeypatch, tmp_path):
+def test_closed_loop_trial_records_pass_and_ends_on_time_limit(monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
     cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()], extra_trial={"duration_s": 0.2})
     outcome = run_verification(cfg, tmp_path / "out", robot="mock", sim="mock")
@@ -286,8 +286,8 @@ def test_closed_loop_trial_records_time_limit(monkeypatch, tmp_path):
     assert isinstance(evidence, dict)
     assert set(evidence) == {"end", "observations"}
     assert evidence["end"] == "time_limit"
-    assert trial["outcome"] == "time_limit"
-    assert trial["outcome"] == evidence["end"]
+    # trial.outcome is the robot-capability-specs result (PASS, FAIL or ERROR), not the end.
+    assert trial["outcome"] == "PASS"
     assert trial["sha256"] == hashlib.sha256(evidence_path.read_bytes()).hexdigest()
     _assert_no_count_or_numbered_slot(recorded, outcome.result_path.parent)
     observations = evidence["observations"]
