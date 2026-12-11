@@ -844,6 +844,16 @@ def test_a_stop_on_tick_3_of_10_is_a_mission_failure(workspace, plugins, monkeyp
     assert ticks == [1, 2, 3]
     assert len(plugins["ctl"].CALLS) == 2
     assert not marker.exists()
+    (manifest_artifact,) = [
+        item for item in outcome.result["artifacts"] if item["role"] == "evidence-manifest"
+    ]
+    manifest_path = outcome.result_path.parent / manifest_artifact["path"]
+    recorded_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    (entry,) = recorded_manifest["trials"]["results"]
+    assert entry["path"] == "trials/trial-01.json"
+    assert "outcome" not in entry
+    trial_document = json.loads((manifest_path.parent / entry["path"]).read_text(encoding="utf-8"))
+    assert "end" not in trial_document
     verify_run(outcome.result_path.parent)
     assert_conforms(workspace["out"])
 
