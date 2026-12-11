@@ -650,10 +650,20 @@ def test_a_completed_loop_that_returns_no_observations_records_error(
     assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
 
 
-def test_an_open_loop_stop_failure_still_writes_no_run_folder(workspace, plugins, monkeypatch):
-    # Only a closed loop records an outcome. The open-loop path keeps exit 1 and no folder.
+def test_an_open_loop_stop_failure_records_error(workspace, plugins, monkeypatch):
+    # No trial.duration_s: the open-loop run() path. Its trial is recorded as ERROR too.
     monkeypatch.setenv("LOOP_SIM_STOP", "raise")
-    _failure(workspace, "ctl", "loop", "Simulator 'loop' stop() failed: stop exploded")
+    with pytest.raises(VerificationExecutionError) as caught:
+        _run(workspace, "ctl", "loop")
+    assert "Simulator 'loop' stop() failed: stop exploded" in str(caught.value)
+    (run_json,) = workspace["out"].glob("runs/*/run.json")
+    verify_run(run_json.parent)
+    assert_conforms(workspace["out"])
+    result = json.loads(run_json.read_text(encoding="utf-8"))
+    assert result["verdict"] == "INCONCLUSIVE"
+    trial, trial_document = _manifest_trial(run_json.parent, result)
+    assert trial["outcome"] == "ERROR"
+    assert isinstance(trial_document, list) and trial_document  # run() returned before stop()
     assert plugins["loop"].EVENTS == ["setup", "run", "stop"]
 
 

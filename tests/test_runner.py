@@ -257,7 +257,7 @@ def test_recorded_manifest_names_the_one_trial(monkeypatch, tmp_path):
     trial = recorded["trial"]
     assert trial["name"] == name
     assert trial["path"] == f"trials/{name}/trial.json"
-    assert "outcome" not in trial
+    assert trial["outcome"] == "PASS"
     evidence = manifest_path.parent / trial["path"]
     assert evidence.is_file()
     assert trial["sha256"] == hashlib.sha256(evidence.read_bytes()).hexdigest()
@@ -295,7 +295,7 @@ def test_closed_loop_trial_records_pass_and_ends_on_time_limit(monkeypatch, tmp_
     assert set(observations[0]) == {"step", "time_s", "values"}
 
 
-def test_simulator_trial_without_a_closed_loop_omits_the_ending(monkeypatch, tmp_path):
+def test_open_loop_simulator_trial_records_pass_without_an_ending(monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
     cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()], extra_trial={"duration_s": 0.2})
     outcome = run_verification(cfg, tmp_path / "out", sim="mock")
@@ -303,7 +303,8 @@ def test_simulator_trial_without_a_closed_loop_omits_the_ending(monkeypatch, tmp
     trial = recorded["trial"]
     assert trial["name"] == outcome.result["trial"]["name"]
     assert trial["path"] == f"trials/{trial['name']}/trial.json"
-    assert "outcome" not in trial
+    # A completed open-loop trial executed as planned: PASS, with no end (no stop reason).
+    assert trial["outcome"] == "PASS"
     evidence = json.loads((manifest_path.parent / trial["path"]).read_text(encoding="utf-8"))
     assert (
         trial["sha256"]
