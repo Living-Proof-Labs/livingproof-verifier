@@ -8,6 +8,7 @@ With ``trial.duration_s`` set, a simulator that has ``run_with_robot`` and a rob
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import textwrap
@@ -120,6 +121,7 @@ LOOP_SIM = textwrap.dedent(
     SETUP = []
     LOOPS = []
     RUNS = []
+    CAUGHT = []
 
 
     class LoopSimulator:
@@ -148,12 +150,35 @@ LOOP_SIM = textwrap.dedent(
             elif mode == "extra":
                 steps += 1
             targets = {}
+            caught = None
             for tick in range(1, steps + 1):
                 try:
                     targets = robot.control(dict(observations[-1].values), dict(trial["command"]))
                 except Exception as exc:
                     if mode == "wrap":
                         raise RuntimeError(f"simulator lost the robot: {exc}") from exc
+                    if mode == "swallow-stop":
+                        request = getattr(exc, "request", None)
+                        CAUGHT.append(
+                            (
+                                type(exc).__name__,
+                                getattr(request, "tick", None),
+                                getattr(request, "reason", None),
+                            )
+                        )
+                        continue
+                    if mode == "continue-reraise":
+                        if caught is None:
+                            caught = exc
+                        request = getattr(exc, "request", None)
+                        CAUGHT.append(
+                            (
+                                type(exc).__name__,
+                                getattr(request, "tick", None),
+                                getattr(request, "reason", None),
+                            )
+                        )
+                        continue
                     if mode != "swallow":  # "swallow" keeps the previous targets and carries on
                         raise
                 observations.append(
@@ -161,6 +186,8 @@ LOOP_SIM = textwrap.dedent(
                         step=tick, time_s=tick * 0.02, values={"targets": dict(targets)}
                     )
                 )
+            if mode == "continue-reraise" and caught is not None:
+                raise caught
             return observations
 
         def stop(self):
@@ -654,6 +681,23 @@ def test_duration_needs_both_a_robot_and_a_simulator(workspace, plugins, robot, 
 # --- dependency floors ------------------------------------------------------------------------
 
 
+def test_the_stop_contract_requires_livingproof_sim_at_least_1_5_0():
+    """The stop contract shipped in livingproof-sim 1.5.0. The dependency stays a floor."""
+    import re
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    (spec,) = [d for d in project["project"]["dependencies"] if d.startswith("livingproof-sim")]
+    assert "==" not in spec
+    floor = tuple(
+        int(x) for x in re.fullmatch(r"livingproof-sim>=(\d+)\.(\d+)\.(\d+)", spec).groups()
+    )
+    assert floor >= (1, 5, 0), spec
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    (locked,) = [p for p in lock["package"] if p["name"] == "livingproof-sim"]
+    assert tuple(int(x) for x in locked["version"].split(".")[:3]) >= (1, 5, 0)
+
+
 @pytest.mark.parametrize("name", ["livingproof-sim", "livingproof-robot"])
 def test_the_released_closed_loop_contracts_are_the_floor_and_the_lock(name):
     import re
@@ -668,6 +712,146 @@ def test_the_released_closed_loop_contracts_are_the_floor_and_the_lock(name):
     assert tuple(int(x) for x in locked["version"].split(".")[:3]) >= (1, 3, 0)
 
 
+# --- evaluator stop ---------------------------------------------------------------------------
+
+STOP_REASON = "hallway.stays-upright"
+STOP_DETAIL = "tipped"
+RUN_JSON_KEYS = {
+    "format",
+    "id",
+    "trial",
+    "verdict",
+    "started_at",
+    "provenance",
+    "evaluators",
+    "artifacts",
+}
+
+
+def _spy(ticks: list[int], *, stop_at: int | None):
+    from livingproof_sim.stop import StopRequest
+
+    def request(tick, _sensors):
+        ticks.append(tick)
+        if stop_at is not None and tick == stop_at:
+            return StopRequest(reason=STOP_REASON, tick=stop_at, detail=STOP_DETAIL)
+        return None
+
+    return request
+
+
+def _arm(monkeypatch, ticks: list[int], *, stop_at: int | None) -> None:
+    monkeypatch.setattr("livingproof_verifier.runner._request_stop", _spy(ticks, stop_at=stop_at))
+
+
+def _mark_evaluator(workspace) -> Path:
+    marker = workspace["dir"] / "evaluator-ran"
+    source = workspace["dir"] / "mods" / "loop_eval.py"
+    source.write_text(
+        source.read_text(encoding="utf-8") + f"\nPath({str(marker)!r}).write_text('ran')\n",
+        encoding="utf-8",
+    )
+    return marker
+
+
+def _stop_file(outcome) -> dict:
+    (artifact,) = [item for item in outcome.result["artifacts"] if item["role"] == "stop-record"]
+    path = outcome.result_path.parent / artifact["path"]
+    data = path.read_bytes()
+    assert artifact["path"] == "stop.json"
+    assert artifact["media_type"] == "application/json"
+    assert artifact["sha256"] == hashlib.sha256(data).hexdigest()
+    return json.loads(data)
+
+
+def test_a_stop_on_tick_3_of_10_is_a_mission_failure(workspace, plugins, monkeypatch):
+    ticks: list[int] = []
+    _arm(monkeypatch, ticks, stop_at=3)
+    marker = _mark_evaluator(workspace)
+    outcome = _run(workspace, "ctl", "mock", duration_s=0.2)
+    record = _stop_file(outcome)
+    assert outcome.verdict == "FAIL"
+    assert record == {
+        "outcome": "mission-failure",
+        "planned_steps": 10,
+        "control_calls": 3,
+        "stop": {"reason": STOP_REASON, "tick": 3, "detail": STOP_DETAIL},
+        "error": None,
+    }
+    assert set(outcome.result) == RUN_JSON_KEYS
+    assert outcome.result["evaluators"] == []
+    assert ticks == [1, 2, 3]
+    assert len(plugins["ctl"].CALLS) == 2
+    assert not marker.exists()
+    verify_run(outcome.result_path.parent)
+    assert_conforms(workspace["out"])
+
+
+def test_mission_failure_exits_0_and_writes_the_run_folder(workspace, plugins, monkeypatch):
+    _arm(monkeypatch, [], stop_at=3)
+    result = _cli(_config(workspace, duration_s=0.2), workspace, "--robot", "ctl", "--sim", "mock")
+    assert result.exit_code == 0, result.stderr
+    assert "FAIL" in result.output
+    assert len(plugins["ctl"].CALLS) == 2
+    (run_json,) = workspace["out"].glob("runs/*/run.json")
+    document = json.loads(run_json.read_text(encoding="utf-8"))
+    assert document["verdict"] == "FAIL"
+    assert (run_json.parent / "stop.json").is_file()
+
+
+def test_a_simulator_that_swallows_the_stop_is_an_execution_error(workspace, plugins, monkeypatch):
+    monkeypatch.setenv("LOOP_SIM_MODE", "swallow-stop")
+    ticks: list[int] = []
+    _arm(monkeypatch, ticks, stop_at=3)
+    _failure(
+        workspace,
+        "ctl",
+        "loop",
+        "returned instead of letting StopRequested propagate",
+        duration_s=0.2,
+    )
+    assert ticks == [1, 2, 3]
+    assert len(plugins["ctl"].CALLS) == 2
+    assert len(plugins["loop"].CAUGHT) == 8
+    assert set(plugins["loop"].CAUGHT) == {("StopRequested", 3, STOP_REASON)}
+    assert not (workspace["out"] / "stop.json").exists()
+
+
+def test_a_simulator_that_continues_and_reraise_is_an_execution_error(
+    workspace, plugins, monkeypatch
+):
+    monkeypatch.setenv("LOOP_SIM_MODE", "continue-reraise")
+    ticks: list[int] = []
+    _arm(monkeypatch, ticks, stop_at=3)
+    _failure(workspace, "ctl", "loop", "did not stop fully", duration_s=0.2)
+    assert ticks == [1, 2, 3]
+    assert len(plugins["ctl"].CALLS) == 2
+    assert plugins["loop"].CAUGHT == [("StopRequested", 3, STOP_REASON)] * 8
+    assert not workspace["out"].exists()
+
+
+def test_no_stop_keeps_todays_completed_closed_loop(workspace, plugins, monkeypatch):
+    ticks: list[int] = []
+    _arm(monkeypatch, ticks, stop_at=None)
+    outcome = _run(workspace, "ctl", "mock", duration_s=0.2)
+    assert outcome.verdict == "PASS"
+    assert ticks == list(range(1, 11))
+    assert len(plugins["ctl"].CALLS) == 10
+    assert not any(item["role"] == "stop-record" for item in outcome.result["artifacts"])
+    assert not (outcome.result_path.parent / "stop.json").exists()
+    assert set(outcome.result) == RUN_JSON_KEYS
+    verify_run(outcome.result_path.parent)
+
+
+def test_swallowed_stop_exits_1_from_the_cli_with_no_run_folder(workspace, plugins, monkeypatch):
+    monkeypatch.setenv("LOOP_SIM_MODE", "swallow-stop")
+    _arm(monkeypatch, [], stop_at=3)
+    result = _cli(_config(workspace, duration_s=0.2), workspace, "--robot", "ctl", "--sim", "loop")
+    assert result.exit_code == 1
+    assert "returned instead of letting StopRequested propagate" in result.stderr
+    assert not workspace["out"].exists()
+
+
 # --- docs -------------------------------------------------------------------------------------
 
 
@@ -678,4 +862,7 @@ def test_readme_and_help_document_the_closed_loop():
     for needle in ("trial.duration_s", "trial.command", "run_with_robot", "robot_model"):
         assert needle in readme, needle
     for needle in ("trial.duration_s", "run_with_robot"):
+        assert needle in help_text, needle
+    for needle in ("stop.json", "stop-record", "mission failure"):
+        assert needle in readme, needle
         assert needle in help_text, needle

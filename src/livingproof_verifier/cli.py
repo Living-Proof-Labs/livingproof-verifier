@@ -35,6 +35,10 @@ With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the option
 trial.command (a JSON object) close the control loop when the simulator has
 run_with_robot and the robot has model() and control(): the simulator is given the
 robot and calls its control() every control period. Otherwise nothing changes.
+An evaluator stop that run_with_robot lets propagate on that tick is a mission failure:
+exit 0, verdict FAIL, and stop.json listed in run.json with role stop-record.
+The configured evaluators are not run. A stop the simulator swallows, or follows
+with further control calls, is exit 1 and no run folder.
 
 \b
 Exit codes:

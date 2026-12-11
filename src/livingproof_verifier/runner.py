@@ -29,12 +29,19 @@ from livingproof_robot import (
 )
 from livingproof_sim import (
     ControlledSimulator,
+    RunResult,
     SimInfo,
     SimResolutionError,
     SimulationObservation,
     Simulator,
+    StopRequest,
+    StopRequested,
+    classify_run,
     describe_sim,
     load_sim,
+)
+from livingproof_sim import (
+    RunOutcome as TrialEnd,
 )
 from mcap.writer import Writer
 
@@ -46,6 +53,8 @@ ROLE_EVALUATOR_RESULT = "evaluator-result"
 ROLE_EVALUATOR_OUTPUT = "evaluator-output"
 ROLE_THRESHOLDS = "thresholds"
 ROLE_EVIDENCE_MANIFEST = "evidence-manifest"
+ROLE_STOP_RECORD = "stop-record"
+STOP_RECORD_FILE = "stop.json"
 THRESHOLDS_FILE = "thresholds.json"
 SIM_OBSERVATION_FILE = "sim-observations.mcap"
 ROBOT_TOPIC = "/robot/observation"
@@ -411,14 +420,31 @@ def _trial_loop(trial: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
     return duration, command
 
 
+def _request_stop(tick: int, sensors: Mapping[str, Any]) -> StopRequest | None:
+    """Return the evaluator's stop for this control period, or None to keep going.
+
+    Internal hook. It is called once per ``control`` period, with that period's
+    sensors, before the robot, and never again after the first stop. The default
+    requests no stop. A test replaces this function with a spy. It is not a public
+    evaluator interface.
+    """
+    del tick, sensors
+    return None
+
+
 class _ControlRecorder:
-    """The robot as the simulator sees it: forwards ``model`` and ``control``, and records.
+    """The robot as the simulator sees it: the stop runner wrapped around the robot.
 
     The simulator closes the loop, so the verifier hands it this object instead of the robot.
-    ``model()`` is asked of the robot once and cached. Every ``control`` call is counted, the
-    targets it returned are kept with that call's own tick number for the robot's observation
-    MCAP, and a failure is kept so the run can name the robot and the tick whatever the
-    simulator does with the error (re-raise it as something else, or swallow it).
+    ``model()`` is asked of the robot once and cached. Every ``control`` call is counted,
+    including one that raises. Before each call the evaluator may request a stop. The first
+    :class:`StopRequest` is latched: the evaluator and the robot are not called again, and any
+    later ``control`` call is counted and answered with ``StopRequested`` of that first request.
+    Targets from a successful call are kept with that call's own tick for the robot's
+    observation MCAP. A robot failure is kept so the run can name the robot and the tick
+    whatever the simulator does with the error (re-raise it as something else, or swallow it).
+    A stop is checked before the robot, so a stop on the same tick as a robot error wins and
+    the robot is not called.
     """
 
     def __init__(self, robot: ControllableRobot, name: str) -> None:
@@ -428,6 +454,7 @@ class _ControlRecorder:
         self.calls = 0
         self.recorded: list[tuple[int, dict[str, Any]]] = []  # (the call's own tick, targets)
         self.failure: tuple[int, Exception] | None = None
+        self.stop: StopRequest | None = None
 
     def model(self) -> RobotModel:
         if self._model is None:
@@ -436,6 +463,17 @@ class _ControlRecorder:
 
     def control(self, sensors: dict[str, Any], command: dict[str, Any]) -> dict[str, float]:
         self.calls += 1
+        if self.stop is not None:
+            raise StopRequested(self.stop)
+        request = _request_stop(self.calls, sensors)
+        if request is not None:
+            if not isinstance(request, StopRequest):
+                raise TypeError(
+                    "the stop hook must return a StopRequest or None, "
+                    f"got {type(request).__name__}."
+                )
+            self.stop = request
+            raise StopRequested(self.stop)
         tick = self.calls
         try:
             targets = self._robot.control(sensors, command)
@@ -461,6 +499,7 @@ class _ClosedLoop:
     control_dt_s: float
     command: dict[str, Any]
     robot_model: dict[str, Any]
+    mission: RunResult | None = None
 
     def trial(self, name: str) -> dict[str, Any]:
         return {"name": name, "steps": self.steps, "command": self.command}
@@ -601,31 +640,68 @@ def _run_trial(
 def _run_closed_loop(
     sim: ControlledSimulator, sim_name: str, trial_name: str, loop: _ClosedLoop
 ) -> Any:
-    """Hand the robot to ``sim.run_with_robot``; name the robot and tick if its control fails."""
+    """Hand the robot to ``sim.run_with_robot`` and classify how the loop ended.
+
+    A robot ``control`` failure is an execution error, including when the simulator
+    swallows it. Otherwise :func:`classify_run` decides. A completed trial returns the
+    observations. A mission failure stores :class:`RunResult` on ``loop.mission`` and
+    returns whatever observations the simulator returned, or an empty list when the
+    stop propagated. An execution error raises, and no run folder is written.
+    """
+    raised: BaseException | None = None
+    observations: Any = None
     try:
         observations = sim.run_with_robot(loop.trial(trial_name), loop.recorder)
-    except Exception as exc:
-        if loop.recorder.failure is not None:
-            raise _control_failure(loop) from exc
-        raise VerificationExecutionError(
-            f"Simulator {sim_name!r} run_with_robot() failed: {exc}"
-        ) from exc
+    except Exception as exc:  # noqa: BLE001 - classify_run needs whatever run_with_robot raised
+        raised = exc
     if loop.recorder.failure is not None:
-        # The simulator caught the robot's failure and carried on. The verifier is the trust
-        # anchor for the run, so a robot failure fails it whatever the simulator did.
-        raise _control_failure(loop)
-    if loop.recorder.calls == 0:
-        raise VerificationExecutionError(
-            f"Simulator {sim_name!r} run_with_robot() never called control() on robot "
-            f"{loop.robot_name!r}, so the loop was not closed."
-        )
-    if loop.recorder.calls != loop.steps:
-        raise VerificationExecutionError(
+        # The simulator may have re-raised the robot's error or swallowed it. The verifier
+        # is the trust anchor for the run, so a robot failure fails it either way. A stop
+        # is checked before the robot, so this is a tick the evaluator did not stop.
+        raise _control_failure(loop) from raised
+    result = classify_run(
+        planned_steps=loop.steps,
+        control_calls=loop.recorder.calls,
+        requested=loop.recorder.stop,
+        raised=raised,
+    )
+    if result.outcome is TrialEnd.COMPLETED:
+        return observations
+    if result.outcome is TrialEnd.MISSION_FAILURE:
+        loop.mission = result
+        return observations if isinstance(observations, list) else []
+    raise _loop_execution_error(sim_name, loop, result, raised) from raised
+
+
+def _loop_execution_error(
+    sim_name: str,
+    loop: _ClosedLoop,
+    result: RunResult,
+    raised: BaseException | None,
+) -> VerificationExecutionError:
+    """Build the execution-error for a closed loop.
+
+    With no evaluator stop, the message is the one this run already gives: the
+    simulator failed, it never called ``control``, or the call count was not the
+    plan. With a stop, the message is the one :func:`classify_run` gives.
+    """
+    if loop.recorder.stop is None:
+        if raised is not None:
+            return VerificationExecutionError(
+                f"Simulator {sim_name!r} run_with_robot() failed: {raised}"
+            )
+        if loop.recorder.calls == 0:
+            return VerificationExecutionError(
+                f"Simulator {sim_name!r} run_with_robot() never called control() on robot "
+                f"{loop.robot_name!r}, so the loop was not closed."
+            )
+        return VerificationExecutionError(
             f"Simulator {sim_name!r} run_with_robot() called control() on robot "
             f"{loop.robot_name!r} {loop.recorder.calls} times, but the trial planned "
             f"{loop.steps} control ticks."
         )
-    return observations
+    detail = result.error or "the run did not stop fully"
+    return VerificationExecutionError(f"Simulator {sim_name!r} run_with_robot() failed: {detail}")
 
 
 def _control_failure(loop: _ClosedLoop) -> VerificationExecutionError:
@@ -849,6 +925,17 @@ def _record_driven_trial(
     return writer.folder / manifest.path
 
 
+def _record_stop(writer: RunWriter, scratch: Path, result: RunResult) -> None:
+    """List ``RunResult.to_record()`` as ``stop.json`` in the run folder.
+
+    The file is the record. ``run.json`` gains one artifact with role
+    ``stop-record`` and no new field.
+    """
+    path = scratch / STOP_RECORD_FILE
+    path.write_text(json.dumps(result.to_record(), indent=2) + "\n", encoding="utf-8")
+    _add(writer, path, ROLE_STOP_RECORD, dest=STOP_RECORD_FILE)
+
+
 def run_verification(
     config_path: Path,
     output_dir: Path,
@@ -889,7 +976,13 @@ def run_verification(
     to the setup config as ``robot_model``, and instead of ``run`` the simulator is given
     the robot and calls its ``control`` every control period for ``duration_s`` (``trial.command``
     is passed to each call). Each call's targets are recorded in the robot's observation MCAP.
-    Otherwise the trial runs as it always has.
+    Before each call an internal hook may return a stop. The first stop is final. When the
+    simulator lets that stop out of ``run_with_robot`` after exactly that many calls, the trial
+    is a mission failure: the run folder is written with verdict FAIL, ``stop.json`` holds
+    ``RunResult.to_record()``, and ``run.json`` lists it with role ``stop-record``. The declared
+    evaluators are not run. A stop the simulator swallows or follows with further ``control``
+    calls is an execution error, as is any closed loop with no stop whose call count is not the
+    plan. Otherwise the trial runs as it always has.
     """
     config_file = config_path.resolve()
     config = _load_json(config_file, "configuration")
@@ -968,6 +1061,7 @@ def run_verification(
     observation, sim_observations = _run_trial(
         resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop
     )
+    mission = loop.mission if loop is not None else None
     robot_observations = [observation] if observation is not None else []
     if loop is not None:
         robot_observations += loop.robot_observations()
@@ -999,7 +1093,7 @@ def run_verification(
                 manifest_path,
                 trial_name,
                 sim_observations,
-                end=CLOSED_LOOP_END if loop is not None else None,
+                end=CLOSED_LOOP_END if loop is not None and mission is None else None,
             )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"
@@ -1028,6 +1122,11 @@ def run_verification(
                 trial=trial_name,
                 dest=f"trials/{trial_name}/observation/{SIM_OBSERVATION_FILE}",
             )
+
+        if mission is not None:
+            # The stop ends the run. The declared evaluators are not run.
+            _record_stop(writer, scratch, mission)
+            specs = []
 
         for position, spec in enumerate(specs):
             eval_id = spec["id"]
@@ -1163,7 +1262,7 @@ def run_verification(
             )
 
         completed_at = _utc_now()
-        overall_verdict = _aggregate_verdict(verdicts)
+        overall_verdict = "FAIL" if mission is not None else _aggregate_verdict(verdicts)
 
         provenance_cfg = config.get("provenance")
         if provenance_cfg is not None and not isinstance(provenance_cfg, dict):
