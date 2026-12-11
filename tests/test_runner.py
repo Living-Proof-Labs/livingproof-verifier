@@ -222,35 +222,55 @@ _PLACEHOLDER = {
 }
 
 
-def test_driven_simulator_trial_records_a_result_entry(monkeypatch, tmp_path):
+def _assert_no_count_or_numbered_slot(recorded: dict, run_folder: Path) -> None:
+    """Fail if a trial count or a ``trial-01`` path is written again."""
+    plan = recorded.get("plan")
+    if isinstance(plan, dict) and isinstance(plan.get("trials"), dict):
+        assert "count" not in plan["trials"]
+    trials = recorded.get("trials")
+    if isinstance(trials, dict):
+        assert "count" not in trials
+        assert "results" not in trials
+    assert "trial-01" not in json.dumps(recorded)
+    for path in run_folder.rglob("*"):
+        assert "trial-01" not in path.as_posix()
+
+
+def test_recorded_manifest_names_the_one_trial(monkeypatch, tmp_path):
     from livingproof_results import verify_run
 
     monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
-    cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()])
+    configured = {
+        **_PLACEHOLDER,
+        "plan": {"trials": {"count": 3}, "command_speed": 0.5},
+    }
+    cfg = _write_config(tmp_path, configured, [_sim_evaluator()])
     source = tmp_path / "evidence" / "manifest.json"
     source_bytes = source.read_bytes()
     outcome = run_verification(cfg, tmp_path / "out", sim="mock")
     manifest_path, recorded = _recorded_manifest(outcome)
-    assert recorded["id"] == "stock-hallway"
-    assert recorded["format"] == "livingproof-hallway-evidence/2.0.0"
-    results = recorded["trials"]["results"]
-    assert results, "driven trial left trials.results empty"
-    assert recorded["plan"]["trials"]["count"] == 1
-    assert recorded["trials"]["count"] == 1
-    (entry,) = results
-    assert entry == {
-        "index": 1,
-        "path": "trials/trial-01.json",
-        "sha256": entry["sha256"],
-    }
-    evidence = manifest_path.parent / entry["path"]
+    run_folder = outcome.result_path.parent
+    # run.json keeps trial.name and gains no new field. The manifest name is that name.
+    assert set(outcome.result["trial"]) == {"name"}
+    name = outcome.result["trial"]["name"]
+    assert name == "unit-trial"
+    trial = recorded["trial"]
+    assert trial["name"] == name
+    assert trial["path"] == f"trials/{name}/trial.json"
+    assert "outcome" not in trial
+    evidence = manifest_path.parent / trial["path"]
     assert evidence.is_file()
-    assert entry["sha256"] == hashlib.sha256(evidence.read_bytes()).hexdigest()
+    assert trial["sha256"] == hashlib.sha256(evidence.read_bytes()).hexdigest()
     observations = json.loads(evidence.read_text(encoding="utf-8"))
     assert isinstance(observations, list) and observations
     assert set(observations[0]) == {"step", "time_s", "values"}
+    assert recorded["id"] == "stock-hallway"
+    assert recorded["format"] == "livingproof-hallway-evidence/2.0.0"
+    assert recorded["plan"] == {"command_speed": 0.5}
+    assert "trials" not in recorded
+    _assert_no_count_or_numbered_slot(recorded, run_folder)
     assert source.read_bytes() == source_bytes
-    verify_run(outcome.result_path.parent)
+    verify_run(run_folder)
 
 
 def test_closed_loop_trial_records_time_limit(monkeypatch, tmp_path):
@@ -258,15 +278,18 @@ def test_closed_loop_trial_records_time_limit(monkeypatch, tmp_path):
     cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()], extra_trial={"duration_s": 0.2})
     outcome = run_verification(cfg, tmp_path / "out", robot="mock", sim="mock")
     manifest_path, recorded = _recorded_manifest(outcome)
-    (entry,) = recorded["trials"]["results"]
-    evidence_path = manifest_path.parent / entry["path"]
+    trial = recorded["trial"]
+    assert trial["name"] == outcome.result["trial"]["name"]
+    assert trial["path"] == f"trials/{trial['name']}/trial.json"
+    evidence_path = manifest_path.parent / trial["path"]
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     assert isinstance(evidence, dict)
     assert set(evidence) == {"end", "observations"}
     assert evidence["end"] == "time_limit"
-    assert entry["outcome"] == "time_limit"
-    assert entry["outcome"] == evidence["end"]
-    assert entry["sha256"] == hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+    assert trial["outcome"] == "time_limit"
+    assert trial["outcome"] == evidence["end"]
+    assert trial["sha256"] == hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+    _assert_no_count_or_numbered_slot(recorded, outcome.result_path.parent)
     observations = evidence["observations"]
     assert isinstance(observations, list) and observations
     assert set(observations[0]) == {"step", "time_s", "values"}
@@ -277,9 +300,15 @@ def test_simulator_trial_without_a_closed_loop_omits_the_ending(monkeypatch, tmp
     cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()], extra_trial={"duration_s": 0.2})
     outcome = run_verification(cfg, tmp_path / "out", sim="mock")
     manifest_path, recorded = _recorded_manifest(outcome)
-    (entry,) = recorded["trials"]["results"]
-    assert "outcome" not in entry
-    evidence = json.loads((manifest_path.parent / entry["path"]).read_text(encoding="utf-8"))
+    trial = recorded["trial"]
+    assert trial["name"] == outcome.result["trial"]["name"]
+    assert trial["path"] == f"trials/{trial['name']}/trial.json"
+    assert "outcome" not in trial
+    evidence = json.loads((manifest_path.parent / trial["path"]).read_text(encoding="utf-8"))
+    assert (
+        trial["sha256"]
+        == hashlib.sha256((manifest_path.parent / trial["path"]).read_bytes()).hexdigest()
+    )
     assert isinstance(evidence, list) and evidence
     assert "end" not in evidence[0]
 
@@ -287,11 +316,37 @@ def test_simulator_trial_without_a_closed_loop_omits_the_ending(monkeypatch, tmp
 def test_run_without_simulator_keeps_the_configured_manifest(monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
     cfg = _write_config(tmp_path, _PLACEHOLDER, [_sim_evaluator()])
+    source = tmp_path / "evidence" / "manifest.json"
+    source_bytes = source.read_bytes()
     outcome = run_verification(cfg, tmp_path / "out", sim=None)
     _path, recorded = _recorded_manifest(outcome)
     assert recorded == _PLACEHOLDER
     assert recorded["trials"]["count"] == 3
     assert recorded["trials"]["results"] == []
+    assert source.read_bytes() == source_bytes
+    assert outcome.result["trial"] == {"name": "unit-trial"}
+
+
+def test_run_without_simulator_does_not_add_trial_counts(monkeypatch, tmp_path):
+    monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
+    configured = {"format": "livingproof-hallway-evidence/2.0.0", "id": "plain"}
+    cfg = _write_config(tmp_path, configured, [_sim_evaluator()])
+    source = tmp_path / "evidence" / "manifest.json"
+    source_bytes = source.read_bytes()
+    outcome = run_verification(cfg, tmp_path / "out")
+    _path, recorded = _recorded_manifest(outcome)
+    assert recorded == configured
+    assert source.read_bytes() == source_bytes
+    assert "count" not in json.dumps(recorded)
+    assert "trial-01" not in json.dumps(recorded)
+    assert outcome.result["trial"] == {"name": "unit-trial"}
+
+
+def test_readme_records_the_named_trial_instead_of_trial_counts():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    assert "sets `plan.trials.count` and `trials.count`" not in readme
+    assert "trial-01" not in readme
+    assert "trials/<name>/trial.json" in readme
 
 
 def test_run_verification_records_the_simulator_through_the_api(monkeypatch, tmp_path):

@@ -724,11 +724,14 @@ def test_a_closed_loop_gives_the_evaluator_the_recorded_manifest(workspace):
     assert seen_relative == relative
     assert received != configured
     assert json.loads(recorded.read_text(encoding="utf-8")) == document
-    (entry,) = document["trials"]["results"]
-    assert entry["path"] == "trials/trial-01.json"
-    assert entry["outcome"] == "time_limit"
-    trial_file = recorded.parent / entry["path"]
-    assert entry["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
+    trial = document["trial"]
+    assert trial["name"] == outcome.result["trial"]["name"] == TRIAL
+    assert trial["path"] == f"trials/{TRIAL}/trial.json"
+    assert trial["outcome"] == "time_limit"
+    trial_file = recorded.parent / trial["path"]
+    assert trial["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
+    assert "trial-01" not in json.dumps(document)
+    assert "count" not in json.dumps(document)
 
 
 def test_no_simulator_gives_the_evaluator_the_configured_manifest(workspace):
@@ -849,11 +852,15 @@ def test_a_stop_on_tick_3_of_10_is_a_mission_failure(workspace, plugins, monkeyp
     ]
     manifest_path = outcome.result_path.parent / manifest_artifact["path"]
     recorded_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    (entry,) = recorded_manifest["trials"]["results"]
-    assert entry["path"] == "trials/trial-01.json"
-    assert "outcome" not in entry
-    trial_document = json.loads((manifest_path.parent / entry["path"]).read_text(encoding="utf-8"))
+    trial = recorded_manifest["trial"]
+    assert trial["name"] == outcome.result["trial"]["name"] == TRIAL
+    assert trial["path"] == f"trials/{TRIAL}/trial.json"
+    assert "outcome" not in trial
+    trial_file = manifest_path.parent / trial["path"]
+    assert trial["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
+    trial_document = json.loads(trial_file.read_text(encoding="utf-8"))
     assert "end" not in trial_document
+    assert "trial-01" not in json.dumps(recorded_manifest)
     verify_run(outcome.result_path.parent)
     assert_conforms(workspace["out"])
 
