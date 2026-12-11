@@ -6,7 +6,12 @@ from pathlib import Path
 import click
 
 from . import __version__
-from .runner import VerificationExecutionError, run_verification
+from .runner import (
+    DEFAULT_ROBOT_CALL_TIMEOUT_S,
+    MAX_ROBOT_CALL_TIMEOUT_S,
+    VerificationExecutionError,
+    run_verification,
+)
 
 RUN_EPILOG = """\b
 Example:
@@ -41,14 +46,23 @@ The configured evaluators are not run. A stop the simulator swallows, or follows
 with further control calls, is exit 1 and no run folder.
 
 \b
+--robot-timeout SECONDS bounds each robot call: capabilities(), observe(), and, when
+the loop is closed, model() and control(). The default is 60. The value must be
+greater than 0 and at most 600. SystemExit from a call, or a call that is still
+running when the limit is reached, is exit 1 with a message naming the robot and
+the call. apply() is not called.
+
+\b
 Exit codes:
   0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
   1  The run could not execute; no run folder (or --result-file) was written. This
      includes an unknown --robot or --sim name (the message lists the installed
      ones), an invalid trial.world (including a missing world document, or an id
      or version that does not match that document), an invalid trial.duration_s
-     or trial.command, a robot whose control() raises (the message names the
-     robot and the tick), and a simulator whose setup, run or stop fails.
+     or trial.command, an invalid --robot-timeout, a robot call that raises
+     SystemExit or exceeds --robot-timeout, a robot whose control() raises (the
+     message names the robot and the tick), and a simulator whose setup, run or
+     stop fails.
   2  Usage error, such as a missing required option.
 """
 
@@ -120,6 +134,19 @@ def verify():
     "run.json records its name in provenance.robot.",
 )
 @click.option(
+    "--robot-timeout",
+    "robot_timeout_s",
+    envvar=ENV_PREFIX + "ROBOT_TIMEOUT",
+    show_envvar=True,
+    show_default=True,
+    type=float,
+    default=DEFAULT_ROBOT_CALL_TIMEOUT_S,
+    metavar="SECONDS",
+    help="Robot call timeout, in seconds, for capabilities(), observe(), model(), and "
+    f"control(). Greater than 0 and at most {MAX_ROBOT_CALL_TIMEOUT_S:g}. A call that "
+    "raises SystemExit, or that is still running when the limit is reached, fails the run.",
+)
+@click.option(
     "--sim",
     envvar=ENV_PREFIX + "SIM",
     show_envvar=True,
@@ -143,6 +170,7 @@ def run_command(
     evaluators: tuple[Path, ...],
     scenario: str | None,
     robot: str | None,
+    robot_timeout_s: float,
     sim: str | None,
     result_file: Path | None,
 ):
@@ -164,6 +192,7 @@ def run_command(
             evaluators=list(evaluators) or None,
             robot=robot,
             sim=sim,
+            robot_timeout_s=robot_timeout_s,
         )
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc

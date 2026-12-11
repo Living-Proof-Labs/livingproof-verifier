@@ -100,6 +100,7 @@ def test_help_shows_full_interface(prog_name):
         "--evaluator",
         "--scenario",
         "--robot",
+        "--robot-timeout",
         "--sim",
         "--result-file",
     ]
@@ -107,7 +108,8 @@ def test_help_shows_full_interface(prog_name):
     assert positions == sorted(positions), "options are documented in interface order"
     for opt in options:
         assert f"LIVINGPROOF_VERIFIER_{opt[2:].upper().replace('-', '_')}" in result.output
-    assert result.output.count("not wired yet") == 1
+    # Click wraps the option column, so the phrase can break across lines.
+    assert " ".join(result.output.split()).count("not wired yet") == 1
     assert "load_robot" in result.output
     assert "load_sim" in result.output
     assert "Exit codes:" in result.output

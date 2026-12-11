@@ -14,6 +14,7 @@ integration.
   [repository overview](../README.md) is the design agreed on 2026-12-07 and is mostly
   not built yet.
 - `--scenario` is accepted but has no effect yet.
+- `--robot-timeout` bounds each robot call (`capabilities()`, `observe()`, and, when the loop is closed, `model()` and `control()`). The default is 60 seconds and the maximum is 600. `SystemExit` from a robot call, or a call that exceeds the limit, is exit 1. `apply()` is not called.
 - `--sim` runs a trial through an installed simulator. `trial.world` may be
   `{id, version}`, passed through unchanged, or a `document` path to a world
   file (relative to the config file). A document is passed to the simulator as

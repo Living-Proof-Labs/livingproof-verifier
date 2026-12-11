@@ -37,6 +37,16 @@ parser = argparse.ArgumentParser()
 parser.add_argument("manifest", type=Path)
 parser.add_argument("--out", type=Path)
 args = parser.parse_args()
+# Record the {evidence_manifest} path this process was given, and the JSON at that path.
+Path(__file__).with_name("received_manifest.json").write_text(
+    json.dumps(
+        {
+            "path": str(args.manifest),
+            "manifest": json.loads(args.manifest.read_text(encoding="utf-8")),
+        }
+    ),
+    encoding="utf-8",
+)
 args.out.parent.mkdir(parents=True, exist_ok=True)
 args.out.write_text(json.dumps({"conclusion": "PASS"}), encoding="utf-8")
 """
@@ -479,7 +489,11 @@ def test_each_recorded_tick_is_the_calls_own_tick(workspace, plugins, monkeypatc
     # A tick whose call failed leaves a gap in the list of successful results. The recorded
     # ticks must still be the call numbers, not positions in that list. Run the recorder
     # directly, so the gap survives (a run with a failed call is refused as a whole).
-    from livingproof_verifier.runner import _ClosedLoop, _ControlRecorder
+    from livingproof_verifier.runner import (
+        DEFAULT_ROBOT_CALL_TIMEOUT_S,
+        _ClosedLoop,
+        _ControlRecorder,
+    )
 
     calls = []
 
@@ -490,7 +504,7 @@ def test_each_recorded_tick_is_the_calls_own_tick(workspace, plugins, monkeypatc
                 raise RuntimeError("control exploded")
             return {"hip": len(calls) / 10}
 
-    recorder = _ControlRecorder(Robot(), "ctl")  # type: ignore[arg-type]
+    recorder = _ControlRecorder(Robot(), "ctl", DEFAULT_ROBOT_CALL_TIMEOUT_S)  # type: ignore[arg-type]
     for _ in range(10):
         try:
             recorder.control({}, {})
@@ -676,6 +690,53 @@ def test_duration_needs_both_a_robot_and_a_simulator(workspace, plugins, robot, 
     _run(workspace, robot, sim, duration_s=1.0)
     assert plugins["ctl"].CALLS == [] and plugins["ctl"].MODELS == []
     assert plugins["loop"].LOOPS == []
+
+
+# --- the manifest the evaluator is given ------------------------------------------------------
+
+
+def _evidence_manifest_seen_by_evaluator(workspace) -> tuple[Path, dict]:
+    """The ``{evidence_manifest}`` path ``loop_eval`` received, and the JSON it read there."""
+    recorded = json.loads(
+        (workspace["dir"] / "mods" / "received_manifest.json").read_text(encoding="utf-8")
+    )
+    return Path(recorded["path"]), recorded["manifest"]
+
+
+def test_a_closed_loop_gives_the_evaluator_the_recorded_manifest(workspace):
+    outcome = _run(workspace, "mock", "mock", duration_s=0.2)
+    received, document = _evidence_manifest_seen_by_evaluator(workspace)
+    run_folder = outcome.result_path.parent
+    (artifact,) = [
+        item for item in outcome.result["artifacts"] if item["role"] == "evidence-manifest"
+    ]
+    relative = artifact["path"]
+    recorded = run_folder / relative
+    configured = (workspace["dir"] / "manifest.json").resolve()
+    # Evaluators run while the run folder is still being written. The published run is a
+    # copy of that folder, so the absolute path does not survive: the path is that
+    # folder's evidence-manifest artifact, and it is not the configured file.
+    depth = len(Path(relative).parts)
+    if len(received.parents) < depth:
+        seen_relative = received.as_posix()
+    else:
+        seen_relative = received.relative_to(received.parents[depth - 1]).as_posix()
+    assert seen_relative == relative
+    assert received != configured
+    assert json.loads(recorded.read_text(encoding="utf-8")) == document
+    (entry,) = document["trials"]["results"]
+    assert entry["path"] == "trials/trial-01.json"
+    assert entry["outcome"] == "time_limit"
+    trial_file = recorded.parent / entry["path"]
+    assert entry["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
+
+
+def test_no_simulator_gives_the_evaluator_the_configured_manifest(workspace):
+    _run(workspace, "mock", "")
+    received, document = _evidence_manifest_seen_by_evaluator(workspace)
+    configured = (workspace["dir"] / "manifest.json").resolve()
+    assert received == configured
+    assert document == json.loads(configured.read_text(encoding="utf-8"))
 
 
 # --- dependency floors ------------------------------------------------------------------------
