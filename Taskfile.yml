@@ -3,7 +3,7 @@ version: "3"
 
 vars:
   # renovate: runtime-image
-  LIVINGPROOF_RUNTIME_IMAGE: 'ghcr.io/living-proof-labs/livingproof:4.7.1@sha256:078b696eb5213d402cd91b21dfb0ec1c6aab12b83e813437f9cf260f2dc13bd5'
+  LIVINGPROOF_RUNTIME_IMAGE: 'ghcr.io/living-proof-labs/livingproof:11.0.1@sha256:88b6b0245da5fd201beceaf5a84fb94bb818d15e66551b58343e0573dad6e0e6'
 
 tasks:
   setup:
