@@ -885,6 +885,12 @@ SPY_SIM = textwrap.dedent(
             EVENTS.append("run")
             RUNS.append(trial)
             mode = os.environ.get("SPY_SIM_MODE", "")
+            if mode == "media":
+                media = SETUP[-1]["media_dir"]
+                with open(os.path.join(media, "clip.webm"), "wb") as handle:
+                    handle.write(b"spy-video")
+                with open(os.path.join(media, "notes.txt"), "w") as handle:
+                    handle.write("spy notes")
             if mode in ("raise-run", "raise-run-and-stop"):
                 raise RuntimeError("run exploded")
             if mode == "interrupt-run-and-stop":
@@ -1137,7 +1143,9 @@ def test_spy_sim_is_delegated_to_in_order(workspace, tmp_path, monkeypatch, with
     assert result.exit_code == 0, result.stderr
     trial = _trial_name(workspace)
     assert spy.BUILT == 1
-    assert spy.SETUP == [{"trial": trial, "world": WORLD, "robot": "spy" if with_robot else None}]
+    assert _without_media_dir(spy.SETUP) == [
+        {"trial": trial, "world": WORLD, "robot": "spy" if with_robot else None}
+    ]
     assert spy.RUNS == [{"name": trial}]
     expected = ["setup", "observe", "run", "stop"] if with_robot else ["setup", "run", "stop"]
     assert spy.EVENTS == expected
@@ -1157,15 +1165,72 @@ def test_spy_sim_is_delegated_to_in_order(workspace, tmp_path, monkeypatch, with
     verify_run(run_dir)
 
 
-def test_configured_media_dir_reaches_sim_setup(workspace, tmp_path, monkeypatch):
-    """trial.media_dir is passed to the simulator so it can write the trial's media there."""
+def _without_media_dir(setups: list[dict]) -> list[dict]:
+    """The setup configs without the default-on media_dir, checked to be a fresh directory."""
+    for config in setups:
+        assert Path(config["media_dir"]).name.startswith("livingproof-verifier-media-")
+    return [{k: v for k, v in config.items() if k != "media_dir"} for config in setups]
+
+
+def _media_artifacts(document: dict) -> dict[str, tuple[str, str]]:
+    return {
+        a["path"]: (a["role"], a["sha256"])
+        for a in document["artifacts"]
+        if "/video/" in a["path"] or "/media/" in a["path"]
+    }
+
+
+def test_media_is_on_by_default_and_what_the_sim_writes_is_recorded(
+    workspace, tmp_path, monkeypatch
+):
+    _with_world(workspace)
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    monkeypatch.setenv("SPY_SIM_MODE", "media")
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    assert result.exit_code == 0, result.stderr
+    (setup,) = spy.SETUP
+    media_dir = Path(setup["media_dir"])
+    assert media_dir.name.startswith("livingproof-verifier-media-")
+    assert not media_dir.exists()  # the verifier's own scratch is removed after recording
+    run_dir, document = _one_run(workspace["out"])
+    trial = _trial_name(workspace)
+    assert _media_artifacts(document) == {
+        f"trials/{trial}/video/clip.webm": ("video", hashlib.sha256(b"spy-video").hexdigest()),
+        f"trials/{trial}/media/notes.txt": ("file", hashlib.sha256(b"spy notes").hexdigest()),
+    }
+    assert (run_dir / f"trials/{trial}/video/clip.webm").read_bytes() == b"spy-video"
+    verify_run(run_dir)
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_no_media_passes_no_media_dir_and_records_no_media(
+    workspace, tmp_path, monkeypatch, via_env
+):
+    _with_world(workspace)
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    args = [*_drive_args(workspace), "--sim", "spy"]
+    env = {"LIVINGPROOF_VERIFIER_MEDIA": "false"} if via_env else None
+    if not via_env:
+        args.append("--no-media")
+    result = _run(*args, env=env)
+    assert result.exit_code == 0, result.stderr
+    assert spy.SETUP == [{"trial": _trial_name(workspace), "world": WORLD, "robot": None}]
+    _run_dir, document = _one_run(workspace["out"])
+    assert _media_artifacts(document) == {}
+
+
+def test_configured_media_dir_reaches_sim_setup_and_only_new_files_are_recorded(
+    workspace, tmp_path, monkeypatch
+):
     _with_world(workspace)
     media = Path(workspace["config"]).parent / "media"
     media.mkdir()
+    (media / "media.json").write_text("{}", encoding="utf-8")
     config = json.loads(Path(workspace["config"]).read_text(encoding="utf-8"))
     config["trial"]["media_dir"] = "media"
     Path(workspace["config"]).write_text(json.dumps(config), encoding="utf-8")
     spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    monkeypatch.setenv("SPY_SIM_MODE", "media")
     result = _run(*_drive_args(workspace), "--sim", "spy")
     assert result.exit_code == 0, result.stderr
     assert spy.SETUP == [
@@ -1176,6 +1241,13 @@ def test_configured_media_dir_reaches_sim_setup(workspace, tmp_path, monkeypatch
             "media_dir": str(media.resolve()),
         }
     ]
+    _run_dir, document = _one_run(workspace["out"])
+    trial = _trial_name(workspace)
+    assert sorted(_media_artifacts(document)) == [
+        f"trials/{trial}/media/notes.txt",
+        f"trials/{trial}/video/clip.webm",
+    ]
+    assert (media / "clip.webm").read_bytes() == b"spy-video"
 
 
 def test_failing_sim_setup_exits_1_stops_it_and_leaves_output_untouched(
@@ -1624,7 +1696,7 @@ def test_valid_trial_name_still_reaches_setup_and_runs(workspace, tmp_path, monk
     _with_trial_name(workspace, name)
     result = _run(*_drive_args(workspace), "--sim", "spy")
     assert result.exit_code == 0, result.stderr
-    assert spy.SETUP == [{"trial": name, "world": None, "robot": None}]
+    assert _without_media_dir(spy.SETUP) == [{"trial": name, "world": None, "robot": None}]
     assert spy.EVENTS == ["setup", "run", "stop"]
     run_dir, document = _one_run(workspace["out"])
     assert document["trial"]["name"] == name
