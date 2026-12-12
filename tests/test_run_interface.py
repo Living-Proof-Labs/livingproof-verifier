@@ -422,9 +422,9 @@ SPY_ROBOT = textwrap.dedent(
                     time_s=2**64 / 1_000_000_000, values={"standing": True}
                 )
             if mode == "values-nan":
-                return RobotObservation(time_s=1.5, values={"targets": {"hip": float("nan")}})
+                return RobotObservation(time_s=1.5, values={"actuator_targets": {"hip": float("nan")}})
             if mode == "values-inf":
-                return RobotObservation(time_s=1.5, values={"targets": {"hip": float("inf")}})
+                return RobotObservation(time_s=1.5, values={"actuator_targets": {"hip": float("inf")}})
             return RobotObservation(time_s=1.5, values={"standing": True})
 
 
