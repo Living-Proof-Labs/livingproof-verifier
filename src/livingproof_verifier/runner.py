@@ -1247,6 +1247,9 @@ def run_verification(
             "world": _trial_world(trial, sim_name, base_dir),
             "robot": robot_name,
         }
+        # The simulator writes trial media (a screencast) where the evaluators read it.
+        if optional_paths["media_dir"] is not None:
+            setup_config["media_dir"] = optional_paths["media_dir"]
     loop = _plan_closed_loop(
         duration_s, loop_command, resolved_sim, resolved_robot, robot_name, timeout_s
     )

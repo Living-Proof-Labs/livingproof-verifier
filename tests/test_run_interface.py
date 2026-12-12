@@ -1157,6 +1157,27 @@ def test_spy_sim_is_delegated_to_in_order(workspace, tmp_path, monkeypatch, with
     verify_run(run_dir)
 
 
+def test_configured_media_dir_reaches_sim_setup(workspace, tmp_path, monkeypatch):
+    """trial.media_dir is passed to the simulator so it can write the trial's media there."""
+    _with_world(workspace)
+    media = Path(workspace["config"]).parent / "media"
+    media.mkdir()
+    config = json.loads(Path(workspace["config"]).read_text(encoding="utf-8"))
+    config["trial"]["media_dir"] = "media"
+    Path(workspace["config"]).write_text(json.dumps(config), encoding="utf-8")
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    assert result.exit_code == 0, result.stderr
+    assert spy.SETUP == [
+        {
+            "trial": _trial_name(workspace),
+            "world": WORLD,
+            "robot": None,
+            "media_dir": str(media.resolve()),
+        }
+    ]
+
+
 def test_failing_sim_setup_exits_1_stops_it_and_leaves_output_untouched(
     workspace, tmp_path, monkeypatch
 ):
