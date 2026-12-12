@@ -13,7 +13,7 @@ integration.
 - Status: early. The `run` command works; the rest of the
   [repository overview](../README.md) is the design agreed on 2026-12-07 and is mostly
   not built yet.
-- `--scenario` is accepted but has no effect yet.
+- `--scenario ID@REVISION` (or `trial.scenario`) resolves the scenario's limits from its installed spec, the `trial.world` document and the `trial.robot_profile` and `trial.configuration_profile` files, and records them in the run's evidence manifest (`scenario`, `parameters`, `world`). The spec's time limit and command are the defaults for `trial.duration_s` and `trial.command`. A scenario that cannot be resolved is exit 1 and writes no run folder.
 - `--robot-timeout` bounds each robot call (`capabilities()`, `observe()`, and, when the loop is closed, `model()` and `control()`). The default is 60 seconds and the maximum is 600. `SystemExit` from a robot call, or a call that exceeds the limit, is exit 1. `apply()` is not called.
 - `--sim` runs a trial through an installed simulator. `trial.world` may be
   `{id, version}`, passed through unchanged, or a `document` path to a world

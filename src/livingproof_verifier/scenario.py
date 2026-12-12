@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Resolve a scenario's limits, command and time limit from its spec, world and robot profiles.
+
+A scenario reference is ``<id>@<revision>``, such as ``walk-hallway@0.1.0``. Its spec is the
+scenario parameter file that robot-capability-specs publishes and that the
+``livingproof-scenario-parameters`` package ships (``scenarios/<id>/parameters.json``). The spec
+names the inputs it needs, each from the world document, the robot profile or the configuration
+profile, and the rule that turns them into limits. This module reads those documents, hands them
+to the package's own resolver and returns what the run records. It does not look anything up,
+download anything or substitute a document, and it holds no formula of its own.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from importlib.resources import files
+from typing import Any
+
+from livingproof_scenario_parameters import ScenarioParameterError, evaluate, read_inputs, resolve
+
+SCENARIO_REF = re.compile(r"[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+")
+# The document each input source is read from, as the trial configuration names it.
+SOURCE_KEYS = {
+    "world": "trial.world.document",
+    "robot-profile": "trial.robot_profile",
+    "configuration-profile": "trial.configuration_profile",
+}
+# The robot's interface for a constant velocity command: [forward, sideways, turn rate].
+VELOCITY_COMMAND = "velocity_command"
+
+
+class ScenarioError(ValueError):
+    """The scenario cannot be resolved from what the run was given."""
+
+
+@dataclass(frozen=True)
+class ResolvedScenario:
+    """What a scenario's spec resolves to for one world, robot and configuration."""
+
+    ref: str
+    parameters: dict[str, Any]
+    command: dict[str, Any]
+    time_limit_s: float | None
+    world: dict[str, str]
+
+    def record(self) -> dict[str, Any]:
+        """The fields the run's evidence manifest gains: ``scenario``, ``parameters``, ``world``.
+
+        They have the shapes of robot-capability-specs' run manifest: ``scenario`` is the
+        reference, ``parameters`` maps each resolved name to a number, string or boolean, and
+        ``world`` is the world document's id, version and sha256.
+        """
+        return {
+            "scenario": self.ref,
+            "parameters": dict(self.parameters),
+            "world": dict(self.world),
+        }
+
+
+def _installed() -> list[str]:
+    root = files("livingproof_scenario_parameters").joinpath("scenarios")
+    found = [
+        f"{entry.name}" for entry in root.iterdir() if entry.joinpath("parameters.json").is_file()
+    ]
+    return sorted(found)
+
+
+def load_spec(ref: str) -> dict[str, Any]:
+    """The scenario parameter file for ``ref``, from the installed package."""
+    if not isinstance(ref, str) or SCENARIO_REF.fullmatch(ref) is None:
+        raise ScenarioError(
+            f"scenario {ref!r} must look like <id>@<major.minor.patch>, such as walk-hallway@0.1.0"
+        )
+    name, revision = ref.split("@", 1)
+    path = files("livingproof_scenario_parameters").joinpath("scenarios", name, "parameters.json")
+    if not path.is_file():
+        installed = ", ".join(_installed()) or "none"
+        raise ScenarioError(f"unknown scenario {name!r}; installed scenarios: {installed}")
+    spec = json.loads(path.read_bytes())
+    have = spec.get("scenario", {}).get("revision")
+    if have != revision:
+        raise ScenarioError(
+            f"scenario {name!r} is installed at revision {have}, not {revision}; "
+            "the verifier does not look up or download another revision"
+        )
+    return spec
+
+
+def _numeric_parameters(spec: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
+    """Each parameter that is a number, or one chosen by a category input, as it resolved.
+
+    A parameter that is neither, such as a trial count, is not a resolved number and is not
+    recorded. ``resolve`` has already refused a chosen parameter it cannot give.
+    """
+    values: dict[str, Any] = {}
+    for name in spec["parameters"]:
+        try:
+            values[name] = evaluate({"parameter": name}, spec, inputs)
+        except ScenarioParameterError:
+            continue
+    return values
+
+
+def _command(spec: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
+    command = spec.get("command")
+    if command is None:
+        return {}
+    if command.get("mode") != "constant":
+        raise ScenarioError(f"scenario command mode {command.get('mode')!r} is not supported")
+    values = [
+        evaluate(command.get(key, 0), spec, inputs) for key in ("forward", "sideways", "turn_rate")
+    ]
+    return {VELOCITY_COMMAND: values}
+
+
+def resolve_scenario(
+    ref: str,
+    *,
+    world: dict[str, Any] | None,
+    robot_profile: dict[str, Any] | None,
+    configuration_profile: dict[str, Any] | None,
+) -> ResolvedScenario:
+    """Resolve ``ref`` against the world document and the two profiles.
+
+    ``world`` is ``{"spec": <world document>, "sha256": <hex>}``. A document the spec reads an
+    input from, and the configuration did not supply, is an error that names the setting.
+    """
+    spec = load_spec(ref)
+    wanted = spec["world"]
+    document = world["spec"] if world is not None else None
+    if document is not None and (
+        document.get("id") != wanted["id"]
+        or document.get("content_version") != wanted["content_version"]
+    ):
+        raise ScenarioError(
+            f"scenario {ref} is for world {wanted['id']} {wanted['content_version']}, "
+            f"not {document.get('id')} {document.get('content_version')}"
+        )
+    supplied = {
+        "world": document,
+        "robot-profile": robot_profile,
+        "configuration-profile": configuration_profile,
+    }
+    for source in sorted({entry["source"] for entry in spec["inputs"].values()}):
+        if supplied.get(source) is None:
+            raise ScenarioError(f"scenario {ref} reads {source}; set {SOURCE_KEYS[source]}")
+    try:
+        raw = read_inputs(
+            spec,
+            {"world": document, "robot": robot_profile, "configuration": configuration_profile},
+        )
+        resolved = resolve(spec, raw)
+        parameters = _numeric_parameters(spec, resolved["inputs"])
+        command = _command(spec, resolved["inputs"])
+    except ScenarioParameterError as exc:
+        raise ScenarioError(f"scenario {ref} cannot be resolved: {exc}") from exc
+    flat: dict[str, Any] = {}
+    for group in (parameters, resolved["inputs"], resolved["limits"], resolved["preconditions"]):
+        for name, value in group.items():
+            if name in flat:
+                raise ScenarioError(f"scenario {ref} uses the name {name!r} twice")
+            flat[name] = value
+    return ResolvedScenario(
+        ref=ref,
+        parameters=flat,
+        command=command,
+        time_limit_s=resolved["limits"].get("time_limit"),
+        world={
+            "id": document["id"],
+            "version": document["content_version"],
+            "sha256": world["sha256"],
+        },
+    )
