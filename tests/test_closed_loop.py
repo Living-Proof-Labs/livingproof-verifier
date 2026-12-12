@@ -18,8 +18,10 @@ import pytest
 from click.testing import CliRunner
 from livingproof_results import assert_conforms, verify_run
 from livingproof_robot import RobotModel, RobotSchemaError, load_robot
+from livingproof_sim import ContractValidationError
 from mcap.reader import make_reader
 
+from livingproof_verifier import runner as verifier_runner
 from livingproof_verifier.cli import verify
 from livingproof_verifier.runner import CONFIG_FORMAT, VerificationExecutionError, run_verification
 
@@ -1147,3 +1149,69 @@ def test_an_observation_the_robot_schema_rejects_is_refused():
     robot.observe = lambda: RobotObservation(time_s=0.0, values={"pose": [0.0]})  # type: ignore[method-assign]
     with pytest.raises(VerificationExecutionError, match="'pose' was unexpected"):
         _drive_robot(robot, "mock", DEFAULT_ROBOT_CALL_TIMEOUT_S)
+
+
+# The verifier checks what it hands the simulator against livingproof-sim's schemas, before any
+# simulator call (livingproof-sim#30). The simulator checks on entry too; both ends validate.
+
+
+def _assert_refused_up_front(workspace, plugins, sim, key):
+    """The run failed with the schema error as its cause, and the simulator was never called."""
+    with pytest.raises(VerificationExecutionError) as excinfo:
+        _run(workspace, "ctl", sim, duration_s=1.0)
+    cause = excinfo.value.__cause__
+    assert isinstance(cause, ContractValidationError)
+    assert (cause.key, cause.unknown) == (key, True)
+    assert plugins[sim].EVENTS == []
+    assert plugins[sim].SETUP == []
+    assert not workspace["out"].exists()
+
+
+@pytest.mark.parametrize(
+    ("setup_key", "key"), [("bogus", "bogus"), ("media-dir", "media-dir")], ids=["bogus", "typo"]
+)
+def test_an_unknown_setup_key_is_refused_before_the_simulator_is_called(
+    workspace, plugins, monkeypatch, setup_key, key
+):
+    run_trial = verifier_runner._run_trial
+
+    def add_key(sim, sim_name, setup_config, *rest, **kwargs):
+        return run_trial(sim, sim_name, {**setup_config, setup_key: 1}, *rest, **kwargs)
+
+    monkeypatch.setattr(verifier_runner, "_run_trial", add_key)
+    _assert_refused_up_front(workspace, plugins, "loop", key)
+
+
+def test_an_unknown_trial_key_is_refused_before_the_simulator_is_called(
+    workspace, plugins, monkeypatch
+):
+    trial = verifier_runner._ClosedLoop.trial
+    monkeypatch.setattr(
+        verifier_runner._ClosedLoop, "trial", lambda self, name: {**trial(self, name), "bogus": 1}
+    )
+    _assert_refused_up_front(workspace, plugins, "loop", "bogus")
+
+
+def test_a_setup_config_missing_a_required_key_is_refused_without_a_simulator_call(
+    workspace, plugins, monkeypatch
+):
+    run_trial = verifier_runner._run_trial
+
+    def drop_world(sim, sim_name, setup_config, *rest, **kwargs):
+        without = {k: v for k, v in setup_config.items() if k != "world"}
+        return run_trial(sim, sim_name, without, *rest, **kwargs)
+
+    monkeypatch.setattr(verifier_runner, "_run_trial", drop_world)
+    with pytest.raises(VerificationExecutionError) as excinfo:
+        _run(workspace, "ctl", "open", duration_s=1.0)
+    assert isinstance(excinfo.value.__cause__, ContractValidationError)
+    assert excinfo.value.__cause__.key == "world"
+    assert plugins["open"].EVENTS == []
+
+
+def test_a_normal_run_hands_both_checks_what_it_always_sent(workspace, plugins):
+    """Open loop and closed loop both pass: nothing the verifier itself sent is refused."""
+    _run(workspace, "ctl", "loop", duration_s=1.0)
+    assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
+    _run(workspace, None, "open")
+    assert plugins["open"].EVENTS == ["setup", "run", "stop"]

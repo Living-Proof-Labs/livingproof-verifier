@@ -98,6 +98,7 @@ def test_verifier_source_imports_no_concrete_robot():
 # resolver, never a concrete simulator or the provider module behind an entry point.
 SIM_ALLOWED = frozenset(
     {
+        "ContractValidationError",
         "ControlledSimulator",
         "RunOutcome",
         "RunResult",
@@ -110,6 +111,8 @@ SIM_ALLOWED = frozenset(
         "classify_run",
         "describe_sim",
         "load_sim",
+        "validate_setup",
+        "validate_trial",
     }
 )
 SIM_CONCRETE_PREFIXES = ("livingproof_sim_", "lpl_sim", "mujoco", "gazebo")

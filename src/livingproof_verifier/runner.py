@@ -35,6 +35,7 @@ from livingproof_robot import (
     validate_targets,
 )
 from livingproof_sim import (
+    ContractValidationError,
     ControlledSimulator,
     RunResult,
     SimInfo,
@@ -46,6 +47,8 @@ from livingproof_sim import (
     classify_run,
     describe_sim,
     load_sim,
+    validate_setup,
+    validate_trial,
 )
 from livingproof_sim import (
     RunOutcome as TrialEnd,
@@ -793,6 +796,27 @@ def _plan_closed_loop(
     )
 
 
+def _check_sim_contract(sim_name: str, setup_config: Any, trial: Any) -> None:
+    """Refuse a setup config or trial that livingproof-sim's schemas refuse, before the simulator.
+
+    The simulator checks what it is given on entry, and the verifier checks what it hands over,
+    so a bad key fails here, up front, with the key named, and no simulator method is called.
+    The error carries livingproof-sim's ContractValidationError (and its key) as its cause.
+    """
+    for what, document, validate in (
+        ("setup config", setup_config, validate_setup),
+        ("trial", trial, validate_trial),
+    ):
+        try:
+            validate(document)
+        except ContractValidationError as exc:
+            where = f"key {exc.key!r}" if exc.key else "the document"
+            raise VerificationExecutionError(
+                f"The {what} for simulator {sim_name!r} does not match the livingproof-sim "
+                f"schema ({where}): {exc}"
+            ) from exc
+
+
 def _run_trial(
     sim: Simulator | None,
     sim_name: str | None,
@@ -824,6 +848,11 @@ def _run_trial(
         observation = _drive_robot(robot, robot_name, timeout_s) if robot is not None else None
         return observation, None
 
+    # The one seam: what the simulator is handed is checked here, before any simulator call.
+    trial_name = setup_config.get("trial")
+    trial = loop.trial(trial_name) if loop is not None else {"name": trial_name}
+    _check_sim_contract(sim_name or "", setup_config, trial)
+
     try:
         try:
             sim.setup(setup_config)
@@ -836,14 +865,14 @@ def _run_trial(
         sim_observations: Any
         if loop is None:
             try:
-                sim_observations = sim.run({"name": setup_config["trial"]})
+                sim_observations = sim.run(trial)
             except Exception as exc:  # noqa: BLE001 - the started trial is recorded as ERROR
                 problem = VerificationExecutionError(f"Simulator {sim_name!r} run() failed: {exc}")
                 problem.__cause__ = exc
                 state.fail(problem)
                 sim_observations = []
         else:
-            sim_observations = _run_closed_loop(sim, sim_name, setup_config["trial"], loop, state)
+            sim_observations = _run_closed_loop(sim, sim_name, trial, loop, state)
         if not isinstance(sim_observations, list) or not all(
             isinstance(item, SimulationObservation) for item in sim_observations
         ):
@@ -879,7 +908,7 @@ def _run_trial(
 def _run_closed_loop(
     sim: ControlledSimulator,
     sim_name: str,
-    trial_name: str,
+    trial: dict[str, Any],
     loop: _ClosedLoop,
     state: _TrialState,
 ) -> Any:
@@ -895,7 +924,7 @@ def _run_closed_loop(
     raised: BaseException | None = None
     observations: Any = None
     try:
-        observations = sim.run_with_robot(loop.trial(trial_name), loop.recorder)
+        observations = sim.run_with_robot(trial, loop.recorder)
     except Exception as exc:  # noqa: BLE001 - classify_run needs whatever run_with_robot raised
         raised = exc
     if loop.recorder.failure is not None:
