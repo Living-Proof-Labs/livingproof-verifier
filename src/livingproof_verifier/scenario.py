@@ -134,9 +134,12 @@ def resolve_scenario(
         document.get("id") != wanted["id"]
         or document.get("content_version") != wanted["content_version"]
     ):
+        found = " ".join(
+            str(document[key]) if document.get(key) is not None else f"(no {key})"
+            for key in ("id", "content_version")
+        )
         raise ScenarioError(
-            f"scenario {ref} is for world {wanted['id']} {wanted['content_version']}, "
-            f"not {document.get('id')} {document.get('content_version')}"
+            f"scenario {ref} is for world {wanted['id']} {wanted['content_version']}, not {found}"
         )
     supplied = {
         "world": document,
