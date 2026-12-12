@@ -18,7 +18,12 @@ ALLOWED = frozenset(
         "RobotModel",
         "RobotObservation",
         "RobotResolutionError",
+        "RobotSchemaError",
         "load_robot",
+        "validate_command",
+        "validate_model",
+        "validate_observation_values",
+        "validate_targets",
     }
 )
 CONCRETE_PREFIXES = ("lpl_", "livingproof_unitree", "livingproof_booster")

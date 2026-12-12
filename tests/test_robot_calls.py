@@ -77,7 +77,7 @@ OPEN_ROBOT = textwrap.dedent(
                 raise SystemExit(3)
             if mode == "hang-observe":
                 time.sleep(float(os.environ["CALL_HANG_S"]))
-            return RobotObservation(time_s=0.0, values={"open": True})
+            return RobotObservation(time_s=0.0, values={"standing": True})
 
 
     def build():

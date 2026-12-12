@@ -412,20 +412,20 @@ SPY_ROBOT = textwrap.dedent(
             if mode == "bad-observe":
                 return {"time_s": 0.0}
             if mode == "time-negative":
-                return RobotObservation(time_s=-1.0, values={"seen": True})
+                return RobotObservation(time_s=-1.0, values={"standing": True})
             if mode == "time-inf":
-                return RobotObservation(time_s=float("inf"), values={"seen": True})
+                return RobotObservation(time_s=float("inf"), values={"standing": True})
             if mode == "time-nan":
-                return RobotObservation(time_s=float("nan"), values={"seen": True})
+                return RobotObservation(time_s=float("nan"), values={"standing": True})
             if mode == "time-huge":
                 return RobotObservation(
-                    time_s=2**64 / 1_000_000_000, values={"seen": True}
+                    time_s=2**64 / 1_000_000_000, values={"standing": True}
                 )
             if mode == "values-nan":
-                return RobotObservation(time_s=1.5, values={"seen": float("nan")})
+                return RobotObservation(time_s=1.5, values={"targets": {"hip": float("nan")}})
             if mode == "values-inf":
-                return RobotObservation(time_s=1.5, values={"seen": float("inf")})
-            return RobotObservation(time_s=1.5, values={"seen": True})
+                return RobotObservation(time_s=1.5, values={"targets": {"hip": float("inf")}})
+            return RobotObservation(time_s=1.5, values={"standing": True})
 
 
     def build():
@@ -841,7 +841,7 @@ def test_non_finite_observation_values_exit_1_and_leave_output_unchanged(
     workspace, tmp_path, monkeypatch, mode
 ):
     _assert_spy_failure_leaves_output_unchanged(
-        workspace, tmp_path, monkeypatch, mode, "spy", "JSON"
+        workspace, tmp_path, monkeypatch, mode, "spy", "must be a finite number"
     )
 
 

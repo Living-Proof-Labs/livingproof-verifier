@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 from livingproof_results import assert_conforms, verify_run
-from livingproof_robot import load_robot
+from livingproof_robot import RobotModel, RobotSchemaError, load_robot
 from mcap.reader import make_reader
 
 from livingproof_verifier.cli import verify
@@ -26,6 +26,7 @@ from livingproof_verifier.runner import CONFIG_FORMAT, VerificationExecutionErro
 ROOT = Path(__file__).resolve().parents[1]
 TRIAL = "closed-loop"
 WORLD = {"id": "hallway-open", "version": "0.1.0"}
+WALK = {"velocity_command": [0.5, 0.0, 0.0]}  # walk-hallway's command
 SIM_PATH = f"trials/{TRIAL}/observation/sim-observations.mcap"
 ROBOT_PATH = f"trials/{TRIAL}/observation/observations.mcap"
 
@@ -112,7 +113,7 @@ PLAIN_ROBOT = textwrap.dedent(
             return None
 
         def observe(self):
-            return RobotObservation(time_s=0.5, values={"plain": True})
+            return RobotObservation(time_s=0.5, values={"standing": True})
 
 
     def build():
@@ -428,11 +429,11 @@ def test_control_is_called_every_tick_with_the_mock_simulators_own_record(worksp
         sims.append(self)
 
     monkeypatch.setattr(FakeSimulator, "__init__", spy)
-    _run(workspace, "mock", "mock", duration_s=0.2, command={"gait": "walk"})
+    _run(workspace, "mock", "mock", duration_s=0.2, command=WALK)
     (sim,) = sims
     assert [call["tick"] for call in sim.control_calls] == list(range(1, 11))
-    assert sim.run_trials == [{"name": TRIAL, "steps": 10, "command": {"gait": "walk"}}]
-    assert all(call["command"] == {"gait": "walk"} for call in sim.control_calls)
+    assert sim.run_trials == [{"name": TRIAL, "steps": 10, "command": WALK}]
+    assert all(call["command"] == WALK for call in sim.control_calls)
 
 
 # --- the verifier hands the robot over, and records what it returns ---------------------------
@@ -477,7 +478,7 @@ def test_model_is_asked_once(workspace, plugins):
 
 
 def test_the_trial_command_reaches_every_control_call_unchanged(workspace, plugins):
-    command = {"mode": "walk", "speed": 0.5, "nested": {"a": [1, 2]}}
+    command = {"velocity_command": [0.5, -0.1, 0.2]}
     _run(workspace, "ctl", "loop", duration_s=0.5, command=command)
     calls = plugins["ctl"].CALLS
     assert len(calls) == 25
@@ -555,6 +556,9 @@ def test_each_recorded_tick_is_the_calls_own_tick(workspace, plugins, monkeypatc
     calls = []
 
     class Robot:
+        def model(self):
+            return RobotModel("mock", "", "0" * 64, "base", None, ("hip",), (), 0.02)
+
         def control(self, sensors, command):
             calls.append(1)
             if len(calls) == 7:
@@ -772,12 +776,12 @@ def test_without_duration_the_mock_run_is_exactly_the_open_loop_run(workspace):
 
 def test_a_command_without_duration_does_not_close_the_loop(workspace):
     plain = _run(workspace, "mock", "mock").result_path
-    commanded = _run(workspace, "mock", "mock", command={"gait": "walk"}).result_path
+    commanded = _run(workspace, "mock", "mock", command=WALK).result_path
     assert _open_loop_outputs(commanded) == _open_loop_outputs(plain)
 
 
 def test_a_simulator_without_run_with_robot_keeps_run(workspace, plugins):
-    run_json = _run(workspace, "ctl", "open", duration_s=1.0, command={"a": 1}).result_path
+    run_json = _run(workspace, "ctl", "open", duration_s=1.0, command=WALK).result_path
     assert plugins["open"].EVENTS == ["setup", "run", "stop"]
     assert set(plugins["open"].SETUP[0]) == {"trial", "world", "robot"}
     assert plugins["ctl"].CALLS == [] and plugins["ctl"].MODELS == []
@@ -791,7 +795,7 @@ def test_a_robot_without_control_keeps_run(workspace, plugins):
     assert set(plugins["loop"].SETUP[0]) == {"trial", "world", "robot"}
     assert plugins["loop"].LOOPS == []
     _sim, robot = _open_loop_outputs(run_json)
-    assert robot == [{"time_s": 0.5, "values": {"plain": True}}]
+    assert robot == [{"time_s": 0.5, "values": {"standing": True}}]
 
 
 @pytest.mark.parametrize(("robot", "sim"), [("ctl", None), (None, "loop"), (None, None)])
@@ -1063,3 +1067,83 @@ def test_readme_and_help_document_the_closed_loop():
     for needle in ("stop.json", "stop-record", "mission failure"):
         assert needle in readme, needle
         assert needle in help_text, needle
+
+
+# --- the livingproof-robot schemas (livingproof-robot#25) ------------------------------------
+
+
+def _model(**change) -> RobotModel:
+    fields = {
+        "format": "mock",
+        "path": "",
+        "sha256": "0" * 64,
+        "base_body": "base",
+        "keyframe": None,
+        "actuators": ("hip",),
+        "sensors": (),
+        "control_dt_s": 0.02,
+    }
+    return RobotModel(**{**fields, **change})
+
+
+def test_a_command_key_the_robot_schema_does_not_know_is_refused_before_any_call(
+    workspace, plugins
+):
+    with pytest.raises(VerificationExecutionError, match="'gait' was unexpected"):
+        _run(workspace, "ctl", "loop", duration_s=1.0, command={"gait": "walk"})
+    assert plugins["ctl"].CALLS == [] and plugins["ctl"].MODELS == []
+    assert plugins["loop"].EVENTS == []
+    assert not workspace["out"].exists()
+
+
+def test_a_target_for_an_actuator_the_model_lacks_is_a_robot_failure():
+    from livingproof_verifier.runner import DEFAULT_ROBOT_CALL_TIMEOUT_S, _ControlRecorder
+
+    class Robot:
+        def model(self):
+            return _model()
+
+        def control(self, sensors, command):
+            return {"knee": 0.1}
+
+    recorder = _ControlRecorder(Robot(), "ctl", DEFAULT_ROBOT_CALL_TIMEOUT_S)  # type: ignore[arg-type]
+    with pytest.raises(RobotSchemaError, match="'knee' not among the model's actuators"):
+        recorder.control({}, WALK)
+    assert recorder.failure is not None and recorder.failure[0] == 1
+    assert recorder.recorded == []
+
+
+def test_a_model_the_robot_schema_rejects_is_refused_before_setup():
+    from livingproof_sim import FakeSimulator
+
+    from livingproof_verifier.runner import DEFAULT_ROBOT_CALL_TIMEOUT_S, _plan_closed_loop
+
+    class Robot:
+        def capabilities(self):
+            return []
+
+        def apply(self, inputs):
+            return None
+
+        def observe(self):
+            return None
+
+        def model(self):
+            return _model(sha256="not-a-digest")
+
+        def control(self, sensors, command):
+            return {}
+
+    with pytest.raises(VerificationExecutionError, match=r"robot_model\['sha256'\]"):
+        _plan_closed_loop(1.0, {}, FakeSimulator(), Robot(), "ctl", DEFAULT_ROBOT_CALL_TIMEOUT_S)
+
+
+def test_an_observation_the_robot_schema_rejects_is_refused():
+    from livingproof_robot import FakeRobot, RobotObservation
+
+    from livingproof_verifier.runner import DEFAULT_ROBOT_CALL_TIMEOUT_S, _drive_robot
+
+    robot = FakeRobot()
+    robot.observe = lambda: RobotObservation(time_s=0.0, values={"pose": [0.0]})  # type: ignore[method-assign]
+    with pytest.raises(VerificationExecutionError, match="'pose' was unexpected"):
+        _drive_robot(robot, "mock", DEFAULT_ROBOT_CALL_TIMEOUT_S)

@@ -26,7 +26,12 @@ from livingproof_robot import (
     RobotModel,
     RobotObservation,
     RobotResolutionError,
+    RobotSchemaError,
     load_robot,
+    validate_command,
+    validate_model,
+    validate_observation_values,
+    validate_targets,
 )
 from livingproof_sim import (
     ControlledSimulator,
@@ -352,6 +357,10 @@ def _drive_robot(robot: Robot, name: str, timeout_s: float) -> RobotObservation:
             f"Robot {name!r} observe() did not return a RobotObservation "
             f"(got {type(observation).__name__})."
         )
+    try:
+        validate_observation_values(observation)
+    except RobotSchemaError as exc:
+        raise VerificationExecutionError(f"Robot {name!r} observe() returned {exc}") from exc
     return observation
 
 
@@ -484,6 +493,13 @@ def _trial_loop(trial: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
         raise VerificationExecutionError(
             f"Configuration 'trial.command' must be strict JSON: {exc}"
         ) from exc
+    try:
+        validate_command(command)
+    except RobotSchemaError as exc:
+        raise VerificationExecutionError(
+            f"Configuration 'trial.command' does not match the livingproof-robot command "
+            f"schema: {exc}"
+        ) from exc
     return duration, command
 
 
@@ -555,6 +571,7 @@ class _ControlRecorder:
                     f"control() did not return a mapping of actuator targets "
                     f"(got {type(targets).__name__})"
                 )
+            validate_targets(targets or {}, self.model())
         except Exception as exc:
             self.failure = (tick, exc)
             raise
@@ -671,6 +688,10 @@ def _plan_closed_loop(
         control_dt_s = model_config["control_dt_s"]
     except Exception as exc:
         raise VerificationExecutionError(f"Robot {robot_name!r} model() failed: {exc}") from exc
+    try:
+        validate_model(model_config)
+    except RobotSchemaError as exc:
+        raise VerificationExecutionError(f"Robot {robot_name!r} model() returned {exc}") from exc
     if (
         isinstance(control_dt_s, bool)
         or not isinstance(control_dt_s, (int, float))
