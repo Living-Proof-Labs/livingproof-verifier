@@ -13,7 +13,8 @@ license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
     "livingproof-results>=2.6.0",
-    "livingproof-robot>=1.3.0",
+    # The robot schema validators (livingproof-robot#25) first ship in 2.0.0.
+    "livingproof-robot>=2.0.0",
     "livingproof-scenario-parameters>=3.4.0",
     "livingproof-sim>=2.0.0",
     "mcap>=0.0.15",

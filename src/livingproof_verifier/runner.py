@@ -27,7 +27,12 @@ from livingproof_robot import (
     RobotModel,
     RobotObservation,
     RobotResolutionError,
+    RobotSchemaError,
     load_robot,
+    validate_command,
+    validate_model,
+    validate_observation_values,
+    validate_targets,
 )
 from livingproof_sim import (
     ControlledSimulator,
@@ -377,6 +382,10 @@ def _drive_robot(robot: Robot, name: str, timeout_s: float) -> RobotObservation:
             f"Robot {name!r} observe() did not return a RobotObservation "
             f"(got {type(observation).__name__})."
         )
+    try:
+        validate_observation_values(observation)
+    except RobotSchemaError as exc:
+        raise VerificationExecutionError(f"Robot {name!r} observe() returned {exc}") from exc
     return observation
 
 
@@ -543,17 +552,30 @@ def _trial_loop(trial: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
     command = trial.get("command")
     if command is None:
         command = {}
+    _check_command(command, "Configuration 'trial.command'")
+    return duration, command
+
+
+def _check_command(command: Any, source: str) -> None:
+    """Refuse a trial command that is not a strict-JSON object matching the robot command schema.
+
+    Run on the configured ``trial.command`` and on a scenario's command alike, before any
+    robot or simulator is called, so a bad command is refused up front rather than at control().
+    """
     if not isinstance(command, dict):
         raise VerificationExecutionError(
-            f"Configuration 'trial.command' must be an object, got {type(command).__name__}."
+            f"{source} must be an object, got {type(command).__name__}."
         )
     try:
         json.dumps(command, allow_nan=False)
     except (TypeError, ValueError) as exc:
+        raise VerificationExecutionError(f"{source} must be strict JSON: {exc}") from exc
+    try:
+        validate_command(command)
+    except RobotSchemaError as exc:
         raise VerificationExecutionError(
-            f"Configuration 'trial.command' must be strict JSON: {exc}"
+            f"{source} does not match the livingproof-robot command schema: {exc}"
         ) from exc
-    return duration, command
 
 
 def _request_stop(tick: int, sensors: Mapping[str, Any]) -> StopRequest | None:
@@ -624,6 +646,7 @@ class _ControlRecorder:
                     f"control() did not return a mapping of actuator targets "
                     f"(got {type(targets).__name__})"
                 )
+            validate_targets(targets or {}, self.model())
         except Exception as exc:
             self.failure = (tick, exc)
             raise
@@ -740,6 +763,10 @@ def _plan_closed_loop(
         control_dt_s = model_config["control_dt_s"]
     except Exception as exc:
         raise VerificationExecutionError(f"Robot {robot_name!r} model() failed: {exc}") from exc
+    try:
+        validate_model(model_config)
+    except RobotSchemaError as exc:
+        raise VerificationExecutionError(f"Robot {robot_name!r} model() returned {exc}") from exc
     if (
         isinstance(control_dt_s, bool)
         or not isinstance(control_dt_s, (int, float))
@@ -1417,6 +1444,7 @@ def run_verification(
             _check_duration(duration_s, f"The time limit of scenario {scenario_ref}")
         if trial.get("command") is None:
             loop_command = resolved_scenario.command
+            _check_command(loop_command, f"The command of scenario {scenario_ref}")
     robot_graders = [s["id"] for s in specs if s.get("grading") == "robot"]
     if len(robot_graders) > 1:
         raise VerificationExecutionError(

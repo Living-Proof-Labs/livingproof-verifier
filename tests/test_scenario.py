@@ -8,6 +8,7 @@ configuration profile files. The fixtures are the open hallway and the Unitree G
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 import shutil
@@ -445,6 +446,28 @@ def test_the_time_limit_must_fit_the_trial_duration_cap(workspace):
     (workspace["dir"] / "hallway-open.json").write_text(json.dumps(world), encoding="utf-8")
     with pytest.raises(VerificationExecutionError, match="time limit of scenario"):
         _run(workspace)
+    assert not workspace["log"].exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [{"gait": "walk"}, {"velocity_command": [float("nan"), 0, 0]}, {"velocity_command": [1, 0]}],
+)
+def test_a_scenario_command_the_robot_schema_refuses_runs_nothing(workspace, monkeypatch, command):
+    # The configuration sets no command, so the scenario's is used. It is checked against the
+    # livingproof-robot command schema before any call, like trial.command, instead of failing
+    # at control() on tick 1 and recording the trial as ERROR.
+    from livingproof_verifier import runner
+
+    real = runner.resolve_scenario
+
+    def resolve_with(*args, **kwargs):
+        return dataclasses.replace(real(*args, **kwargs), command=command)
+
+    monkeypatch.setattr(runner, "resolve_scenario", resolve_with)
+    with pytest.raises(VerificationExecutionError, match=f"command of scenario {SCENARIO}"):
+        _run(workspace)
+    assert not workspace["out"].exists()
     assert not workspace["log"].exists()
 
 
