@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import click
 from livingproof_results import ROLE_OBSERVATION, Artifact, RunWriter, save_run
 from livingproof_results.run import ROLE_FILE, default_layout, media_type_for
 from livingproof_robot import (
@@ -1107,18 +1108,23 @@ def _record_driven_trial(
     return writer.folder / manifest.path
 
 
-def _media_files(root: Path) -> dict[str, str]:
-    """Each regular file under ``root`` (relative POSIX path) and its sha256."""
-    return {
-        path.relative_to(root).as_posix(): _sha256_file(path)
-        for path in sorted(root.rglob("*"))
-        if path.is_file() and not path.is_symlink()
-    }
+def _media_files(root: Path) -> dict[str, tuple[int, int, str]]:
+    """Each regular file under ``root`` (relative POSIX path): its size, mtime_ns and sha256.
+
+    The mtime makes a rewrite with identical bytes count as a new file.
+    """
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            stat = path.stat()
+            relative = path.relative_to(root).as_posix()
+            files[relative] = (stat.st_size, stat.st_mtime_ns, _sha256_file(path))
+    return files
 
 
 def _media_request(
     enabled: bool, configured: str | None
-) -> tuple[Path | None, dict[str, str], tempfile.TemporaryDirectory | None]:
+) -> tuple[Path | None, dict[str, tuple[int, int, str]], tempfile.TemporaryDirectory | None]:
     """The simulator's ``media_dir``, the files already in it, and any scratch to clean up."""
     if not enabled:
         return None, {}, None
@@ -1129,17 +1135,22 @@ def _media_request(
     return Path(scratch.name), {}, scratch
 
 
-def _record_media(writer: RunWriter, root: Path, before: dict[str, str], trial_name: str) -> None:
-    """Record each video the simulator added or changed in ``root`` during the trial.
+def _record_media(
+    writer: RunWriter, root: Path, before: dict[str, tuple[int, int, str]], trial_name: str
+) -> None:
+    """Record each video the simulator added or rewrote in ``root`` during the trial.
 
     The path is livingproof-results' default layout for role ``video``,
-    ``trials/<trial>/video/<name>``. Other files are not recorded.
+    ``trials/<trial>/video/<name>``. Other new files are not recorded; one line on stderr
+    names them.
     """
-    for relative, digest in _media_files(root).items():
-        if before.get(relative) == digest:
+    skipped = []
+    for relative, state in _media_files(root).items():
+        if before.get(relative) == state:
             continue
         source = root / relative
         if not media_type_for(source).startswith("video/"):
+            skipped.append(relative)
             continue
         _add(
             writer,
@@ -1147,6 +1158,12 @@ def _record_media(writer: RunWriter, root: Path, before: dict[str, str], trial_n
             ROLE_VIDEO,
             trial=trial_name,
             dest=f"trials/{trial_name}/video/{relative}",
+        )
+    if skipped:
+        click.echo(
+            f"livingproof-verifier: trial {trial_name!r} media not recorded (not video/*): "
+            + ", ".join(skipped),
+            err=True,
         )
 
 

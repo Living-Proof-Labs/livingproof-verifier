@@ -4,6 +4,7 @@
 import hashlib
 import inspect
 import json
+import os
 import sys
 import textwrap
 from pathlib import Path
@@ -1198,6 +1199,10 @@ def test_media_is_on_by_default_and_what_the_sim_writes_is_recorded(
         f"trials/{trial}/video/clip.webm": ("video", hashlib.sha256(b"spy-video").hexdigest()),
     }
     assert (run_dir / f"trials/{trial}/video/clip.webm").read_bytes() == b"spy-video"
+    notices = [line for line in result.stderr.splitlines() if "media not recorded" in line]
+    assert notices == [
+        f"livingproof-verifier: trial {trial!r} media not recorded (not video/*): notes.txt"
+    ]
     # The path is livingproof-results' own default layout for a trial video.
     from livingproof_results.run import default_layout
 
@@ -1229,6 +1234,9 @@ def test_configured_media_dir_reaches_sim_setup_and_only_new_files_are_recorded(
     media = Path(workspace["config"]).parent / "media"
     media.mkdir()
     (media / "media.json").write_text("{}", encoding="utf-8")
+    # A video from an earlier trial with the same bytes the spy writes: the rewrite still counts.
+    (media / "clip.webm").write_bytes(b"spy-video")
+    os.utime(media / "clip.webm", ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
     config = json.loads(Path(workspace["config"]).read_text(encoding="utf-8"))
     config["trial"]["media_dir"] = "media"
     Path(workspace["config"]).write_text(json.dumps(config), encoding="utf-8")
