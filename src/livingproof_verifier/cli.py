@@ -37,6 +37,12 @@ trials/<trial>/observation/sim-observations.mcap and the run.json gains
 provenance.simulator (name, distribution, version, entry_point).
 
 \b
+Inside a livingproof image, run.json also has provenance.image: {"version"} from
+LIVINGPROOF_IMAGE_VERSION, plus "ref" and "digest" when LIVINGPROOF_IMAGE_REF holds a
+digest-pinned reference (name:tag@sha256:...). Outside the image there is no
+provenance.image.
+
+\b
 With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the optional
 trial.command (a JSON object) close the control loop when the simulator has
 run_with_robot and the robot has model() and control(): the simulator is given the

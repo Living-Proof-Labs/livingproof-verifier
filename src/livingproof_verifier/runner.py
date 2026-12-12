@@ -7,6 +7,8 @@ import copy
 import hashlib
 import json
 import math
+import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -109,6 +111,34 @@ def _add(writer: RunWriter, source: Path, role: str, **kwargs: Any) -> Artifact:
         raise VerificationExecutionError(
             f"Cannot record {source.name!r} as {role!r}: {exc}"
         ) from exc
+
+
+IMAGE_VERSION_ENV = "LIVINGPROOF_IMAGE_VERSION"
+IMAGE_REF_ENV = "LIVINGPROOF_IMAGE_REF"
+_IMAGE_DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})$")
+
+
+def image_provenance(environ: Mapping[str, str] | None = None) -> dict[str, str] | None:
+    """The livingproof image this run is in, for provenance.image, or None outside one.
+
+    The image bakes its version into LIVINGPROOF_IMAGE_VERSION. Whatever starts the
+    container passes the digest-pinned reference it knows as LIVINGPROOF_IMAGE_REF
+    (name:tag@sha256:...). Empty is unset. Without a version there is no image record,
+    so a plain local install records nothing and never fails. The digest is the ref's
+    sha256:... part, and is recorded only when the ref carries one.
+    """
+    env = os.environ if environ is None else environ
+    version = env.get(IMAGE_VERSION_ENV, "").strip()
+    if not version:
+        return None
+    image = {"version": version}
+    ref = env.get(IMAGE_REF_ENV, "").strip()
+    if ref:
+        image["ref"] = ref
+        match = _IMAGE_DIGEST.search(ref)
+        if match:
+            image["digest"] = match.group(1)
+    return image
 
 
 def _utc_now() -> str:
@@ -1783,6 +1813,9 @@ def run_verification(
             "completed_at": completed_at,
             "ci_run_url": provenance_cfg.get("ci_run_url"),
         }
+        image = image_provenance()
+        if image is not None:
+            provenance["image"] = image
         if robot_name is not None:
             provenance["robot"] = {"name": robot_name}
         if sim_info is not None:
