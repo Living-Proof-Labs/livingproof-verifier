@@ -114,11 +114,7 @@ jobs:
       contents: read
       actions: read
     with:
-<<<<<<< Updated upstream
-      image-ref: ghcr.io/living-proof-labs/livingproof:6.0.4@sha256:3e7c00c715c47b2ef29918c67a2efd7ffaf353ac490c5ab76ce84eb152390973
-=======
       image-ref: ghcr.io/living-proof-labs/livingproof:7.0.0@sha256:39bcb86b03ccbf8291254e01e8bc3e9715f7ba28eb0037928318ae0817f0e5cc
->>>>>>> Stashed changes
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate
