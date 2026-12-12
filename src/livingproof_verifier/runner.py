@@ -221,7 +221,28 @@ def _extract_verdict(payload: dict[str, Any]) -> str:
                     upper = val.upper()
                     if upper in ("PASS", "FAIL", "INCONCLUSIVE"):
                         return upper
+    scenario = payload.get("scenario")
+    if isinstance(scenario, dict) and isinstance(scenario.get("steps"), list):
+        return _fold_step_verdicts(scenario["steps"])
     return "INCONCLUSIVE"
+
+
+def _fold_step_verdicts(steps: list[Any]) -> str:
+    """One verdict from a scenario payload's per-step verdicts.
+
+    A ``livingproof-evaluator-result/1.x`` scenario result has no top-level verdict: its
+    grade is ``scenario.steps[].verdict`` (PASS, FAIL, INCONCLUSIVE or NOT_EVALUATED). A step
+    that was not evaluated, or whose verdict is missing or unknown, has not shown a pass, so it
+    counts as INCONCLUSIVE. The steps then fold with the run's own rule
+    (:func:`_aggregate_verdict`): any FAIL is FAIL, else any INCONCLUSIVE is INCONCLUSIVE, else
+    PASS. No steps is INCONCLUSIVE.
+    """
+    verdicts: list[str] = []
+    for step in steps:
+        value = step.get("verdict") if isinstance(step, dict) else None
+        upper = value.upper() if isinstance(value, str) else ""
+        verdicts.append(upper if upper in ("PASS", "FAIL") else "INCONCLUSIVE")
+    return _aggregate_verdict(verdicts)
 
 
 def _extract_evaluator_version(payload: dict[str, Any]) -> str:
