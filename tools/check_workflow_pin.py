@@ -38,6 +38,7 @@ UNRELEASED_PINS: dict[str, str] = {}
 # here when re-pinning; CI's --resolve-tags confirms it against GitHub.
 RELEASED_PINS = {
     "v4.8.3": "eeba94c8e942e598d8068298e3e3aa099e013594",
+    "v7.0.0": "8c33a7974d6ddfff5117b1efe127df5ee7bbac42",
 }
 
 Resolver = Callable[[str], str]
