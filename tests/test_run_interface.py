@@ -109,7 +109,8 @@ def test_help_shows_full_interface(prog_name):
     for opt in options:
         assert f"LIVINGPROOF_VERIFIER_{opt[2:].upper().replace('-', '_')}" in result.output
     # Click wraps the option column, so the phrase can break across lines.
-    assert " ".join(result.output.split()).count("not wired yet") == 1
+    assert "not wired yet" not in result.output
+    assert "limits are resolved from the installed scenario spec" in " ".join(result.output.split())
     assert "load_robot" in result.output
     assert "load_sim" in result.output
     assert "Exit codes:" in result.output
@@ -167,23 +168,6 @@ def test_evaluator_flag_is_repeatable(workspace, tmp_path):
     assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag", "second"]
 
 
-def test_scenario_flag_is_accepted_with_a_warning(workspace):
-    result = _run(
-        "--config",
-        str(workspace["config"]),
-        "--output",
-        str(workspace["out"]),
-        "--evaluator",
-        str(workspace["working"]),
-        "--scenario",
-        "placeholder-value",
-    )
-    assert result.exit_code == 0, result.output
-    assert "--scenario is not wired yet" in result.stderr
-    assert "not wired yet" not in result.stdout
-    assert len(list(workspace["out"].glob("runs/*/run.json"))) == 1
-
-
 def test_robot_mock_writes_a_conforming_run(workspace):
     result = _run(
         "--config",
@@ -235,21 +219,6 @@ def test_evaluator_env_var_is_space_separated(workspace, tmp_path):
     assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag", "second"]
 
 
-def test_scenario_env_var_is_accepted_with_a_warning(workspace):
-    env = {"LIVINGPROOF_VERIFIER_SCENARIO": "from-env"}
-    result = _run(
-        "--config",
-        str(workspace["config"]),
-        "--output",
-        str(workspace["out"]),
-        "--evaluator",
-        str(workspace["working"]),
-        env=env,
-    )
-    assert result.exit_code == 0, result.output
-    assert "--scenario is not wired yet; 'from-env'" in result.stderr
-
-
 def test_robot_env_var_drives_mock_without_a_placeholder_warning(workspace):
     env = {"LIVINGPROOF_VERIFIER_ROBOT": "mock"}
     result = _run(
@@ -298,7 +267,6 @@ def test_flags_beat_env_vars(workspace, tmp_path):
         "LIVINGPROOF_VERIFIER_CONFIG": str(tmp_path / "missing.json"),
         "LIVINGPROOF_VERIFIER_OUTPUT": str(env_out),
         "LIVINGPROOF_VERIFIER_EVALUATOR": str(tmp_path / "from-config.json"),
-        "LIVINGPROOF_VERIFIER_SCENARIO": "env-scenario",
         "LIVINGPROOF_VERIFIER_ROBOT": "env-robot",
         "LIVINGPROOF_VERIFIER_RESULT_FILE": str(tmp_path / "env-result.env"),
     }
@@ -310,8 +278,6 @@ def test_flags_beat_env_vars(workspace, tmp_path):
         str(workspace["out"]),
         "--evaluator",
         str(workspace["working"]),
-        "--scenario",
-        "flag-scenario",
         "--robot",
         "mock",
         "--result-file",
@@ -321,7 +287,6 @@ def test_flags_beat_env_vars(workspace, tmp_path):
     assert result.exit_code == 0, result.output
     assert [e["id"] for e in _run_json(workspace["out"])["evaluators"]] == ["from-flag"]
     assert not env_out.exists()
-    assert "'flag-scenario'" in result.stderr
     assert "env-" not in result.stderr
     assert "env-robot" not in result.output
     assert _run_json(workspace["out"])["provenance"]["robot"] == {"name": "mock"}

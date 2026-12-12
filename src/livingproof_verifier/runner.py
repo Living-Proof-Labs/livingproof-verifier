@@ -47,6 +47,7 @@ from livingproof_sim import (
 from mcap.writer import Writer
 
 from . import __version__
+from .scenario import ResolvedScenario, ScenarioError, resolve_scenario
 from .uuidv7 import uuid7
 
 CONFIG_FORMAT = "livingproof-verifier-config/1.0.0"
@@ -363,13 +364,15 @@ def _resolve_sim(name: str) -> tuple[Simulator, SimInfo]:
         raise VerificationExecutionError(f"Cannot resolve simulator {name!r}: {exc}") from exc
 
 
-def _world_problem(sim_name: str, detail: str) -> VerificationExecutionError:
-    return VerificationExecutionError(
-        f"Cannot set up simulator {sim_name!r}: configuration 'trial.world' {detail}."
-    )
+def _world_problem(context: str, detail: str) -> VerificationExecutionError:
+    return VerificationExecutionError(f"{context}: configuration 'trial.world' {detail}.")
 
 
-def _trial_world(trial: dict[str, Any], sim_name: str, base_dir: Path) -> dict[str, Any] | None:
+def _sim_context(sim_name: str) -> str:
+    return f"Cannot set up simulator {sim_name!r}"
+
+
+def _trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any] | None:
     """Return the ``world`` value for ``sim.setup``.
 
     ``{"id", "version"}`` is checked and returned unchanged, for a simulator that only
@@ -386,10 +389,10 @@ def _trial_world(trial: dict[str, Any], sim_name: str, base_dir: Path) -> dict[s
     world = trial["world"]
     problem = _world_shape_problem(world)
     if problem is not None:
-        raise _world_problem(sim_name, problem)
+        raise _world_problem(context, problem)
     if "document" not in world:
         return world
-    return _load_world_document(world, sim_name, base_dir)
+    return _load_world_document(world, context, base_dir)
 
 
 def _world_shape_problem(world: Any) -> str | None:
@@ -412,7 +415,7 @@ def _world_shape_problem(world: Any) -> str | None:
     return None
 
 
-def _load_world_document(world: dict[str, Any], sim_name: str, base_dir: Path) -> dict[str, Any]:
+def _load_world_document(world: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any]:
     """Read the configured world file and return ``{spec, sha256}`` for ``sim.setup``.
 
     ``id`` and ``version`` are copied from the configuration only. They are not filled
@@ -421,20 +424,20 @@ def _load_world_document(world: dict[str, Any], sim_name: str, base_dir: Path) -
     """
     path = _resolve_path(base_dir, world["document"], "trial.world.document")
     if not path.is_file():
-        raise _world_problem(sim_name, f"world document not found: {path}")
+        raise _world_problem(context, f"world document not found: {path}")
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        raise _world_problem(sim_name, f"cannot read world document {path}: {exc}") from exc
+        raise _world_problem(context, f"cannot read world document {path}: {exc}") from exc
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except UnicodeDecodeError as exc:
-        raise _world_problem(sim_name, f"world document {path} is not UTF-8 text: {exc}") from exc
+        raise _world_problem(context, f"world document {path} is not UTF-8 text: {exc}") from exc
     except ValueError as exc:
-        raise _world_problem(sim_name, f"invalid JSON in world document {path}: {exc}") from exc
+        raise _world_problem(context, f"invalid JSON in world document {path}: {exc}") from exc
     if not isinstance(parsed, dict):
         raise _world_problem(
-            sim_name,
+            context,
             f"world document {path} must be a JSON object, got {type(parsed).__name__}",
         )
     mismatches: list[str] = []
@@ -446,12 +449,62 @@ def _load_world_document(world: dict[str, Any], sim_name: str, base_dir: Path) -
             f"{parsed.get('content_version')!r}"
         )
     if mismatches:
-        raise _world_problem(sim_name, "; ".join(mismatches))
+        raise _world_problem(context, "; ".join(mismatches))
     passed: dict[str, Any] = {"spec": parsed, "sha256": hashlib.sha256(raw).hexdigest()}
     for key in ("id", "version"):
         if key in world:
             passed[key] = world[key]
     return passed
+
+
+def _check_duration(duration: Any, what: str) -> None:
+    if (
+        isinstance(duration, bool)
+        or not isinstance(duration, (int, float))
+        or not math.isfinite(duration)
+        or not 0 < duration <= MAX_DURATION_S
+    ):
+        raise VerificationExecutionError(
+            f"{what} must be a number greater than 0 and at most {MAX_DURATION_S}, "
+            f"got {duration!r}."
+        )
+
+
+def _trial_profile(trial: dict[str, Any], key: str, base_dir: Path) -> dict[str, Any] | None:
+    """The JSON object the configuration's ``trial.<key>`` path names, or None when unset."""
+    if trial.get(key) is None:
+        return None
+    path = _resolve_path(base_dir, trial[key], f"trial.{key}")
+    if not path.is_file():
+        raise VerificationExecutionError(f"Configured {key} not found: {path}")
+    document = _load_json(path, f"trial.{key}")
+    if not isinstance(document, dict):
+        raise VerificationExecutionError(f"Configured {key} {path} must be a JSON object.")
+    return document
+
+
+def _resolve_trial_scenario(
+    reference: str, trial: dict[str, Any], base_dir: Path
+) -> tuple[ResolvedScenario, dict[str, Any] | None]:
+    """Resolve the scenario from the configured world document and robot and configuration profiles.
+
+    Returns the resolved scenario and the world value (``{spec, sha256}``) it was resolved
+    against, which is also what a simulator's ``setup`` is given.
+    """
+    context = f"Cannot resolve scenario {reference!r}"
+    world = _trial_world(trial, context, base_dir)
+    if world is not None and "spec" not in world:
+        raise _world_problem(context, "must name a 'document': a scenario reads the world file")
+    try:
+        resolved = resolve_scenario(
+            reference,
+            world=world,
+            robot_profile=_trial_profile(trial, "robot_profile", base_dir),
+            configuration_profile=_trial_profile(trial, "configuration_profile", base_dir),
+        )
+    except ScenarioError as exc:
+        raise VerificationExecutionError(f"Cannot resolve scenario {reference!r}: {exc}") from exc
+    return resolved, world
 
 
 def _trial_loop(trial: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
@@ -461,16 +514,8 @@ def _trial_loop(trial: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
     robot or simulator is resolved, so a bad value never reaches either.
     """
     duration = trial.get("duration_s")
-    if duration is not None and (
-        isinstance(duration, bool)
-        or not isinstance(duration, (int, float))
-        or not math.isfinite(duration)
-        or not 0 < duration <= MAX_DURATION_S
-    ):
-        raise VerificationExecutionError(
-            f"Configuration 'trial.duration_s' must be a number greater than 0 and at most "
-            f"{MAX_DURATION_S}, got {duration!r}."
-        )
+    if duration is not None:
+        _check_duration(duration, "Configuration 'trial.duration_s'")
     command = trial.get("command")
     if command is None:
         command = {}
@@ -1090,6 +1135,20 @@ def _record_driven_trial(
     if outcome is not None:
         evidence["outcome"] = outcome
     recorded = _manifest_for_named_trial(configured, trial_name, evidence)
+    manifest = _record_manifest(writer, scratch, recorded, manifest_path, trial_name)
+    manifest_dir = PurePosixPath(manifest.path).parent.as_posix()
+    _add(writer, evidence_src, ROLE_FILE, trial=trial_name, dest=f"{manifest_dir}/{relative}")
+    return writer.folder / manifest.path
+
+
+def _record_manifest(
+    writer: RunWriter,
+    scratch: Path,
+    recorded: dict[str, Any],
+    manifest_path: Path,
+    trial_name: str,
+) -> Artifact:
+    """Write ``recorded`` under the configured manifest's file name and list it in the run."""
     rewritten = scratch / "evidence-manifest" / manifest_path.name
     rewritten.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1099,10 +1158,26 @@ def _record_driven_trial(
         )
     except (TypeError, ValueError) as exc:
         raise VerificationExecutionError(f"Cannot record the evidence manifest: {exc}") from exc
-    manifest = _add(writer, rewritten, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
-    manifest_dir = PurePosixPath(manifest.path).parent.as_posix()
-    _add(writer, evidence_src, ROLE_FILE, trial=trial_name, dest=f"{manifest_dir}/{relative}")
-    return writer.folder / manifest.path
+    return _add(writer, rewritten, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+
+
+def _manifest_with_scenario(
+    configured: dict[str, Any], scenario: ResolvedScenario | None
+) -> dict[str, Any]:
+    """The configured manifest with the resolved scenario recorded in it.
+
+    ``scenario``, ``parameters`` and the world's ``id``, ``version`` and ``sha256`` are set
+    from the resolution. Other fields stay. Without a scenario it is the manifest unchanged.
+    """
+    if scenario is None:
+        return configured
+    recorded = copy.deepcopy(configured)
+    fields = scenario.record()
+    recorded["scenario"] = fields["scenario"]
+    recorded["parameters"] = fields["parameters"]
+    world = recorded.get("world")
+    recorded["world"] = {**world, **fields["world"]} if isinstance(world, dict) else fields["world"]
+    return recorded
 
 
 def _record_stop(writer: RunWriter, scratch: Path, result: RunResult) -> None:
@@ -1123,6 +1198,7 @@ def run_verification(
     robot: str | None = None,
     sim: str | None = None,
     robot_timeout_s: float = DEFAULT_ROBOT_CALL_TIMEOUT_S,
+    scenario: str | None = None,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
 
@@ -1155,6 +1231,15 @@ def run_verification(
     the recorded manifest. The configured file is left unchanged.
     An empty string selects no simulator: the configured manifest is recorded unchanged,
     and nothing else is.
+
+    ``scenario`` (or the config's ``trial.scenario``), a reference such as
+    ``walk-hallway@0.1.0``, is resolved from the installed scenario spec, the ``trial.world``
+    document and the ``trial.robot_profile`` and ``trial.configuration_profile`` files before
+    any robot or simulator is resolved. The recorded evidence manifest then gains ``scenario``,
+    ``parameters`` (the resolved inputs, limits and preconditions) and the world's id, version
+    and sha256, with or without a simulator. ``trial.duration_s`` and ``trial.command`` default to
+    the spec's time limit and command; the configuration's own values win. A scenario that
+    cannot be resolved is exit 1 and nothing is written.
 
     With ``trial.duration_s`` set, a simulator that has ``run_with_robot`` and a robot that
     has ``model`` and ``control``, the loop is closed: ``robot.model().to_config()`` is added
@@ -1225,6 +1310,23 @@ def run_verification(
 
     specs = [_load_evaluator_spec(entry, base_dir) for entry in raw_evaluators]
     duration_s, loop_command = _trial_loop(trial)
+    scenario_ref = scenario if scenario else trial.get("scenario")
+    resolved_scenario: ResolvedScenario | None = None
+    scenario_world: dict[str, Any] | None = None
+    if scenario_ref is not None:
+        if not isinstance(scenario_ref, str):
+            raise VerificationExecutionError("Configuration 'trial.scenario' must be a string.")
+        if not isinstance(manifest_doc, dict):
+            raise VerificationExecutionError(
+                "Evidence manifest must be a JSON object so the resolved scenario can be recorded."
+            )
+        resolved_scenario, scenario_world = _resolve_trial_scenario(scenario_ref, trial, base_dir)
+        # The spec supplies the trial's command and time limit unless the configuration sets them.
+        if trial.get("duration_s") is None and resolved_scenario.time_limit_s is not None:
+            duration_s = resolved_scenario.time_limit_s
+            _check_duration(duration_s, f"The time limit of scenario {scenario_ref}")
+        if trial.get("command") is None:
+            loop_command = resolved_scenario.command
     robot_graders = [s["id"] for s in specs if s.get("grading") == "robot"]
     if len(robot_graders) > 1:
         raise VerificationExecutionError(
@@ -1244,7 +1346,11 @@ def run_verification(
         resolved_sim, sim_info = _resolve_sim(sim_name)
         setup_config = {
             "trial": trial_name,
-            "world": _trial_world(trial, sim_name, base_dir),
+            "world": (
+                scenario_world
+                if resolved_scenario is not None
+                else _trial_world(trial, _sim_context(sim_name), base_dir)
+            ),
             "robot": robot_name,
         }
     loop = _plan_closed_loop(
@@ -1278,9 +1384,15 @@ def run_verification(
         writer = RunWriter(scratch / "run", run_id=run_id)
         # Without a simulator the configured manifest is recorded unchanged. With one,
         # it is the plan input: the recorded copy names the trial this run drove.
-        if sim_observations is None:
+        if sim_observations is None and resolved_scenario is None:
             _add(writer, manifest_path, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
             evidence_manifest = manifest_path
+        elif sim_observations is None:
+            recorded_manifest = _manifest_with_scenario(manifest_doc, resolved_scenario)
+            artifact = _record_manifest(
+                writer, scratch, recorded_manifest, manifest_path, trial_name
+            )
+            evidence_manifest = writer.folder / artifact.path
         else:
             if not isinstance(manifest_doc, dict):
                 raise VerificationExecutionError(
@@ -1289,7 +1401,7 @@ def run_verification(
             evidence_manifest = _record_driven_trial(
                 writer,
                 scratch,
-                manifest_doc,
+                _manifest_with_scenario(manifest_doc, resolved_scenario),
                 manifest_path,
                 trial_name,
                 sim_observations,
