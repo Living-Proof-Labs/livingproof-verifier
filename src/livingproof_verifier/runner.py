@@ -736,6 +736,21 @@ class _TrialState:
         )
 
 
+def _json_form(value: Any) -> Any:
+    """Return value as plain JSON data: tuples become lists and mappings plain dicts.
+
+    A robot's model().to_config() may give its actuators or sensors as tuples (livingproof-robot's
+    validate_model reads a tuple as a JSON array). The simulator gets the same data as JSON
+    arrays, so livingproof-sim's validate_setup accepts it. Other values, including non-finite
+    numbers the robot schema refuses, are left as they are.
+    """
+    if isinstance(value, Mapping):
+        return {key: _json_form(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_form(item) for item in value]
+    return value
+
+
 def _plan_closed_loop(
     duration_s: float | None,
     command: dict[str, Any],
@@ -762,7 +777,7 @@ def _plan_closed_loop(
     recorder = _ControlRecorder(robot, robot_name, timeout_s)
     try:
         model = recorder.model()
-        model_config = model.to_config()
+        model_config = _json_form(model.to_config())
         control_dt_s = model_config["control_dt_s"]
     except Exception as exc:
         raise VerificationExecutionError(f"Robot {robot_name!r} model() failed: {exc}") from exc

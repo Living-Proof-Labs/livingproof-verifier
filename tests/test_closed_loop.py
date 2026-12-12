@@ -1215,3 +1215,80 @@ def test_a_normal_run_hands_both_checks_what_it_always_sent(workspace, plugins):
     assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
     _run(workspace, None, "open")
     assert plugins["open"].EVENTS == ["setup", "run", "stop"]
+
+
+# A real robot plugin whose model().to_config() gives actuators and sensors as tuples, which
+# livingproof-robot's validate_model accepts. On main the verifier handed it to a simulator that
+# does not validate and it ran; it must keep running, with the simulator getting JSON arrays.
+assert "return RobotModel(" in CTL_ROBOT
+TUPLE_ROBOT = CTL_ROBOT.replace("return RobotModel(", "return TupleModel(", 1).replace(
+    "CALLS = []\n",
+    "CALLS = []\n\n\nclass TupleModel(RobotModel):\n"
+    "    def to_config(self):\n"
+    "        config = super().to_config()\n"
+    "        return {**config, 'actuators': tuple(config['actuators']),"
+    " 'sensors': tuple(config['sensors'])}\n",
+    1,
+)
+
+
+def test_a_robot_whose_model_config_has_tuples_still_runs_and_the_simulator_gets_lists(
+    workspace, plugins, tmp_path, monkeypatch
+):
+    tup = _plugin(tmp_path / "p5", monkeypatch, "robots", "tup", "tup_robot", TUPLE_ROBOT)
+    raw = tup.CtlRobot().model().to_config()
+    assert (raw["actuators"], raw["sensors"]) == (("hip", "knee"), ("imu",))  # a real tuple model
+    outcome = _run(workspace, "tup", "loop", duration_s=1.0)
+    assert outcome.verdict == "PASS"
+    assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
+    (config,) = plugins["loop"].SETUP
+    model = config["robot_model"]
+    assert type(model["actuators"]) is list and model["actuators"] == ["hip", "knee"]
+    assert type(model["sensors"]) is list and model["sensors"] == ["imu"]
+    assert {k: v for k, v in model.items() if k not in ("actuators", "sensors")} == {
+        k: v for k, v in raw.items() if k not in ("actuators", "sensors")
+    }
+    assert len(tup.CALLS) == 50
+
+
+def test_a_refusal_reaches_the_cli_as_an_error_line_and_exit_1(workspace, plugins, monkeypatch):
+    """Only the VerificationExecutionError wrap is turned into the CLI's Error line and exit 1."""
+    run_trial = verifier_runner._run_trial
+
+    def add_key(sim, sim_name, setup_config, *rest, **kwargs):
+        return run_trial(sim, sim_name, {**setup_config, "bogus": 1}, *rest, **kwargs)
+
+    monkeypatch.setattr(verifier_runner, "_run_trial", add_key)
+    config = _config(workspace, duration_s=1.0)
+    result = _cli(config, workspace, "--robot", "ctl", "--sim", "loop")
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)  # a ClickException, not a traceback
+    assert plugins["loop"].EVENTS == []
+
+
+@pytest.mark.parametrize(
+    ("what", "setup_config", "trial", "key"),
+    [
+        ("setup", {"trial": TRIAL, "robot": None}, {"name": TRIAL}, "world"),
+        (
+            "setup",
+            {"trial": TRIAL, "world": None, "robot": None, "media-dir": "x"},
+            {"name": TRIAL},
+            "media-dir",
+        ),
+        (
+            "trial",
+            {"trial": TRIAL, "world": WORLD, "robot": None},
+            {"name": TRIAL, "bogus": 1},
+            "bogus",
+        ),
+    ],
+    ids=["missing-world", "typo-media-dir", "unknown-trial-key"],
+)
+def test_real_invalid_documents_are_wrapped_with_the_schema_error_as_cause(
+    what, setup_config, trial, key
+):
+    with pytest.raises(VerificationExecutionError) as excinfo:
+        verifier_runner._check_sim_contract("loop", setup_config, trial)
+    assert type(excinfo.value.__cause__) is ContractValidationError
+    assert excinfo.value.__cause__.key == key
