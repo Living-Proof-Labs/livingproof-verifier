@@ -55,6 +55,19 @@ folder is still written: verdict INCONCLUSIVE, trial.outcome ERROR, and stop.jso
 holding the error.
 
 \b
+With a scenario (--scenario, or trial.scenario in the config), the verifier resolves its
+limits before any robot or simulator starts, from the installed spec for that scenario
+revision, the trial.world document (trial.world.document is required) and the robot and
+configuration profile files named by trial.robot_profile and trial.configuration_profile.
+The recorded evidence manifest gains scenario, parameters (every resolved input, limit and
+precondition) and the world's id, version and sha256. trial.duration_s defaults to the
+spec's time limit and trial.command to its command (for a constant velocity,
+{"velocity_command": [forward, sideways, turn rate]}); a value in the config wins. An
+unknown scenario or revision, a missing or mismatched document, or an input the spec
+cannot resolve is exit 1 and nothing is written. The verifier does not look up or download
+a spec, world or profile.
+
+\b
 --robot-timeout SECONDS bounds each robot call: capabilities(), observe(), and, when
 the loop is closed, model() and control(). The default is 60. The value must be
 greater than 0 and at most 600. SystemExit from a call, or a call that is still
@@ -70,14 +83,13 @@ Exit codes:
      includes an unknown --robot or --sim name (the message lists the installed
      ones), an invalid trial.world (including a missing world document, or an id
      or version that does not match that document), an invalid trial.duration_s
-     or trial.command, an invalid --robot-timeout, a robot call that raises
+     or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a robot call that raises
      SystemExit or exceeds --robot-timeout, a robot whose control() raises (the
      message names the robot and the tick), and a simulator whose setup, run or
      stop fails.
   2  Usage error, such as a missing required option.
 """
 
-PLACEHOLDER = "Placeholder: accepted but not wired yet; a warning is printed and it has no effect."
 ENV_PREFIX = "LIVINGPROOF_VERIFIER_"
 
 
@@ -132,8 +144,12 @@ def verify():
     "--scenario",
     envvar=ENV_PREFIX + "SCENARIO",
     show_envvar=True,
-    metavar="TEXT",
-    help=f"Scenario to run. {PLACEHOLDER}",
+    metavar="ID@REVISION",
+    help="Scenario to run, such as walk-hallway@0.1.0 (or the config's trial.scenario). Its "
+    "limits are resolved from the installed scenario spec, the trial.world document and the "
+    "trial.robot_profile and trial.configuration_profile files, and recorded in the run's "
+    "evidence manifest. They also give trial.duration_s (the time limit) and trial.command "
+    "unless the config sets them.",
 )
 @click.option(
     "--robot",
@@ -200,11 +216,6 @@ def run_command(
 
     Inline flags win over the config file.
     """
-    if scenario is not None:
-        click.echo(
-            f"Warning: --scenario is not wired yet; {scenario!r} was accepted and ignored.",
-            err=True,
-        )
     if result_file is not None:
         result_file.unlink(missing_ok=True)
     try:
@@ -216,6 +227,7 @@ def run_command(
             sim=sim,
             robot_timeout_s=robot_timeout_s,
             media=media,
+            scenario=scenario,
         )
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc

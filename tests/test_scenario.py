@@ -1,0 +1,519 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A scenario's limits, command and time limit are resolved and recorded in the run evidence (#65).
+
+``--scenario walk-hallway@0.1.0`` (or ``trial.scenario``) is resolved from the scenario spec the
+``livingproof-scenario-parameters`` package ships, the ``trial.world`` document and the robot and
+configuration profile files. The fixtures are the open hallway and the Unitree G1's profiles.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import shutil
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from jsonschema import Draft202012Validator
+from livingproof_results import assert_conforms, verify_run
+from referencing import Registry, Resource
+
+from livingproof_verifier.cli import verify
+from livingproof_verifier.runner import CONFIG_FORMAT, VerificationExecutionError, run_verification
+from livingproof_verifier.scenario import ScenarioError, resolve_scenario
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+RCS = FIXTURES / "rcs"
+SCENARIO = "walk-hallway@0.1.0"
+TRIAL = "hallway"
+WALK = {"velocity_command": [0.5, 0, 0]}
+
+EVALUATOR = """
+import argparse, json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("manifest", type=Path)
+parser.add_argument("--out", type=Path)
+args = parser.parse_args()
+Path(__file__).with_name("received.json").write_text(
+    args.manifest.read_text(encoding="utf-8"), encoding="utf-8"
+)
+args.out.parent.mkdir(parents=True, exist_ok=True)
+args.out.write_text(json.dumps({"conclusion": "PASS"}), encoding="utf-8")
+"""
+
+# A controlled simulator that records what it was given and calls control() every period.
+SPY_SIM = textwrap.dedent(
+    """\
+    import json
+    import os
+
+    from livingproof_sim import SimulationObservation
+
+
+    class SpySimulator:
+        def _log(self, event, payload=None):
+            with open(os.environ["SPY_LOG"], "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"event": event, "payload": payload}) + "\\n")
+
+        def setup(self, config):
+            self._log("setup", config)
+
+        def run(self, trial):
+            self._log("run", trial)
+            return [SimulationObservation(step=0, time_s=0.0, values={})]
+
+        def run_with_robot(self, trial, robot):
+            self._log("run_with_robot", trial)
+            dt = robot.model().control_dt_s
+            observations = [SimulationObservation(step=0, time_s=0.0, values={})]
+            for tick in range(1, trial["steps"] + 1):
+                robot.control({}, dict(trial["command"]))
+                observations.append(SimulationObservation(step=tick, time_s=tick * dt, values={}))
+            return observations
+
+        def stop(self):
+            self._log("stop")
+
+
+    def build():
+        return SpySimulator()
+    """
+)
+
+
+def _runner() -> CliRunner:
+    if "mix_stderr" in inspect.signature(CliRunner).parameters:
+        return CliRunner(mix_stderr=False)
+    return CliRunner()
+
+
+def _install_spy(tmp_path: Path, monkeypatch) -> Path:
+    plugin = tmp_path / "spy-plugin"
+    dist = plugin / "spy_sim-0.0.1.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: spy-sim\nVersion: 0.0.1\n", encoding="utf-8"
+    )
+    (dist / "entry_points.txt").write_text("[livingproof.sims]\nspy = spy_sim:build\n", "utf-8")
+    (plugin / "spy_sim.py").write_text(SPY_SIM, encoding="utf-8")
+    (plugin / "scenario_eval.py").write_text(EVALUATOR, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(plugin))
+    monkeypatch.setenv("PYTHONPATH", str(plugin))
+    sys.modules.pop("spy_sim", None)
+    log = tmp_path / "spy.log"
+    monkeypatch.setenv("SPY_LOG", str(log))
+    return log
+
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    """A config directory with the fixture world and profiles, and the spy simulator."""
+    log = _install_spy(tmp_path, monkeypatch)
+    folder = tmp_path / "config"
+    folder.mkdir()
+    for name in ("hallway-open", "robot-profile", "configuration-profile"):
+        shutil.copy(FIXTURES / "scenario" / f"{name}.json", folder / f"{name}.json")
+    (folder / "manifest.json").write_text(
+        json.dumps({"format": "livingproof-hallway-evidence/2.0.0", "id": TRIAL}), encoding="utf-8"
+    )
+    (folder / "eval.json").write_text(
+        json.dumps(
+            {
+                "id": "scenario-eval",
+                "grading": "robot",
+                "entrypoint": {"module": "scenario_eval"},
+                "arguments": ["{evidence_manifest}", "--out", "{result}"],
+                "exit_codes": {"0": "result"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return {"dir": folder, "out": tmp_path / "out", "log": log, "plugin": tmp_path / "spy-plugin"}
+
+
+def _config(workspace, **trial) -> Path:
+    base = {
+        "name": TRIAL,
+        "evidence_manifest": "manifest.json",
+        "world": {"document": "hallway-open.json"},
+        "robot_profile": "robot-profile.json",
+        "configuration_profile": "configuration-profile.json",
+    }
+    path = workspace["dir"] / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "format": CONFIG_FORMAT,
+                "trial": {**base, **trial},
+                "evaluators": [{"descriptor": "eval.json"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _run(workspace, *, scenario=SCENARIO, robot="mock", sim="spy", **trial):
+    return run_verification(
+        _config(workspace, **trial),
+        workspace["out"],
+        robot=robot,
+        sim=sim,
+        scenario=scenario,
+    )
+
+
+def _events(workspace) -> dict[str, dict]:
+    log = workspace["log"]
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return {item["event"]: item["payload"] for item in map(json.loads, lines)}
+
+
+def _recorded_manifest(outcome) -> dict:
+    (path,) = outcome.result_path.parent.glob("trials/*/evidence-manifest/manifest.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _document(name: str) -> dict:
+    return json.loads((FIXTURES / "scenario" / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def _resolve(*, world=None, robot=None, configuration=None, ref=SCENARIO):
+    world_document = _document("hallway-open") if world is None else world
+    return resolve_scenario(
+        ref,
+        world={"spec": world_document, "sha256": "0" * 64},
+        robot_profile=_document("robot-profile") if robot is None else robot,
+        configuration_profile=(
+            _document("configuration-profile") if configuration is None else configuration
+        ),
+    )
+
+
+# --- the resolution -------------------------------------------------------------------------
+
+
+def test_walk_hallway_resolves_the_limits_the_issue_states():
+    resolved = _resolve()
+    assert resolved.time_limit_s == 27.0  # 2 x 5.5 m / 0.5 m/s + 5 s
+    assert resolved.command == WALK
+    assert resolved.parameters == {
+        "command_speed": 0.5,
+        "wall_clearance": 0.05,
+        "route_length": 5.5,
+        "clear_width": 1.5,
+        "robot_width": 0.52,
+        "robot_class": "humanoid",
+        "fall_base_height": 0.5,
+        "time_limit": 27.0,
+        "lateral_limit": 0.49,
+        "exit_segment": 0.75,
+        "fall_height": 0.5,
+        "fits_width": True,
+    }
+    assert resolved.world["id"] == "hallway-open"
+    assert resolved.world["version"] == "0.1.0"
+
+
+def test_limits_follow_the_robot_profile_the_world_and_the_configuration():
+    robot = _document("robot-profile")
+    robot["dimensions"]["width"]["value"] = 0.8
+    configuration = _document("configuration-profile")
+    configuration["locomotion"]["fall_base_height"]["value"] = 0.3
+    world = _document("hallway-open")
+    world["dimensions"]["clear_width"] = 2.0
+    resolved = _resolve(world=world, robot=robot, configuration=configuration)
+    assert resolved.parameters["lateral_limit"] == 0.6  # 2.0 / 2 - 0.8 / 2
+    assert resolved.parameters["exit_segment"] == 1.0
+    assert resolved.parameters["fall_height"] == 0.3
+    assert resolved.parameters["fits_width"] is True
+    robot["dimensions"]["width"]["value"] = 1.95  # 1.95 + 2 x 0.05 m > 2.0 m
+    assert _resolve(world=world, robot=robot).parameters["fits_width"] is False
+
+
+@pytest.mark.parametrize(
+    ("ref", "message"),
+    [
+        ("walk-hallway", "must look like <id>@"),
+        ("no-such-scenario@0.1.0", "unknown scenario 'no-such-scenario'; installed scenarios: "),
+        ("walk-hallway@9.9.9", "installed at revision 0.1.0, not 9.9.9"),
+        ("../walk-hallway@0.1.0", "must look like <id>@"),
+    ],
+)
+def test_an_unknown_scenario_or_revision_is_refused(ref, message):
+    with pytest.raises(ScenarioError, match=message):
+        _resolve(ref=ref)
+
+
+def test_a_world_the_scenario_is_not_for_is_refused():
+    world = _document("hallway-open")
+    world["id"] = "hallway-other"
+    with pytest.raises(ScenarioError, match="is for world hallway-open 0.1.0, not hallway-other"):
+        _resolve(world=world)
+
+
+@pytest.mark.parametrize(
+    ("missing", "found"),
+    [
+        ("content_version", "not hallway-open (no content_version)"),
+        ("id", "not (no id) 0.1.0"),
+    ],
+)
+def test_a_world_document_missing_its_id_or_content_version_is_named_not_none(missing, found):
+    world = _document("hallway-open")
+    del world[missing]
+    with pytest.raises(ScenarioError) as raised:
+        _resolve(world=world)
+    message = str(raised.value)
+    assert message.endswith(f"is for world hallway-open 0.1.0, {found}")
+    assert "None" not in message
+
+
+@pytest.mark.parametrize(
+    ("missing", "setting"),
+    [
+        ("world", "trial.world.document"),
+        ("robot-profile", "trial.robot_profile"),
+        ("configuration-profile", "trial.configuration_profile"),
+    ],
+)
+def test_a_document_the_spec_reads_must_be_supplied(missing, setting):
+    documents = {
+        "world": {"spec": _document("hallway-open"), "sha256": "0" * 64},
+        "robot-profile": _document("robot-profile"),
+        "configuration-profile": _document("configuration-profile"),
+    }
+    documents[missing] = None
+    with pytest.raises(ScenarioError, match=f"set {setting}"):
+        resolve_scenario(
+            SCENARIO,
+            world=documents["world"],
+            robot_profile=documents["robot-profile"],
+            configuration_profile=documents["configuration-profile"],
+        )
+
+
+def test_an_input_the_spec_cannot_resolve_is_refused():
+    robot = _document("robot-profile")
+    robot["dimensions"]["width"]["unit"] = "cm"
+    with pytest.raises(ScenarioError, match="robot_width has unit"):
+        _resolve(robot=robot)
+    robot = _document("robot-profile")
+    robot["class"] = "hexapod"
+    with pytest.raises(ScenarioError, match="no wall_clearance for robot_class"):
+        _resolve(robot=robot)
+
+
+# --- a run ----------------------------------------------------------------------------------
+
+
+def test_the_spec_gives_the_trial_its_command_and_time_limit(workspace):
+    outcome = _run(workspace)
+    events = _events(workspace)
+    assert events["run_with_robot"] == {"name": TRIAL, "steps": 1350, "command": WALK}
+    world = events["setup"]["world"]
+    assert world["spec"]["id"] == "hallway-open"
+    recorded = _recorded_manifest(outcome)
+    assert recorded["scenario"] == SCENARIO
+    assert recorded["parameters"]["time_limit"] == 27.0
+    assert recorded["parameters"]["lateral_limit"] == 0.49
+    assert recorded["parameters"]["fall_height"] == 0.5
+    assert recorded["world"] == {
+        "id": "hallway-open",
+        "version": "0.1.0",
+        "sha256": world["sha256"],
+    }
+    assert recorded["id"] == TRIAL
+    assert recorded["trial"]["name"] == TRIAL
+    verify_run(outcome.result_path.parent)
+    assert_conforms(workspace["out"])
+
+
+def test_the_evaluator_reads_the_scenario_from_the_run_alone(workspace):
+    outcome = _run(workspace)
+    received = (workspace["plugin"] / "received.json").read_text(encoding="utf-8")
+    assert json.loads(received) == _recorded_manifest(outcome)
+    assert json.loads(received)["parameters"]["time_limit"] == 27.0
+
+
+def test_the_configuration_overrides_the_scenarios_command_and_time_limit(workspace):
+    outcome = _run(workspace, duration_s=2, command={"velocity_command": [0.1, 0, 0]})
+    assert _events(workspace)["run_with_robot"] == {
+        "name": TRIAL,
+        "steps": 100,
+        "command": {"velocity_command": [0.1, 0, 0]},
+    }
+    assert _recorded_manifest(outcome)["parameters"]["time_limit"] == 27.0
+
+
+def test_the_scenario_is_recorded_without_a_simulator(workspace):
+    outcome = _run(workspace, robot=None, sim=None)
+    assert "setup" not in _events(workspace)
+    recorded = _recorded_manifest(outcome)
+    assert recorded["scenario"] == SCENARIO
+    assert recorded["parameters"]["lateral_limit"] == 0.49
+    assert "trial" not in recorded
+    assert json.loads((workspace["plugin"] / "received.json").read_text("utf-8")) == recorded
+    verify_run(outcome.result_path.parent)
+
+
+def test_a_manifest_field_set_by_the_configuration_is_kept(workspace):
+    manifest = workspace["dir"] / "manifest.json"
+    manifest.write_text(
+        json.dumps({"id": TRIAL, "plan": {"note": "kept"}, "world": {"clear_width": 1.5}}),
+        encoding="utf-8",
+    )
+    recorded = _recorded_manifest(_run(workspace))
+    assert recorded["plan"] == {"note": "kept"}
+    assert recorded["world"]["clear_width"] == 1.5
+    assert recorded["world"]["id"] == "hallway-open"
+
+
+def test_the_config_names_the_scenario_and_the_flag_beats_it(workspace):
+    outcome = run_verification(
+        _config(workspace, scenario=SCENARIO), workspace["out"], robot="mock", sim="spy"
+    )
+    assert _recorded_manifest(outcome)["scenario"] == SCENARIO
+    # An empty value is unset (verify-action exports it empty), so the config's scenario stands.
+    outcome = run_verification(
+        _config(workspace, scenario=SCENARIO),
+        workspace["out"],
+        robot="mock",
+        sim="spy",
+        scenario="",
+    )
+    assert _recorded_manifest(outcome)["scenario"] == SCENARIO
+    with pytest.raises(VerificationExecutionError, match="unknown scenario 'config-only'"):
+        run_verification(
+            _config(workspace, scenario="config-only@0.1.0"), workspace["out"], sim="spy"
+        )
+    flagged = run_verification(
+        _config(workspace, scenario="config-only@0.1.0"),
+        workspace["out"],
+        robot="mock",
+        sim="spy",
+        scenario=SCENARIO,
+    )
+    assert _recorded_manifest(flagged)["scenario"] == SCENARIO
+
+
+def test_no_scenario_records_no_scenario(workspace):
+    outcome = run_verification(
+        _config(workspace, duration_s=1), workspace["out"], robot="mock", sim="spy"
+    )
+    recorded = _recorded_manifest(outcome)
+    assert not {"scenario", "parameters", "world"} & set(recorded)
+    assert _events(workspace)["run_with_robot"]["command"] == {}
+
+
+@pytest.mark.parametrize(
+    ("trial", "message"),
+    [
+        ({"world": {"id": "hallway-open", "version": "0.1.0"}}, "must name a 'document'"),
+        ({"world": None}, "set trial.world.document"),
+        ({"robot_profile": None}, "set trial.robot_profile"),
+        ({"configuration_profile": "missing.json"}, "Configured configuration_profile not found"),
+        ({"robot_profile": "manifest.json"}, "cannot be resolved"),
+    ],
+)
+def test_a_scenario_that_cannot_be_resolved_runs_nothing(workspace, trial, message):
+    with pytest.raises(VerificationExecutionError, match=message):
+        _run(workspace, **trial)
+    assert not workspace["out"].exists()
+    assert not workspace["log"].exists()
+
+
+def test_the_configured_scenario_must_be_a_string(workspace):
+    with pytest.raises(VerificationExecutionError, match="'trial.scenario' must be a string"):
+        run_verification(_config(workspace, scenario=7), workspace["out"], sim="spy")
+    assert not workspace["out"].exists()
+
+
+def test_the_time_limit_must_fit_the_trial_duration_cap(workspace):
+    world = json.loads((workspace["dir"] / "hallway-open.json").read_text("utf-8"))
+    world["places"] = [
+        {**place, "points": [[-3.0, 0.0, 0.0], [3000.0, 0.0, 0.0]]}
+        if place["name"] == "passage-centreline"
+        else place
+        for place in world["places"]
+    ]
+    (workspace["dir"] / "hallway-open.json").write_text(json.dumps(world), encoding="utf-8")
+    with pytest.raises(VerificationExecutionError, match="time limit of scenario"):
+        _run(workspace)
+    assert not workspace["log"].exists()
+
+
+# --- the command line -----------------------------------------------------------------------
+
+
+def _invoke(workspace, *args, env=None):
+    return _runner().invoke(
+        verify,
+        [
+            "run",
+            "--config",
+            str(_config(workspace)),
+            "--output",
+            str(workspace["out"]),
+            "--robot",
+            "mock",
+            "--sim",
+            "spy",
+            *args,
+        ],
+        env=env,
+    )
+
+
+def test_the_scenario_flag_and_its_environment_variable_are_wired(workspace):
+    result = _invoke(workspace, "--scenario", SCENARIO)
+    assert result.exit_code == 0, result.output
+    assert "not wired" not in result.stderr
+    assert _events(workspace)["run_with_robot"]["steps"] == 1350
+    other = workspace["out"].parent / "out-env"
+    result = _runner().invoke(
+        verify,
+        ["run", "--config", str(_config(workspace)), "--output", str(other), "--sim", "spy"],
+        env={"LIVINGPROOF_VERIFIER_SCENARIO": SCENARIO},
+    )
+    assert result.exit_code == 0, result.output
+    (run_json,) = other.glob("runs/*/run.json")
+    assert run_json.is_file()
+
+
+def test_the_scenario_flag_beats_its_environment_variable(workspace):
+    result = _invoke(
+        workspace, "--scenario", SCENARIO, env={"LIVINGPROOF_VERIFIER_SCENARIO": "env-only@1.0.0"}
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_an_unresolvable_scenario_is_exit_1_with_nothing_written(workspace):
+    result = _invoke(workspace, "--scenario", "walk-hallway@9.9.9")
+    assert result.exit_code == 1
+    assert "installed at revision 0.1.0, not 9.9.9" in result.stderr
+    assert not workspace["out"].exists()
+
+
+# --- the recorded fields meet the run manifest schema ---------------------------------------
+
+
+def test_the_recorded_scenario_fields_meet_the_run_manifest_schema(workspace):
+    schemas = [
+        json.loads((RCS / name).read_text(encoding="utf-8"))
+        for name in ("run-manifest.schema.json", "robot-profile.schema.json")
+    ]
+    registry = Registry().with_resources(
+        (schema["$id"], Resource.from_contents(schema)) for schema in schemas
+    )
+    recorded = _recorded_manifest(_run(workspace))
+    for field in ("scenario", "parameters", "world"):
+        validator = Draft202012Validator(
+            {"$ref": f"{schemas[0]['$id']}#/properties/{field}"}, registry=registry
+        )
+        assert list(validator.iter_errors(recorded[field])) == [], field
