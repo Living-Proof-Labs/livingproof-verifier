@@ -1013,7 +1013,8 @@ def test_sim_mcap_has_one_message_per_mock_observation_with_the_world(workspace)
     (artifact,) = _sim_artifacts(document)
     messages = _read_observation_messages(run_dir / artifact["path"])
     expected_sim = FakeSimulator()
-    expected_sim.setup({"world": WORLD})
+    # The full setup config livingproof-sim 2.0 requires, as the verifier passes it.
+    expected_sim.setup({"trial": _trial_name(workspace), "world": WORLD, "robot": None})
     expected = expected_sim.run({"name": _trial_name(workspace)})
     assert len(expected) == 2
     assert [_payload(message) for _schema, _channel, message in messages] == [
@@ -1190,6 +1191,10 @@ def test_media_is_on_by_default_and_what_the_sim_writes_is_recorded(
     result = _run(*_drive_args(workspace), "--sim", "spy")
     assert result.exit_code == 0, result.stderr
     (setup,) = spy.SETUP
+    # media_dir is a setup key of livingproof-sim 2.0.0, the floor: the config validates.
+    from livingproof_sim import validate_setup
+
+    validate_setup(setup)
     media_dir = Path(setup["media_dir"])
     assert media_dir.name.startswith("livingproof-verifier-media-")
     assert not media_dir.exists()  # the verifier's own scratch is removed after recording
