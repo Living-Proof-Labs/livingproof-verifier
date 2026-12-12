@@ -258,6 +258,23 @@ def test_a_world_the_scenario_is_not_for_is_refused():
 
 
 @pytest.mark.parametrize(
+    ("missing", "found"),
+    [
+        ("content_version", "not hallway-open (no content_version)"),
+        ("id", "not (no id) 0.1.0"),
+    ],
+)
+def test_a_world_document_missing_its_id_or_content_version_is_named_not_none(missing, found):
+    world = _document("hallway-open")
+    del world[missing]
+    with pytest.raises(ScenarioError) as raised:
+        _resolve(world=world)
+    message = str(raised.value)
+    assert message.endswith(f"is for world hallway-open 0.1.0, {found}")
+    assert "None" not in message
+
+
+@pytest.mark.parametrize(
     ("missing", "setting"),
     [
         ("world", "trial.world.document"),
