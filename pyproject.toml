@@ -12,7 +12,8 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
-    "livingproof-results>=2.6.0",
+    # provenance.image (verifier#64) is first accepted by the run.json schema in 3.1.0.
+    "livingproof-results>=3.1.0",
     # The robot schema validators (livingproof-robot#25) first ship in 2.0.0.
     "livingproof-robot>=2.0.0",
     "livingproof-scenario-parameters>=3.4.0",

@@ -20,8 +20,20 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import click
-from livingproof_results import ROLE_OBSERVATION, Artifact, RunWriter, save_run
-from livingproof_results.run import ROLE_FILE, default_layout, media_type_for
+from livingproof_results import (
+    ROLE_EVALUATOR_OUTPUT,
+    ROLE_EVALUATOR_RESULT,
+    ROLE_EVIDENCE_MANIFEST,
+    ROLE_FILE,
+    ROLE_OBSERVATION,
+    ROLE_STOP_RECORD,
+    ROLE_THRESHOLDS,
+    ROLE_VIDEO,
+    Artifact,
+    RunWriter,
+    save_run,
+)
+from livingproof_results.run import default_layout, media_type_for
 from livingproof_robot import (
     ControllableRobot,
     Robot,
@@ -62,13 +74,6 @@ from .scenario import ResolvedScenario, ScenarioError, resolve_scenario
 from .uuidv7 import uuid7
 
 CONFIG_FORMAT = "livingproof-verifier-config/1.0.0"
-ROLE_EVALUATOR_RESULT = "evaluator-result"
-ROLE_EVALUATOR_OUTPUT = "evaluator-output"
-ROLE_THRESHOLDS = "thresholds"
-ROLE_EVIDENCE_MANIFEST = "evidence-manifest"
-ROLE_STOP_RECORD = "stop-record"
-# livingproof-results' role for a trial video; its default layout is trials/<trial>/video/.
-ROLE_VIDEO = "video"
 STOP_RECORD_FILE = "stop.json"
 THRESHOLDS_FILE = "thresholds.json"
 SIM_OBSERVATION_FILE = "sim-observations.mcap"

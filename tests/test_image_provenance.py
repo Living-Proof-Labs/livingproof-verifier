@@ -81,6 +81,7 @@ def _run(args, env):
 
 
 def test_image_version_and_digest_pinned_ref_are_recorded(args):
+    """Also guards the livingproof-results>=3.1.0 floor: 3.0.0 refuses provenance.image."""
     provenance = _run(args, {"LIVINGPROOF_IMAGE_VERSION": "6.0.0", "LIVINGPROOF_IMAGE_REF": REF})
     assert provenance["image"] == {"version": "6.0.0", "ref": REF, "digest": DIGEST}
 
