@@ -1,0 +1,411 @@
+{
+  "$comment": "Configuration profile (robot-capability-specs v2.0.2). Gains and limits are the Playground's published values, copied here so this file states what runs; tests check them against the pinned upstream files.",
+  "format": "livingproof-configuration-profile/0.1",
+  "robot": "unitree-g1",
+  "name": "playground",
+  "version": "1.0.1",
+  "summary": "Google DeepMind MuJoCo Playground G1 joystick controller (g1_policy.onnx) with the Playground's own position gains.",
+  "controller": {
+    "publisher": "Google DeepMind",
+    "artifact": {
+      "repo": "https://github.com/google-deepmind/mujoco_playground",
+      "path": "mujoco_playground/experimental/sim2sim/onnx/g1_policy.onnx",
+      "commit": "12ad7f3842791ced39f27e5ac96d066bbe361653",
+      "sha256": "db2eb258494c1297c43d2b9ffa94cdbde97654c2a44cbab0b40fd4b990752a5b",
+      "license": "Apache-2.0"
+    },
+    "format": "onnx",
+    "interface": [
+      "velocity_command"
+    ],
+    "rate_hz": 50
+  },
+  "locomotion": {
+    "max_speed": {
+      "value": 1.0,
+      "unit": "m/s",
+      "source": "published",
+      "ref": "Playground G1 joystick command range vx [-1, 1]"
+    },
+    "nominal_base_height": {
+      "value": 0.73,
+      "unit": "m",
+      "source": "measured",
+      "ref": "measured with task profile:stand in livingproof-unitree-g1 v1.0.4"
+    },
+    "fall_base_height": {
+      "value": 0.5,
+      "unit": "m",
+      "source": "chosen",
+      "reason": "About two-thirds of the standing pelvis height; the same rule for both configurations."
+    }
+  },
+  "settings": {
+    "adapter": "playground_joystick",
+    "reference": {
+      "repo": "https://github.com/google-deepmind/mujoco_playground",
+      "path": "mujoco_playground/experimental/sim2sim/play_g1_joystick.py",
+      "commit": "12ad7f3842791ced39f27e5ac96d066bbe361653",
+      "sha256": "fa126d024db3330d3fbd8927ee62e6a144a1e56b64338317e5cc032445cd62d6",
+      "license": "Apache-2.0"
+    },
+    "ctrl_dt_s": 0.02,
+    "action_scale": 0.5,
+    "gait_hz": 1.5,
+    "gait_offsets_rad": [
+      0.0,
+      3.141592653589793
+    ],
+    "observation": {
+      "linvel_sensor": "local_linvel_pelvis",
+      "gyro_sensor": "gyro_pelvis",
+      "imu_site": "imu_in_pelvis"
+    },
+    "initial_keyframe": "knees_bent",
+    "default_pose": "knees_bent keyframe qpos[7:]",
+    "gains": {
+      "kp": {
+        "left_hip_pitch_joint": 75.0,
+        "left_hip_roll_joint": 75.0,
+        "left_hip_yaw_joint": 75.0,
+        "left_knee_joint": 75.0,
+        "left_ankle_pitch_joint": 20.0,
+        "left_ankle_roll_joint": 2.0,
+        "right_hip_pitch_joint": 75.0,
+        "right_hip_roll_joint": 75.0,
+        "right_hip_yaw_joint": 75.0,
+        "right_knee_joint": 75.0,
+        "right_ankle_pitch_joint": 20.0,
+        "right_ankle_roll_joint": 2.0,
+        "waist_yaw_joint": 75.0,
+        "waist_roll_joint": 75.0,
+        "waist_pitch_joint": 75.0,
+        "left_shoulder_pitch_joint": 75.0,
+        "left_shoulder_roll_joint": 75.0,
+        "left_shoulder_yaw_joint": 75.0,
+        "left_elbow_joint": 75.0,
+        "left_wrist_roll_joint": 2.0,
+        "left_wrist_pitch_joint": 2.0,
+        "left_wrist_yaw_joint": 2.0,
+        "right_shoulder_pitch_joint": 75.0,
+        "right_shoulder_roll_joint": 75.0,
+        "right_shoulder_yaw_joint": 75.0,
+        "right_elbow_joint": 75.0,
+        "right_wrist_roll_joint": 2.0,
+        "right_wrist_pitch_joint": 2.0,
+        "right_wrist_yaw_joint": 2.0
+      },
+      "kd": {
+        "left_hip_pitch_joint": 0.0,
+        "left_hip_roll_joint": 0.0,
+        "left_hip_yaw_joint": 0.0,
+        "left_knee_joint": 0.0,
+        "left_ankle_pitch_joint": 0.0,
+        "left_ankle_roll_joint": 0.0,
+        "right_hip_pitch_joint": 0.0,
+        "right_hip_roll_joint": 0.0,
+        "right_hip_yaw_joint": 0.0,
+        "right_knee_joint": 0.0,
+        "right_ankle_pitch_joint": 0.0,
+        "right_ankle_roll_joint": 0.0,
+        "waist_yaw_joint": 0.0,
+        "waist_roll_joint": 0.0,
+        "waist_pitch_joint": 0.0,
+        "left_shoulder_pitch_joint": 0.0,
+        "left_shoulder_roll_joint": 0.0,
+        "left_shoulder_yaw_joint": 0.0,
+        "left_elbow_joint": 0.0,
+        "left_wrist_roll_joint": 0.0,
+        "left_wrist_pitch_joint": 0.0,
+        "left_wrist_yaw_joint": 0.0,
+        "right_shoulder_pitch_joint": 0.0,
+        "right_shoulder_roll_joint": 0.0,
+        "right_shoulder_yaw_joint": 0.0,
+        "right_elbow_joint": 0.0,
+        "right_wrist_roll_joint": 0.0,
+        "right_wrist_pitch_joint": 0.0,
+        "right_wrist_yaw_joint": 0.0
+      },
+      "joint_damping": {
+        "value": {
+          "left_hip_pitch_joint": 2.0,
+          "left_hip_roll_joint": 2.0,
+          "left_hip_yaw_joint": 2.0,
+          "left_knee_joint": 2.0,
+          "left_ankle_pitch_joint": 1.0,
+          "left_ankle_roll_joint": 0.2,
+          "right_hip_pitch_joint": 2.0,
+          "right_hip_roll_joint": 2.0,
+          "right_hip_yaw_joint": 2.0,
+          "right_knee_joint": 2.0,
+          "right_ankle_pitch_joint": 1.0,
+          "right_ankle_roll_joint": 0.2,
+          "waist_yaw_joint": 2.0,
+          "waist_roll_joint": 2.0,
+          "waist_pitch_joint": 2.0,
+          "left_shoulder_pitch_joint": 2.0,
+          "left_shoulder_roll_joint": 2.0,
+          "left_shoulder_yaw_joint": 2.0,
+          "left_elbow_joint": 2.0,
+          "left_wrist_roll_joint": 0.2,
+          "left_wrist_pitch_joint": 0.2,
+          "left_wrist_yaw_joint": 0.2,
+          "right_shoulder_pitch_joint": 2.0,
+          "right_shoulder_roll_joint": 2.0,
+          "right_shoulder_yaw_joint": 2.0,
+          "right_elbow_joint": 2.0,
+          "right_wrist_roll_joint": 0.2,
+          "right_wrist_pitch_joint": 0.2,
+          "right_wrist_yaw_joint": 0.2
+        },
+        "note": "the D term: passive joint damping in the MJCF, unchanged"
+      },
+      "source": "Playground MJCF <position> actuators"
+    },
+    "limits": {
+      "target_range_rad": {
+        "left_hip_pitch_joint": [
+          -2.5307,
+          2.8798
+        ],
+        "left_hip_roll_joint": [
+          -0.5236000000000001,
+          2.9671
+        ],
+        "left_hip_yaw_joint": [
+          -2.7576,
+          2.7576
+        ],
+        "left_knee_joint": [
+          -0.0872670000000002,
+          2.8798
+        ],
+        "left_ankle_pitch_joint": [
+          -0.87267,
+          0.5236
+        ],
+        "left_ankle_roll_joint": [
+          -0.2618,
+          0.2618
+        ],
+        "right_hip_pitch_joint": [
+          -2.5307,
+          2.8798
+        ],
+        "right_hip_roll_joint": [
+          -0.5236000000000001,
+          2.9671
+        ],
+        "right_hip_yaw_joint": [
+          -2.7576,
+          2.7576
+        ],
+        "right_knee_joint": [
+          -0.0872670000000002,
+          2.8798
+        ],
+        "right_ankle_pitch_joint": [
+          -0.87267,
+          0.5236
+        ],
+        "right_ankle_roll_joint": [
+          -0.2618,
+          0.2618
+        ],
+        "waist_yaw_joint": [
+          -2.618,
+          2.618
+        ],
+        "waist_roll_joint": [
+          -0.52,
+          0.52
+        ],
+        "waist_pitch_joint": [
+          -0.52,
+          0.52
+        ],
+        "left_shoulder_pitch_joint": [
+          -3.0892,
+          2.6704
+        ],
+        "left_shoulder_roll_joint": [
+          -1.5882,
+          2.2515
+        ],
+        "left_shoulder_yaw_joint": [
+          -2.618,
+          2.618
+        ],
+        "left_elbow_joint": [
+          -1.0471999999999997,
+          2.0944
+        ],
+        "left_wrist_roll_joint": [
+          -1.97222,
+          1.97222
+        ],
+        "left_wrist_pitch_joint": [
+          -1.61443,
+          1.61443
+        ],
+        "left_wrist_yaw_joint": [
+          -1.61443,
+          1.61443
+        ],
+        "right_shoulder_pitch_joint": [
+          -3.0892,
+          2.6704
+        ],
+        "right_shoulder_roll_joint": [
+          -2.2515,
+          1.5882
+        ],
+        "right_shoulder_yaw_joint": [
+          -2.618,
+          2.618
+        ],
+        "right_elbow_joint": [
+          -1.0471999999999997,
+          2.0944
+        ],
+        "right_wrist_roll_joint": [
+          -1.97222,
+          1.97222
+        ],
+        "right_wrist_pitch_joint": [
+          -1.61443,
+          1.61443
+        ],
+        "right_wrist_yaw_joint": [
+          -1.61443,
+          1.61443
+        ]
+      },
+      "target_range_note": "policy targets clamped as the <position> actuators' ctrlrange (inheritrange) does",
+      "torque_limits_nm": {
+        "value": {
+          "left_hip_pitch_joint": [
+            -88.0,
+            88.0
+          ],
+          "left_hip_roll_joint": [
+            -139.0,
+            139.0
+          ],
+          "left_hip_yaw_joint": [
+            -88.0,
+            88.0
+          ],
+          "left_knee_joint": [
+            -139.0,
+            139.0
+          ],
+          "left_ankle_pitch_joint": [
+            -50.0,
+            50.0
+          ],
+          "left_ankle_roll_joint": [
+            -50.0,
+            50.0
+          ],
+          "right_hip_pitch_joint": [
+            -88.0,
+            88.0
+          ],
+          "right_hip_roll_joint": [
+            -139.0,
+            139.0
+          ],
+          "right_hip_yaw_joint": [
+            -88.0,
+            88.0
+          ],
+          "right_knee_joint": [
+            -139.0,
+            139.0
+          ],
+          "right_ankle_pitch_joint": [
+            -50.0,
+            50.0
+          ],
+          "right_ankle_roll_joint": [
+            -50.0,
+            50.0
+          ],
+          "waist_yaw_joint": [
+            -88.0,
+            88.0
+          ],
+          "waist_roll_joint": [
+            -50.0,
+            50.0
+          ],
+          "waist_pitch_joint": [
+            -50.0,
+            50.0
+          ],
+          "left_shoulder_pitch_joint": [
+            -25.0,
+            25.0
+          ],
+          "left_shoulder_roll_joint": [
+            -25.0,
+            25.0
+          ],
+          "left_shoulder_yaw_joint": [
+            -25.0,
+            25.0
+          ],
+          "left_elbow_joint": [
+            -25.0,
+            25.0
+          ],
+          "left_wrist_roll_joint": [
+            -25.0,
+            25.0
+          ],
+          "left_wrist_pitch_joint": [
+            -5.0,
+            5.0
+          ],
+          "left_wrist_yaw_joint": [
+            -5.0,
+            5.0
+          ],
+          "right_shoulder_pitch_joint": [
+            -25.0,
+            25.0
+          ],
+          "right_shoulder_roll_joint": [
+            -25.0,
+            25.0
+          ],
+          "right_shoulder_yaw_joint": [
+            -25.0,
+            25.0
+          ],
+          "right_elbow_joint": [
+            -25.0,
+            25.0
+          ],
+          "right_wrist_roll_joint": [
+            -25.0,
+            25.0
+          ],
+          "right_wrist_pitch_joint": [
+            -5.0,
+            5.0
+          ],
+          "right_wrist_yaw_joint": [
+            -5.0,
+            5.0
+          ]
+        },
+        "source": "published",
+        "ref": "Playground MJCF joint actuatorfrcrange, enforced by the model"
+      }
+    },
+    "actuation": "pd_torque: every 0.002 s physics step runs mj_step1, writes kp (q* - q) - kd dq from current state into motor actuators, then mj_step2 (unitree-foxglove-sdk MotorFirmwareBridge fix); identical for every configuration"
+  },
+  "known_issues": "Steps continuously, so it drifts slowly under a zero command."
+}
