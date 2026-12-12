@@ -185,7 +185,7 @@ requires-dist = [
     { name = "livingproof-results", specifier = ">=2.6.0" },
     { name = "livingproof-robot", specifier = ">=2.0.0" },
     { name = "livingproof-scenario-parameters", specifier = ">=3.4.0" },
-    { name = "livingproof-sim", specifier = ">=1.5.0" },
+    { name = "livingproof-sim", specifier = ">=2.0.0" },
     { name = "mcap", specifier = ">=0.0.15" },
 ]
 

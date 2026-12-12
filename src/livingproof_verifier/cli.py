@@ -24,7 +24,8 @@ LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
 With --sim NAME the simulator is set up with the trial name, the config's optional
-trial.world and the robot name; the robot is driven; the simulator runs; and it is
+trial.world, the robot name and, unless --no-media, media_dir (trial.media_dir or a
+fresh directory, whose new video files are recorded in the run); the robot is driven; the simulator runs; and it is
 always stopped. trial.world {"id", "version"} is passed unchanged. trial.world
 {"document": path} is read (the path is relative to the config file, like the other
 configured paths) and passed as {"spec", "sha256"} of that file's bytes. id and
@@ -182,6 +183,16 @@ def verify():
     "value runs no simulator.",
 )
 @click.option(
+    "--media/--no-media",
+    envvar=ENV_PREFIX + "MEDIA",
+    show_envvar=True,
+    default=True,
+    show_default=True,
+    help="Ask the simulator for trial media, such as a screencast, and record what it "
+    "writes in the run (trials/<trial>/video/). On by default; --no-media turns it off. "
+    "The simulator gets trial.media_dir, or a fresh directory when none is configured.",
+)
+@click.option(
     "--result-file",
     "result_file",
     envvar=ENV_PREFIX + "RESULT_FILE",
@@ -198,6 +209,7 @@ def run_command(
     robot: str | None,
     robot_timeout_s: float,
     sim: str | None,
+    media: bool,
     result_file: Path | None,
 ):
     """Run the configured trial and evaluators and write one run folder under --output.
@@ -214,6 +226,7 @@ def run_command(
             robot=robot,
             sim=sim,
             robot_timeout_s=robot_timeout_s,
+            media=media,
             scenario=scenario,
         )
     except VerificationExecutionError as exc:

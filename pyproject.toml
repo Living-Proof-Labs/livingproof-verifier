@@ -16,7 +16,7 @@ dependencies = [
     # The robot schema validators (livingproof-robot#25) first ship in 2.0.0.
     "livingproof-robot>=2.0.0",
     "livingproof-scenario-parameters>=3.4.0",
-    "livingproof-sim>=1.5.0",
+    "livingproof-sim>=2.0.0",
     "mcap>=0.0.15",
 ]
 
