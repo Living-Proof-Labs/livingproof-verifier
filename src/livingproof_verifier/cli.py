@@ -25,7 +25,7 @@ LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 \b
 With --sim NAME the simulator is set up with the trial name, the config's optional
 trial.world, the robot name and, unless --no-media, media_dir (trial.media_dir or a
-fresh directory, whose new files are recorded in the run); the robot is driven; the simulator runs; and it is
+fresh directory, whose new video files are recorded in the run); the robot is driven; the simulator runs; and it is
 always stopped. trial.world {"id", "version"} is passed unchanged. trial.world
 {"document": path} is read (the path is relative to the config file, like the other
 configured paths) and passed as {"spec", "sha256"} of that file's bytes. id and

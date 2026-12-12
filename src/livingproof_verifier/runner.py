@@ -55,6 +55,8 @@ ROLE_EVALUATOR_OUTPUT = "evaluator-output"
 ROLE_THRESHOLDS = "thresholds"
 ROLE_EVIDENCE_MANIFEST = "evidence-manifest"
 ROLE_STOP_RECORD = "stop-record"
+# livingproof-results' role for a trial video; its default layout is trials/<trial>/video/.
+ROLE_VIDEO = "video"
 STOP_RECORD_FILE = "stop.json"
 THRESHOLDS_FILE = "thresholds.json"
 SIM_OBSERVATION_FILE = "sim-observations.mcap"
@@ -1128,17 +1130,23 @@ def _media_request(
 
 
 def _record_media(writer: RunWriter, root: Path, before: dict[str, str], trial_name: str) -> None:
-    """Record each file the simulator added or changed in ``root`` during the trial."""
+    """Record each video the simulator added or changed in ``root`` during the trial.
+
+    The path is livingproof-results' default layout for role ``video``,
+    ``trials/<trial>/video/<name>``. Other files are not recorded.
+    """
     for relative, digest in _media_files(root).items():
         if before.get(relative) == digest:
             continue
         source = root / relative
-        if media_type_for(source).startswith("video/"):
-            role, folder = "video", "video"
-        else:
-            role, folder = ROLE_FILE, "media"
+        if not media_type_for(source).startswith("video/"):
+            continue
         _add(
-            writer, source, role, trial=trial_name, dest=f"trials/{trial_name}/{folder}/{relative}"
+            writer,
+            source,
+            ROLE_VIDEO,
+            trial=trial_name,
+            dest=f"trials/{trial_name}/video/{relative}",
         )
 
 
@@ -1166,8 +1174,8 @@ def run_verification(
 
     ``media`` (on by default) asks the simulator for trial media such as a screencast:
     its setup config gets ``media_dir``, the configured ``trial.media_dir`` or else a fresh
-    directory, and each file the simulator adds there is recorded in the run under
-    ``trials/<trial>/video/`` (role ``video``) or ``trials/<trial>/media/`` (role ``file``).
+    directory, and each ``video/*`` file the simulator adds there is recorded in the run
+    under ``trials/<trial>/video/`` (role ``video``). Other files are not recorded.
     With ``media=False`` there is no ``media_dir`` key and nothing is recorded.
 
     The run is written through ``livingproof-results`` as ``<output>/runs/<id>/run.json`` plus

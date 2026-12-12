@@ -1176,7 +1176,7 @@ def _media_artifacts(document: dict) -> dict[str, tuple[str, str]]:
     return {
         a["path"]: (a["role"], a["sha256"])
         for a in document["artifacts"]
-        if "/video/" in a["path"] or "/media/" in a["path"]
+        if a["role"] == "video" or "/video/" in a["path"] or "/media/" in a["path"]
     }
 
 
@@ -1196,9 +1196,12 @@ def test_media_is_on_by_default_and_what_the_sim_writes_is_recorded(
     trial = _trial_name(workspace)
     assert _media_artifacts(document) == {
         f"trials/{trial}/video/clip.webm": ("video", hashlib.sha256(b"spy-video").hexdigest()),
-        f"trials/{trial}/media/notes.txt": ("file", hashlib.sha256(b"spy notes").hexdigest()),
     }
     assert (run_dir / f"trials/{trial}/video/clip.webm").read_bytes() == b"spy-video"
+    # The path is livingproof-results' own default layout for a trial video.
+    from livingproof_results.run import default_layout
+
+    assert default_layout("clip.webm", "video", trial=trial) == f"trials/{trial}/video/clip.webm"
     verify_run(run_dir)
 
 
@@ -1244,7 +1247,6 @@ def test_configured_media_dir_reaches_sim_setup_and_only_new_files_are_recorded(
     _run_dir, document = _one_run(workspace["out"])
     trial = _trial_name(workspace)
     assert sorted(_media_artifacts(document)) == [
-        f"trials/{trial}/media/notes.txt",
         f"trials/{trial}/video/clip.webm",
     ]
     assert (media / "clip.webm").read_bytes() == b"spy-video"
