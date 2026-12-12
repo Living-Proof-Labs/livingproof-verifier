@@ -17,8 +17,9 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import click
 from livingproof_results import ROLE_OBSERVATION, Artifact, RunWriter, save_run
-from livingproof_results.run import ROLE_FILE, default_layout
+from livingproof_results.run import ROLE_FILE, default_layout, media_type_for
 from livingproof_robot import (
     ControllableRobot,
     Robot,
@@ -56,6 +57,8 @@ ROLE_EVALUATOR_OUTPUT = "evaluator-output"
 ROLE_THRESHOLDS = "thresholds"
 ROLE_EVIDENCE_MANIFEST = "evidence-manifest"
 ROLE_STOP_RECORD = "stop-record"
+# livingproof-results' role for a trial video; its default layout is trials/<trial>/video/.
+ROLE_VIDEO = "video"
 STOP_RECORD_FILE = "stop.json"
 THRESHOLDS_FILE = "thresholds.json"
 SIM_OBSERVATION_FILE = "sim-observations.mcap"
@@ -1201,6 +1204,65 @@ def _manifest_with_scenario(
     return recorded
 
 
+def _media_files(root: Path) -> dict[str, tuple[int, int, str]]:
+    """Each regular file under ``root`` (relative POSIX path): its size, mtime_ns and sha256.
+
+    The mtime makes a rewrite with identical bytes count as a new file.
+    """
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            stat = path.stat()
+            relative = path.relative_to(root).as_posix()
+            files[relative] = (stat.st_size, stat.st_mtime_ns, _sha256_file(path))
+    return files
+
+
+def _media_request(
+    enabled: bool, configured: str | None
+) -> tuple[Path | None, dict[str, tuple[int, int, str]], tempfile.TemporaryDirectory | None]:
+    """The simulator's ``media_dir``, the files already in it, and any scratch to clean up."""
+    if not enabled:
+        return None, {}, None
+    if configured is not None:
+        root = Path(configured)
+        return root, _media_files(root), None
+    scratch = tempfile.TemporaryDirectory(prefix="livingproof-verifier-media-")
+    return Path(scratch.name), {}, scratch
+
+
+def _record_media(
+    writer: RunWriter, root: Path, before: dict[str, tuple[int, int, str]], trial_name: str
+) -> None:
+    """Record each video the simulator added or rewrote in ``root`` during the trial.
+
+    The path is livingproof-results' default layout for role ``video``,
+    ``trials/<trial>/video/<name>``. Other new files are not recorded; one line on stderr
+    names them.
+    """
+    skipped = []
+    for relative, state in _media_files(root).items():
+        if before.get(relative) == state:
+            continue
+        source = root / relative
+        if not media_type_for(source).startswith("video/"):
+            skipped.append(relative)
+            continue
+        _add(
+            writer,
+            source,
+            ROLE_VIDEO,
+            trial=trial_name,
+            dest=f"trials/{trial_name}/video/{relative}",
+        )
+    if skipped:
+        click.echo(
+            f"livingproof-verifier: trial {trial_name!r} media not recorded (not video/*): "
+            + ", ".join(skipped),
+            err=True,
+        )
+
+
 def _record_stop(writer: RunWriter, scratch: Path, result: RunResult) -> None:
     """List ``RunResult.to_record()`` as ``stop.json`` in the run folder.
 
@@ -1219,9 +1281,16 @@ def run_verification(
     robot: str | None = None,
     sim: str | None = None,
     robot_timeout_s: float = DEFAULT_ROBOT_CALL_TIMEOUT_S,
+    media: bool = True,
     scenario: str | None = None,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
+
+    ``media`` (on by default) asks the simulator for trial media such as a screencast:
+    its setup config gets ``media_dir``, the configured ``trial.media_dir`` or else a fresh
+    directory, and each ``video/*`` file the simulator adds there is recorded in the run
+    under ``trials/<trial>/video/`` (role ``video``). Other files are not recorded.
+    With ``media=False`` there is no ``media_dir`` key and nothing is recorded.
 
     The run is written through ``livingproof-results`` as ``<output>/runs/<id>/run.json`` plus
     its files, and ``<output>/index.json`` is updated.
@@ -1374,6 +1443,11 @@ def run_verification(
             ),
             "robot": robot_name,
         }
+    media_root, media_before, media_scratch = _media_request(
+        media and sim_name is not None, optional_paths["media_dir"]
+    )
+    if media_root is not None:
+        setup_config["media_dir"] = str(media_root)
     loop = _plan_closed_loop(
         duration_s, loop_command, resolved_sim, resolved_robot, robot_name, timeout_s
     )
@@ -1460,6 +1534,10 @@ def run_verification(
                 trial=trial_name,
                 dest=f"trials/{trial_name}/observation/{SIM_OBSERVATION_FILE}",
             )
+        if media_root is not None:
+            _record_media(writer, media_root, media_before, trial_name)
+        if media_scratch is not None:
+            media_scratch.cleanup()
 
         if trial_error is not None:
             # The trial is recorded as ERROR with the error in stop.json. Nothing is graded.

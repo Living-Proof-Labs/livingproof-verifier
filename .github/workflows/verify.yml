@@ -109,12 +109,12 @@ jobs:
     name: system-test (verifier candidate)
     needs: [package-candidate]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@eeba94c8e942e598d8068298e3e3aa099e013594 # v4.8.3
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@8c33a7974d6ddfff5117b1efe127df5ee7bbac42 # v7.0.0
     permissions:
       contents: read
       actions: read
     with:
-      image-ref: ghcr.io/living-proof-labs/livingproof:6.0.4@sha256:3e7c00c715c47b2ef29918c67a2efd7ffaf353ac490c5ab76ce84eb152390973
+      image-ref: ghcr.io/living-proof-labs/livingproof:7.0.0@sha256:39bcb86b03ccbf8291254e01e8bc3e9715f7ba28eb0037928318ae0817f0e5cc
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate

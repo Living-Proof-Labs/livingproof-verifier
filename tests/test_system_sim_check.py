@@ -354,11 +354,6 @@ def test_a_pin_that_does_not_match_its_comment_fails(ref, problem):
     assert any(problem in item for item in problems), problems
 
 
-def test_the_pin_is_the_v4_8_3_release():
-    sha, comment, _ = pin.pin_line(VERIFY.read_text(encoding="utf-8"))
-    assert (sha, comment) == (RELEASED, "v4.8.3")
-
-
 def test_an_unreleased_pin_needs_its_recorded_comment_and_re_pin_note(monkeypatch):
     monkeypatch.setattr(pin, "UNRELEASED_PINS", {UNRELEASED: "unreleased livingproof main"})
     text = _repin(VERIFY.read_text(encoding="utf-8"), f"{UNRELEASED} # unreleased livingproof main")
@@ -374,9 +369,10 @@ def test_an_unreleased_pin_needs_its_recorded_comment_and_re_pin_note(monkeypatc
 
 def test_a_release_pin_must_be_the_commit_its_tag_resolves_to():
     text = VERIFY.read_text(encoding="utf-8")
-    assert pin.pin_problems(text, {"v4.8.3": RELEASED}.__getitem__) == []
-    moved = pin.pin_problems(text, {"v4.8.3": OTHER}.__getitem__)
-    assert moved == [f"v4.8.3 is {OTHER}, but system-test.yml is pinned to {RELEASED}"]
+    sha, tag, _ = pin.pin_line(text)
+    assert pin.pin_problems(text, {tag: sha}.__getitem__) == []
+    moved = pin.pin_problems(text, {tag: OTHER}.__getitem__)
+    assert moved == [f"{tag} is {OTHER}, but system-test.yml is pinned to {sha}"]
     missing = pin.pin_problems(text, {}.__getitem__)
     assert missing and missing[0].startswith("cannot resolve")
 

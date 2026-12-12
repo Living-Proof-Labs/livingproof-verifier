@@ -428,11 +428,15 @@ def test_control_is_called_every_tick_with_the_mock_simulators_own_record(worksp
         sims.append(self)
 
     monkeypatch.setattr(FakeSimulator, "__init__", spy)
-    _run(workspace, "mock", "mock", duration_s=0.2, command={"gait": "walk"})
+    _run(workspace, "mock", "mock", duration_s=0.2, command={"velocity_command": [0.5, 0.0, 0.0]})
     (sim,) = sims
     assert [call["tick"] for call in sim.control_calls] == list(range(1, 11))
-    assert sim.run_trials == [{"name": TRIAL, "steps": 10, "command": {"gait": "walk"}}]
-    assert all(call["command"] == {"gait": "walk"} for call in sim.control_calls)
+    assert sim.run_trials == [
+        {"name": TRIAL, "steps": 10, "command": {"velocity_command": [0.5, 0.0, 0.0]}}
+    ]
+    assert all(
+        call["command"] == {"velocity_command": [0.5, 0.0, 0.0]} for call in sim.control_calls
+    )
 
 
 # --- the verifier hands the robot over, and records what it returns ---------------------------
@@ -463,7 +467,7 @@ def test_each_ticks_targets_are_recorded_in_order_and_reach_the_simulator(worksp
 def test_the_robot_model_reaches_sim_setup_with_the_existing_keys(workspace, plugins):
     _run(workspace, "ctl", "loop", duration_s=1.0)
     (config,) = plugins["loop"].SETUP
-    assert set(config) == {"trial", "world", "robot", "robot_model"}
+    assert set(config) == {"trial", "world", "robot", "robot_model", "media_dir"}
     assert (config["trial"], config["world"], config["robot"]) == (TRIAL, WORLD, "ctl")
     assert config["robot_model"] == plugins["ctl"].CtlRobot().model().to_config()
     assert set(config["robot_model"]) == {
@@ -772,14 +776,16 @@ def test_without_duration_the_mock_run_is_exactly_the_open_loop_run(workspace):
 
 def test_a_command_without_duration_does_not_close_the_loop(workspace):
     plain = _run(workspace, "mock", "mock").result_path
-    commanded = _run(workspace, "mock", "mock", command={"gait": "walk"}).result_path
+    commanded = _run(
+        workspace, "mock", "mock", command={"velocity_command": [0.5, 0.0, 0.0]}
+    ).result_path
     assert _open_loop_outputs(commanded) == _open_loop_outputs(plain)
 
 
 def test_a_simulator_without_run_with_robot_keeps_run(workspace, plugins):
     run_json = _run(workspace, "ctl", "open", duration_s=1.0, command={"a": 1}).result_path
     assert plugins["open"].EVENTS == ["setup", "run", "stop"]
-    assert set(plugins["open"].SETUP[0]) == {"trial", "world", "robot"}
+    assert set(plugins["open"].SETUP[0]) == {"trial", "world", "robot", "media_dir"}
     assert plugins["ctl"].CALLS == [] and plugins["ctl"].MODELS == []
     sim, robot = _open_loop_outputs(run_json)
     assert len(sim) == 1 and len(robot) == 1
@@ -788,7 +794,7 @@ def test_a_simulator_without_run_with_robot_keeps_run(workspace, plugins):
 def test_a_robot_without_control_keeps_run(workspace, plugins):
     run_json = _run(workspace, "plain", "loop", duration_s=1.0).result_path
     assert plugins["loop"].EVENTS == ["setup", "run", "stop"]
-    assert set(plugins["loop"].SETUP[0]) == {"trial", "world", "robot"}
+    assert set(plugins["loop"].SETUP[0]) == {"trial", "world", "robot", "media_dir"}
     assert plugins["loop"].LOOPS == []
     _sim, robot = _open_loop_outputs(run_json)
     assert robot == [{"time_s": 0.5, "values": {"plain": True}}]
@@ -854,8 +860,8 @@ def test_no_simulator_gives_the_evaluator_the_configured_manifest(workspace):
 # --- dependency floors ------------------------------------------------------------------------
 
 
-def test_the_stop_contract_requires_livingproof_sim_at_least_1_5_0():
-    """The stop contract shipped in livingproof-sim 1.5.0. The dependency stays a floor."""
+def test_the_stop_contract_requires_livingproof_sim_at_least_2_0_0():
+    """The media_dir setup key first ships in livingproof-sim 2.0.0. The dependency stays a floor."""
     import re
     import tomllib
 
@@ -865,10 +871,10 @@ def test_the_stop_contract_requires_livingproof_sim_at_least_1_5_0():
     floor = tuple(
         int(x) for x in re.fullmatch(r"livingproof-sim>=(\d+)\.(\d+)\.(\d+)", spec).groups()
     )
-    assert floor >= (1, 5, 0), spec
+    assert floor >= (2, 0, 0), spec
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     (locked,) = [p for p in lock["package"] if p["name"] == "livingproof-sim"]
-    assert tuple(int(x) for x in locked["version"].split(".")[:3]) >= (1, 5, 0)
+    assert tuple(int(x) for x in locked["version"].split(".")[:3]) >= (2, 0, 0)
 
 
 @pytest.mark.parametrize("name", ["livingproof-sim", "livingproof-robot"])
