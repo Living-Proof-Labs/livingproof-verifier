@@ -24,12 +24,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CONFIG_FORMAT = "livingproof-verifier-config/1.0.0"
+CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
 TRIAL = "livingproof-bounded-closed-loop"
 DURATION_S = 1.0
 CONFIG = "config.json"
 WORLD = "world.json"
-MANIFEST = "manifest.json"
 EVALUATOR = "mock-evaluator-pass.json"
 DESCRIPTOR = {
     "format": "livingproof-evaluator-implementation/2",
@@ -67,7 +66,6 @@ def stage(world: Path, out_dir: Path) -> Path:
     check_world(world)
     out_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(world, out_dir / WORLD)
-    (out_dir / MANIFEST).write_text("{}\n", encoding="utf-8")
     (out_dir / EVALUATOR).write_text(json.dumps(DESCRIPTOR, indent=2) + "\n", encoding="utf-8")
     config = {
         "format": CONFIG_FORMAT,
@@ -75,7 +73,6 @@ def stage(world: Path, out_dir: Path) -> Path:
             "name": TRIAL,
             "world": {"document": WORLD},
             "duration_s": DURATION_S,
-            "evidence_manifest": MANIFEST,
         },
         "evaluators": [{"descriptor": EVALUATOR}],
     }

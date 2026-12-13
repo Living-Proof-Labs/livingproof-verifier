@@ -22,13 +22,15 @@ parser = argparse.ArgumentParser()
 parser.add_argument("manifest", type=Path)
 parser.add_argument("--out", type=Path)
 parser.add_argument("--out-dir", type=Path)
+parser.add_argument("--verdict", default="PASS")
+parser.add_argument("--note", default="")
 args = parser.parse_args()
-data = json.loads(args.manifest.read_text(encoding="utf-8"))
+json.loads(args.manifest.read_text(encoding="utf-8"))
 payload = {
     "format": "livingproof-evaluator-result/2.0.0",
     "evaluator": {"id": "rf", "version": "9.9.9"},
-    "conclusion": data.get("verdict", "PASS"),
-    "note": data.get("note", ""),
+    "conclusion": args.verdict,
+    "note": args.note,
 }
 if args.out:
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -53,21 +55,20 @@ def evaluator_env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _config(base: Path, *, mode: str = "result", manifest: dict | None = None) -> Path:
+def _config(base: Path, *, mode: str = "result", verdict: str = "PASS") -> Path:
     base.mkdir(parents=True, exist_ok=True)
-    (base / "manifest.json").write_text(json.dumps(manifest or {}), encoding="utf-8")
     target = "{result}" if mode == "result" else "{result_dir}"
     flag = "--out" if mode == "result" else "--out-dir"
     cfg = {
         "format": CONFIG_FORMAT,
-        "trial": {"name": "walk-hallway", "evidence_manifest": "manifest.json"},
+        "trial": {"name": "walk-hallway"},
         "provenance": {"commit": "abc1234"},
         "evaluators": [
             {
                 "id": "rf",
                 "grading": "robot",
                 "entrypoint": {"module": "rf_eval"},
-                "arguments": ["{evidence_manifest}", flag, target],
+                "arguments": ["{evidence_manifest}", flag, target, "--verdict", verdict],
                 "exit_codes": {"0": "result"},
                 "result": "livingproof-evaluator-result/2.0.0",
             }
@@ -105,12 +106,15 @@ def test_run_is_written_as_a_verifiable_run_folder(evaluator_env):
 
 def test_evidence_manifest_is_registered_inside_the_run_folder(evaluator_env):
     out = evaluator_env / "out"
-    outcome = run_verification(_config(evaluator_env / "a", manifest={"verdict": "PASS"}), out)
+    outcome = run_verification(_config(evaluator_env / "a", verdict="PASS"), out)
     run = open_run(out / "runs" / outcome.run_id)
     (manifest,) = run.find(role="evidence-manifest")
     assert manifest.trial == "walk-hallway"
     assert run.path(manifest).is_relative_to(out / "runs" / outcome.run_id)
-    assert json.loads(run.path(manifest).read_text(encoding="utf-8")) == {"verdict": "PASS"}
+    assert json.loads(run.path(manifest).read_text(encoding="utf-8")) == {
+        "format": "livingproof-hallway-evidence/2.0.0",
+        "id": "walk-hallway",
+    }
 
 
 def test_result_dir_outputs_thresholds_and_media_are_registered(evaluator_env):
@@ -138,8 +142,8 @@ def test_result_dir_outputs_thresholds_and_media_are_registered(evaluator_env):
 
 def test_two_runs_in_the_same_output_keep_separate_intact_results(evaluator_env):
     out = evaluator_env / "out"
-    first = run_verification(_config(evaluator_env / "a", manifest={"verdict": "PASS"}), out)
-    second = run_verification(_config(evaluator_env / "b", manifest={"verdict": "FAIL"}), out)
+    first = run_verification(_config(evaluator_env / "a", verdict="PASS"), out)
+    second = run_verification(_config(evaluator_env / "b", verdict="FAIL"), out)
     assert first.run_id != second.run_id
 
     for outcome, expected in ((first, "PASS"), (second, "FAIL")):

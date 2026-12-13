@@ -200,7 +200,6 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.delenv("CALL_MODE", raising=False)
     monkeypatch.delenv("CALL_HANG_S", raising=False)
     monkeypatch.delenv("LIVINGPROOF_VERIFIER_ROBOT_TIMEOUT", raising=False)
-    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
     (tmp_path / "eval.json").write_text(
         json.dumps(
             {
@@ -222,7 +221,7 @@ def _config(workspace, **trial) -> Path:
         json.dumps(
             {
                 "format": CONFIG_FORMAT,
-                "trial": {"name": TRIAL, "evidence_manifest": "manifest.json", **trial},
+                "trial": {"name": TRIAL, **trial},
                 "evaluators": [{"descriptor": "eval.json"}],
             }
         ),

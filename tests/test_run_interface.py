@@ -64,14 +64,13 @@ def workspace(tmp_path, monkeypatch):
     (mods / "iface_eval.py").write_text(EVALUATOR_MODULE, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(mods))
 
-    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
     _descriptor(tmp_path / "from-config.json", "from-config", "iface_missing_module")
     config = tmp_path / "config.json"
     config.write_text(
         json.dumps(
             {
                 "format": CONFIG_FORMAT,
-                "trial": {"name": "iface", "evidence_manifest": "manifest.json"},
+                "trial": {"name": "iface"},
                 "evaluators": [{"descriptor": "from-config.json"}],
             }
         ),

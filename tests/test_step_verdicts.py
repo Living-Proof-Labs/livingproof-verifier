@@ -15,18 +15,19 @@ from click.testing import CliRunner
 from livingproof_verifier.cli import verify
 from livingproof_verifier.runner import CONFIG_FORMAT
 
-# The scenario evaluator's fake writes the "result" object from its manifest verbatim.
+# The scenario evaluator's fake writes the JSON file at --payload verbatim.
 _FAKE = """
 import argparse, json
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument("manifest", type=Path)
+parser.add_argument("--payload", type=Path)
 parser.add_argument("--out", type=Path)
 args = parser.parse_args()
-data = json.loads(args.manifest.read_text(encoding="utf-8"))
+json.loads(args.manifest.read_text(encoding="utf-8"))
 args.out.parent.mkdir(parents=True, exist_ok=True)
-args.out.write_text(json.dumps(data["result"]), encoding="utf-8")
+args.out.write_text(args.payload.read_text(encoding="utf-8"), encoding="utf-8")
 """.strip()
 
 
@@ -74,22 +75,27 @@ def _run(tmp_path: Path, monkeypatch, result: dict) -> dict:
     mods.mkdir()
     (mods / "scenario_eval.py").write_text(_FAKE, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(mods))
-    manifest = tmp_path / "evidence" / "manifest.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps({"result": result}), encoding="utf-8")
+    payload = tmp_path / "result.json"
+    payload.write_text(json.dumps(result), encoding="utf-8")
     config = tmp_path / "config.json"
     config.write_text(
         json.dumps(
             {
                 "format": CONFIG_FORMAT,
-                "trial": {"name": "unit-trial", "evidence_manifest": "evidence/manifest.json"},
+                "trial": {"name": "unit-trial"},
                 "provenance": {"commit": "abc1234"},
                 "evaluators": [
                     {
                         "id": "livingproof-scenario",
                         "grading": "robot",
                         "entrypoint": {"module": "scenario_eval"},
-                        "arguments": ["{evidence_manifest}", "--out", "{result}"],
+                        "arguments": [
+                            "{evidence_manifest}",
+                            "--payload",
+                            str(payload),
+                            "--out",
+                            "{result}",
+                        ],
                         "exit_codes": {"0": "result"},
                         "result": "livingproof-evaluator-result/1.1.0",
                     }

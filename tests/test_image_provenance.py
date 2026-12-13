@@ -34,7 +34,6 @@ def args(tmp_path, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(mods))
     monkeypatch.delenv("LIVINGPROOF_IMAGE_VERSION", raising=False)
     monkeypatch.delenv("LIVINGPROOF_IMAGE_REF", raising=False)
-    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
     descriptor = tmp_path / "evaluator.json"
     descriptor.write_text(
         json.dumps(
@@ -53,7 +52,7 @@ def args(tmp_path, monkeypatch):
         json.dumps(
             {
                 "format": CONFIG_FORMAT,
-                "trial": {"name": "image", "evidence_manifest": "manifest.json"},
+                "trial": {"name": "image"},
             }
         ),
         encoding="utf-8",

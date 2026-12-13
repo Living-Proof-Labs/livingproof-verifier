@@ -36,7 +36,6 @@ def _setup(tmp_path, monkeypatch, provenance=None):
     monkeypatch.setenv("PYTHONPATH", str(mods))
     for name in ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
-    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
     descriptor = tmp_path / "evaluator.json"
     descriptor.write_text(
         json.dumps(
@@ -52,7 +51,7 @@ def _setup(tmp_path, monkeypatch, provenance=None):
     )
     config = {
         "format": CONFIG_FORMAT,
-        "trial": {"name": "provenance", "evidence_manifest": "manifest.json"},
+        "trial": {"name": "provenance"},
     }
     if provenance is not None:
         config["provenance"] = provenance

@@ -96,18 +96,13 @@ def _config(tmp_path: Path) -> Path:
         ),
         encoding="utf-8",
     )
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"format": "livingproof-hallway-evidence/2.0.0", "trials": {"count": 1}}),
-        encoding="utf-8",
-    )
     path = tmp_path / "config.json"
     path.write_text(
         json.dumps(
             {
-                "format": "livingproof-verifier-config/1.0.0",
+                "format": "livingproof-verifier-config/2.0.0",
                 "trial": {
                     "name": "compat",
-                    "evidence_manifest": "manifest.json",
                     "duration_s": 0.2,
                 },
                 "evaluators": [{"descriptor": "eval.json"}],

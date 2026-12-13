@@ -125,9 +125,6 @@ def workspace(tmp_path, monkeypatch):
     folder.mkdir()
     for name in ("hallway-open", "robot-profile", "configuration-profile"):
         shutil.copy(FIXTURES / "scenario" / f"{name}.json", folder / f"{name}.json")
-    (folder / "manifest.json").write_text(
-        json.dumps({"format": "livingproof-hallway-evidence/2.0.0", "id": TRIAL}), encoding="utf-8"
-    )
     (folder / "eval.json").write_text(
         json.dumps(
             {
@@ -146,7 +143,6 @@ def workspace(tmp_path, monkeypatch):
 def _config(workspace, **trial) -> Path:
     base = {
         "name": TRIAL,
-        "evidence_manifest": "manifest.json",
         "world": {"document": "hallway-open.json"},
         "robot_profile": "robot-profile.json",
         "configuration_profile": "configuration-profile.json",
@@ -369,18 +365,6 @@ def test_the_scenario_is_recorded_without_a_simulator(workspace):
     verify_run(outcome.result_path.parent)
 
 
-def test_a_manifest_field_set_by_the_configuration_is_kept(workspace):
-    manifest = workspace["dir"] / "manifest.json"
-    manifest.write_text(
-        json.dumps({"id": TRIAL, "plan": {"note": "kept"}, "world": {"clear_width": 1.5}}),
-        encoding="utf-8",
-    )
-    recorded = _recorded_manifest(_run(workspace))
-    assert recorded["plan"] == {"note": "kept"}
-    assert recorded["world"]["clear_width"] == 1.5
-    assert recorded["world"]["id"] == "hallway-open"
-
-
 def test_the_config_names_the_scenario_and_the_flag_beats_it(workspace):
     outcome = run_verification(
         _config(workspace, scenario=SCENARIO), workspace["out"], robot="mock", sim="spy"
@@ -425,7 +409,7 @@ def test_no_scenario_records_no_scenario(workspace):
         ({"world": None}, "set trial.world.document"),
         ({"robot_profile": None}, "set trial.robot_profile"),
         ({"configuration_profile": "missing.json"}, "Configured configuration_profile not found"),
-        ({"robot_profile": "manifest.json"}, "cannot be resolved"),
+        ({"robot_profile": "eval.json"}, "cannot be resolved"),
     ],
 )
 def test_a_scenario_that_cannot_be_resolved_runs_nothing(workspace, trial, message):
