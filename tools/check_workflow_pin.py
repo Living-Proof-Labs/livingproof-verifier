@@ -42,6 +42,7 @@ RELEASED_PINS = {
     "v7.0.0": "8c33a7974d6ddfff5117b1efe127df5ee7bbac42",
     "v12.1.0": "66dee0105b8c3771986cff7756ff4edf3713a8ee",
     "v13.0.0": "a92f3af2d40b98b1242aec4799b561e0cd83a4d2",
+    "v15.1.0": "30bd1c0a8a7ef37f4bbb1ea77050750fc31d4057",
 }
 
 Resolver = Callable[[str], str]
