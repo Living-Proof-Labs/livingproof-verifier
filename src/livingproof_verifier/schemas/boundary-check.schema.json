@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Living-Proof-Labs/livingproof-verifier/schemas/boundary-check.schema.json",
+  "title": "livingproof-verifier boundary-check.json (role x-boundary-check)",
+  "description": "How the world boundary check applied to a simulator trial. It never names the edge crossed: that is carried only by the trial file's end word. Unknown keys are refused.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "reason"
+  ],
+  "oneOf": [
+    {
+      "properties": {
+        "status": {
+          "const": "checked"
+        },
+        "reason": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "undeclared"
+        },
+        "reason": {
+          "enum": [
+            "no-boundaries",
+            "invalid-boundaries"
+          ]
+        }
+      }
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "not-applicable"
+        },
+        "reason": {
+          "enum": [
+            "no-world",
+            "no-world-document",
+            "open-loop"
+          ]
+        }
+      }
+    }
+  ],
+  "properties": {
+    "status": {
+      "enum": [
+        "checked",
+        "undeclared",
+        "not-applicable"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

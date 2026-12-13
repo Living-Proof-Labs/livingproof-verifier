@@ -18,6 +18,9 @@ dependencies = [
     "livingproof-robot>=2.0.0",
     "livingproof-scenario-parameters>=3.4.0",
     "livingproof-sim>=2.0.0",
+    # The record schemas (stop.json, boundary-check.json) are checked with jsonschema; the
+    # floor is livingproof-results' own (Draft 2020-12 with referencing).
+    "jsonschema>=4.18.0",
     "mcap>=0.0.15",
 ]
 

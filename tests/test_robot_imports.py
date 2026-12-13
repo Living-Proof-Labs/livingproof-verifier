@@ -100,6 +100,8 @@ SIM_ALLOWED = frozenset(
     {
         "ContractValidationError",
         "ControlledSimulator",
+        "EndRequest",
+        "EndTrial",
         "RunOutcome",
         "RunResult",
         "SimInfo",

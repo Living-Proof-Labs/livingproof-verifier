@@ -51,6 +51,8 @@ from livingproof_robot import (
 from livingproof_sim import (
     ContractValidationError,
     ControlledSimulator,
+    EndRequest,
+    EndTrial,
     RunResult,
     SimInfo,
     SimResolutionError,
@@ -68,11 +70,23 @@ from livingproof_sim import (
 from mcap.writer import Writer
 
 from . import __version__
+from .boundaries import (
+    UNDECLARED,
+    BoundaryPlan,
+    PositionError,
+    base_position,
+    crossed_edge,
+    end_word,
+    plan_boundary,
+)
+from .records import BOUNDARY_CHECK_SCHEMA, STOP_RECORD_SCHEMA, RecordSchemaError, check_record
 from .scenario import ResolvedScenario, ScenarioError, resolve_scenario
 from .uuidv7 import uuid7
 
 CONFIG_FORMAT = "livingproof-verifier-config/1.0.0"
 STOP_RECORD_FILE = "stop.json"
+BOUNDARY_CHECK_FILE = "boundary-check.json"
+ROLE_BOUNDARY_CHECK = "x-boundary-check"
 THRESHOLDS_FILE = "thresholds.json"
 SIM_OBSERVATION_FILE = "sim-observations.mcap"
 ROBOT_TOPIC = "/robot/observation"
@@ -623,6 +637,13 @@ class _ControlRecorder:
     tick for the robot's observation MCAP. A robot failure is kept so the run can name the
     robot and the tick whatever the simulator does with the error (re-raise it as something
     else, or swallow it).
+
+    With a world boundary to check (``boundary``), each call first checks the base position in
+    that call's sensors. Once it is no longer strictly inside the region, the robot is not
+    called: the recorder keeps ``EndRequest(end word, tick)`` and raises ``EndTrial`` with it.
+    The first end is final: any later call is counted and answered with the same ``EndTrial``.
+    A missing or non-finite position is kept as ``position_failure`` and raised, like a robot
+    failure.
     """
 
     def __init__(self, robot: ControllableRobot, name: str, timeout_s: float) -> None:
@@ -633,6 +654,10 @@ class _ControlRecorder:
         self.calls = 0
         self.recorded: list[tuple[int, dict[str, Any]]] = []  # (the call's own tick, targets)
         self.failure: tuple[int, Exception] | None = None
+        self.boundary: BoundaryPlan | None = None
+        self.end: EndRequest | None = None
+        self.position_failure: tuple[int, Exception] | None = None
+        self._previous: tuple[float, float] | None = None
 
     def model(self) -> RobotModel:
         if self._model is None:
@@ -642,6 +667,20 @@ class _ControlRecorder:
     def control(self, sensors: dict[str, Any], command: dict[str, Any]) -> dict[str, float]:
         self.calls += 1
         tick = self.calls
+        if self.end is not None:
+            raise EndTrial(self.end)
+        plan = self.boundary
+        if plan is not None and plan.boundary is not None:
+            try:
+                position = base_position(sensors)
+            except PositionError as exc:
+                self.position_failure = (tick, exc)
+                raise
+            edge = crossed_edge(plan.boundary, self._previous or position, position, plan.exit)
+            if edge is not None:
+                self.end = EndRequest(end_word(edge, plan.exit), tick)
+                raise EndTrial(self.end)
+            self._previous = position
         try:
             targets = _call_robot(
                 self._name,
@@ -735,7 +774,7 @@ class _TrialState:
             TrialEnd.EXECUTION_ERROR,
             loop.steps,
             loop.recorder.calls,
-            None,
+            loop.recorder.end,
             str(self.error),
         )
 
@@ -938,8 +977,9 @@ def _run_closed_loop(
     observations. An execution error is kept on ``state.error``, so the run folder is
     still written and the trial is recorded as ERROR.
 
-    ``classify_run`` is called with ``planned_steps``, ``control_calls`` and ``raised`` only:
-    the keywords livingproof-sim 4 and its next major both accept.
+    When the boundary check ended the trial, the simulator must return the observations up to
+    the ending call; ``classify_run`` checks that and the trial is ``ended-early``, recorded with
+    that end's word.
     """
     raised: BaseException | None = None
     observations: Any = None
@@ -954,17 +994,34 @@ def _run_closed_loop(
         problem.__cause__ = raised
         state.fail(problem)
         return _observation_list(observations)
+    if loop.recorder.position_failure is not None:
+        tick, cause = loop.recorder.position_failure
+        problem = VerificationExecutionError(
+            f"Simulator {sim_name!r} gave no position the boundary check can use on tick "
+            f"{tick}: {cause}"
+        )
+        problem.__cause__ = raised
+        state.fail(problem)
+        return _observation_list(observations)
     result = classify_run(
         planned_steps=loop.steps,
         control_calls=loop.recorder.calls,
+        ended=loop.recorder.end,
         raised=raised,
+        observations=len(observations) if _is_observation_list(observations) else None,
     )
-    if result.outcome is TrialEnd.COMPLETED:
+    if result.outcome in (TrialEnd.COMPLETED, TrialEnd.ENDED_EARLY):
         return observations
-    problem = _loop_execution_error(sim_name, loop, raised)
+    problem = _loop_execution_error(sim_name, loop, raised, result.error)
     problem.__cause__ = raised
     state.fail(problem)
     return _observation_list(observations)
+
+
+def _is_observation_list(observations: Any) -> bool:
+    return isinstance(observations, list) and all(
+        isinstance(item, SimulationObservation) for item in observations
+    )
 
 
 def _observation_list(observations: Any) -> list[SimulationObservation]:
@@ -980,11 +1037,22 @@ def _loop_execution_error(
     sim_name: str,
     loop: _ClosedLoop,
     raised: BaseException | None,
+    detail: str | None = None,
 ) -> VerificationExecutionError:
     """Build the execution-error for a closed loop.
 
     The simulator failed, it never called ``control``, or the call count was not the plan.
+    After the boundary check ended the trial, the message is the one ``classify_run`` gives.
     """
+    if loop.recorder.end is None and raised is None and loop.recorder.calls == loop.steps:
+        return VerificationExecutionError(
+            f"Simulator {sim_name!r} run_with_robot() failed: {detail or 'wrong observations'}"
+        )
+    if loop.recorder.end is not None:
+        return VerificationExecutionError(
+            f"Simulator {sim_name!r} run_with_robot() did not end the trial cleanly: "
+            f"{detail or 'the run did not end where the verifier ended it'}"
+        )
     if raised is not None:
         return VerificationExecutionError(
             f"Simulator {sim_name!r} run_with_robot() failed: {raised}"
@@ -1175,6 +1243,17 @@ TRIAL_PASS = "PASS"
 TRIAL_ERROR = "ERROR"
 
 
+def _trial_end(loop: _ClosedLoop | None, trial_error: Exception | None) -> str | None:
+    """The trial file's ``end``: the boundary end word, else ``time_limit``, for a closed loop.
+
+    A closed loop the boundary check ended records ``mission-done`` or ``left-world``; one
+    that ran its planned duration records ``time_limit``. Other trials record no ``end``.
+    """
+    if loop is None or trial_error is not None:
+        return None
+    return loop.recorder.end.reason if loop.recorder.end is not None else CLOSED_LOOP_END
+
+
 def _trial_evidence_bytes(
     observations: list[SimulationObservation], *, end: str | None = None
 ) -> bytes:
@@ -1327,22 +1406,43 @@ def _record_media(
         )
 
 
+def _check(schema: str, record: dict[str, Any]) -> None:
+    try:
+        check_record(schema, record)
+    except RecordSchemaError as exc:
+        raise VerificationExecutionError(f"Cannot record {exc.schema}: {exc}") from exc
+
+
+def _record_boundary_check(writer: RunWriter, scratch: Path, plan: BoundaryPlan) -> None:
+    """List how the boundary check applied as ``boundary-check.json`` (role ``x-boundary-check``).
+
+    ``{"status", "reason"}``: ``checked``; ``undeclared`` (the run is INCONCLUSIVE) with why; or
+    ``not-applicable`` with why (no world, or an open-loop trial). It never names an edge.
+    """
+    record = plan.record()
+    _check(BOUNDARY_CHECK_SCHEMA, record)
+    path = scratch / BOUNDARY_CHECK_FILE
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    _add(writer, path, ROLE_BOUNDARY_CHECK, dest=BOUNDARY_CHECK_FILE)
+
+
 def _record_stop(writer: RunWriter, scratch: Path, result: RunResult) -> None:
     """Write the execution error as ``stop.json`` in the run folder.
 
     The record is ``{"outcome", "planned_steps", "control_calls", "end", "error"}``, built
-    here from livingproof-sim's ``RunResult`` fields rather than its ``to_record()``, so the
-    file is the same with any livingproof-sim major. Only an execution error is recorded,
-    so ``end`` is null. ``run.json`` gains one artifact with role ``stop-record`` and no new
-    field.
+    here from livingproof-sim's ``RunResult`` fields and checked against
+    ``schemas/stop-record.schema.json``, which refuses unknown keys. Only an execution error is
+    recorded. ``end`` is the verifier's boundary end when it had ended the trial, else null.
+    ``run.json`` gains one artifact with role ``stop-record`` and no new field.
     """
     record = {
         "outcome": str(result.outcome),
         "planned_steps": result.planned_steps,
         "control_calls": result.control_calls,
-        "end": None,
+        "end": result.end.to_record() if result.end is not None else None,
         "error": result.error,
     }
+    _check(STOP_RECORD_SCHEMA, record)
     path = scratch / STOP_RECORD_FILE
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     _add(writer, path, ROLE_STOP_RECORD, dest=STOP_RECORD_FILE)
@@ -1521,6 +1621,17 @@ def run_verification(
     )
     if loop is not None:
         setup_config = {**setup_config, "robot_model": loop.robot_model}
+    boundary_plan = (
+        plan_boundary(
+            setup_config.get("world"),
+            closed_loop=loop is not None,
+            exit=resolved_scenario.exit if resolved_scenario is not None else None,
+        )
+        if sim_name is not None
+        else None
+    )
+    if loop is not None:
+        loop.recorder.boundary = boundary_plan
     if sim_name is not None and not isinstance(manifest_doc, dict):
         raise VerificationExecutionError(
             "Evidence manifest must be a JSON object so the driven trial can be recorded."
@@ -1567,7 +1678,7 @@ def run_verification(
                 manifest_path,
                 trial_name,
                 sim_observations,
-                end=(CLOSED_LOOP_END if loop is not None and trial_error is None else None),
+                end=_trial_end(loop, trial_error),
                 outcome=state.outcome(loop),
             )
         if robot_observations:
@@ -1602,6 +1713,8 @@ def run_verification(
         if media_scratch is not None:
             media_scratch.cleanup()
 
+        if boundary_plan is not None:
+            _record_boundary_check(writer, scratch, boundary_plan)
         if trial_error is not None:
             # The trial is recorded as ERROR with the error in stop.json. Nothing is graded.
             _record_stop(writer, scratch, state.error_result(loop))
@@ -1743,6 +1856,9 @@ def run_verification(
         completed_at = _utc_now()
         if trial_error is not None:
             overall_verdict = "INCONCLUSIVE"
+        elif boundary_plan is not None and boundary_plan.status == UNDECLARED:
+            # The world declares no boundaries the trial could be locked to: never PASS.
+            overall_verdict = _aggregate_verdict([*verdicts, "INCONCLUSIVE"])
         else:
             overall_verdict = _aggregate_verdict(verdicts)
 

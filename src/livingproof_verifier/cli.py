@@ -47,8 +47,15 @@ With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the option
 trial.command (a JSON object) close the control loop when the simulator has
 run_with_robot and the robot has model() and control(): the simulator is given the
 robot and calls its control() every control period. Otherwise nothing changes.
-The recorded manifest's trial.outcome is PASS for a completed loop and ERROR for
-an execution error. An open-loop simulator trial (no closed loop) is PASS when run()
+A world document that declares boundaries locks the closed loop to that region: once
+base_pose.position is no longer strictly inside it, the verifier ends the trial with
+EndTrial and the trial file's end is mission-done (the scenario's exit edge) or
+left-world (any other edge), instead of time_limit. boundary-check.json (role
+x-boundary-check) records checked, undeclared (the world document declares no
+boundaries: the verdict is INCONCLUSIVE unless an evaluator fails) or not-applicable
+(no world, a world without a document, or an open loop).
+The recorded manifest's trial.outcome is PASS for a completed or ended loop and ERROR
+for an execution error. An open-loop simulator trial (no closed loop) is PASS when run()
 returns. trial.outcome is how the trial executed, not the grade: the run.json verdict
 is the overall result. A simulator trial that started (run or run_with_robot was
 called) and then failed (run or control() raising or timing out, a wrong control()

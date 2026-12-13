@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Living-Proof-Labs/livingproof-verifier/schemas/stop-record.schema.json",
+  "title": "livingproof-verifier stop.json (role stop-record)",
+  "description": "The execution error of a simulator trial that started and could not run as planned. Unknown keys are refused.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "outcome",
+    "planned_steps",
+    "control_calls",
+    "end",
+    "error"
+  ],
+  "properties": {
+    "outcome": {
+      "const": "execution-error"
+    },
+    "planned_steps": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "control_calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "end": {
+      "description": "The verifier's end of the trial (mission-done or left-world and its tick) when it ended the trial early before the error was found, else null.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reason",
+            "tick",
+            "detail"
+          ],
+          "properties": {
+            "reason": {
+              "enum": [
+                "mission-done",
+                "left-world"
+              ]
+            },
+            "tick": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "detail": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
