@@ -139,3 +139,33 @@ def test_the_staged_world_is_a_byte_copy_of_the_given_document(tmp_path):
     assert (tmp_path / stage.WORLD).read_bytes() == WORLD.read_bytes()
     config = json.loads(config_path.read_text(encoding="utf-8"))
     assert config["trial"]["world"] == {"document": stage.WORLD}
+
+
+def test_the_bounded_world_run_records_a_checked_boundary_check(tmp_path, monkeypatch):
+    run_json = _run(tmp_path, monkeypatch)
+    found = checker.check_run(
+        run_json, simulator="mock", expect_end="time_limit", expect_boundary_check="checked"
+    )
+    assert found["boundary_check"] == "checked"
+
+
+def test_a_world_without_boundaries_does_not_show_a_checked_boundary_check(tmp_path, monkeypatch):
+    def unbounded(config):
+        world = tmp_path / "inputs" / stage.WORLD
+        document = json.loads(world.read_text(encoding="utf-8"))
+        del document["boundaries"]
+        world.write_text(json.dumps(document), encoding="utf-8")
+
+    run_json = _run(tmp_path, monkeypatch, unbounded)
+    checker.check_run(run_json, simulator="mock", expect_end="time_limit")
+    with pytest.raises(checker.SimEvidenceError):
+        checker.check_run(run_json, simulator="mock", expect_boundary_check="checked")
+
+
+def test_a_boundary_check_file_that_does_not_match_its_listed_sha256_fails(tmp_path, monkeypatch):
+    run_json = _run(tmp_path, monkeypatch)
+    (run_json.parent / "boundary-check.json").write_text(
+        json.dumps({"status": "checked", "reason": None, "x": 1}), encoding="utf-8"
+    )
+    with pytest.raises(checker.SimEvidenceError):
+        checker.check_run(run_json, simulator="mock", expect_boundary_check="checked")

@@ -44,6 +44,7 @@ class ResolvedScenario:
     command: dict[str, Any]
     time_limit_s: float | None
     world: dict[str, str]
+    exit: str | None = None
 
     def record(self) -> dict[str, Any]:
         """The fields the run's evidence manifest gains: ``scenario``, ``parameters``, ``world``.
@@ -175,4 +176,12 @@ def resolve_scenario(
             "version": document["content_version"],
             "sha256": world["sha256"],
         },
+        exit=_exit_place(spec),
     )
+
+
+def _exit_place(spec: dict[str, Any]) -> str | None:
+    """The spec's ``places.exit``: the world place, and boundary edge, that ends the trial."""
+    places = spec.get("places")
+    exit = places.get("exit") if isinstance(places, dict) else None
+    return exit if isinstance(exit, str) and exit else None

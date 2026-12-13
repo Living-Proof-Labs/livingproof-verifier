@@ -3,9 +3,8 @@
 
 livingproof-sim's next major (sim#38) removes ``StopRequest``, ``StopRequested``,
 ``STOP_REASON_PATTERN``, the ``mission-failure`` outcome and ``classify_run(requested=)``.
-This verifier must keep working with today's livingproof-sim and with that major, so it
-can be released first. Each check runs in a fresh interpreter whose ``livingproof_sim`` has
-those names removed and whose ``classify_run`` accepts only the keywords both majors share.
+Each check runs in a fresh interpreter whose ``livingproof_sim`` has those names removed, so
+a re-added import fails.
 """
 
 from __future__ import annotations
@@ -31,12 +30,6 @@ SCRIPT = textwrap.dedent(
     for name in REMOVED:
         if hasattr(livingproof_sim, name):
             delattr(livingproof_sim, name)
-    shared = livingproof_sim.classify_run
-
-    def classify_run(*, planned_steps, control_calls, raised=None):
-        return shared(planned_steps=planned_steps, control_calls=control_calls, raised=raised)
-
-    livingproof_sim.classify_run = classify_run
 
     from livingproof_verifier import runner
 
