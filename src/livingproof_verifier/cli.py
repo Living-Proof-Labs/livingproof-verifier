@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Click CLI for the livingproof verifier plugin (``livingproof verifier run``)."""
 
+import os
 from pathlib import Path
 
 import click
@@ -10,6 +11,7 @@ from .runner import (
     DEFAULT_ROBOT_CALL_TIMEOUT_S,
     MAX_ROBOT_CALL_TIMEOUT_S,
     VerificationExecutionError,
+    provenance_value,
     run_verification,
 )
 
@@ -41,6 +43,12 @@ Inside a livingproof image, run.json also has provenance.image: {"version"} from
 LIVINGPROOF_IMAGE_VERSION, plus "ref" and "digest" when LIVINGPROOF_IMAGE_REF holds a
 digest-pinned reference (name:tag@sha256:...). Outside the image there is no
 provenance.image.
+
+\b
+provenance.commit and provenance.ci_run_url come from --commit and --ci-run-url
+(LIVINGPROOF_VERIFIER_COMMIT, LIVINGPROOF_VERIFIER_CI_RUN_URL), or else from the
+config's provenance block, or else are null. Values are stripped, and an empty or
+whitespace-only value at any level is unset, so the next level applies.
 
 \b
 With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the optional
@@ -202,6 +210,25 @@ def verify():
     "The simulator gets trial.media_dir, or a fresh directory when none is configured.",
 )
 @click.option(
+    "--commit",
+    envvar=ENV_PREFIX + "COMMIT",
+    show_envvar=True,
+    metavar="SHA",
+    help="Commit the run was made from, recorded as run.json provenance.commit. Overrides "
+    "the config's provenance.commit. Stripped; an empty or whitespace-only value is unset, so "
+    "the environment variable, then the config, applies.",
+)
+@click.option(
+    "--ci-run-url",
+    "ci_run_url",
+    envvar=ENV_PREFIX + "CI_RUN_URL",
+    show_envvar=True,
+    metavar="URL",
+    help="URL of the CI run, recorded as run.json provenance.ci_run_url. Overrides the "
+    "config's provenance.ci_run_url. Stripped; an empty or whitespace-only value is unset, so "
+    "the environment variable, then the config, applies.",
+)
+@click.option(
     "--result-file",
     "result_file",
     envvar=ENV_PREFIX + "RESULT_FILE",
@@ -219,6 +246,8 @@ def run_command(
     robot_timeout_s: float,
     sim: str | None,
     media: bool,
+    commit: str | None,
+    ci_run_url: str | None,
     result_file: Path | None,
 ):
     """Run the configured trial and evaluators and write one run folder under --output.
@@ -237,6 +266,9 @@ def run_command(
             robot_timeout_s=robot_timeout_s,
             media=media,
             scenario=scenario,
+            # An empty or whitespace-only flag is unset, so its environment variable applies.
+            commit=provenance_value(commit, os.environ.get(ENV_PREFIX + "COMMIT")),
+            ci_run_url=provenance_value(ci_run_url, os.environ.get(ENV_PREFIX + "CI_RUN_URL")),
         )
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc
