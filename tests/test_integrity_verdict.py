@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A Run Integrity 2.0.0 result grades the run with its own test-system status.
+
+livingproof-evaluator-result/2.0.0 integrity payloads carry no robot verdict. Their judgement is
+integrity.run.test_system_status: COMPLETED is trusted, ERROR and INCONCLUSIVE are not. The run
+verdict folds it with the other evaluators: any FAIL is FAIL, else any INCONCLUSIVE is
+INCONCLUSIVE, else PASS.
+
+Fixtures in tests/fixtures/integrity are byte copies of real results:
+- run-integrity-3.0.10-g1-mujoco.json: Run Integrity 3.0.10's result in
+  verification-report-template run 49125347948 (artifact
+  livingproof-results-49125347948-1-g1-mujoco), which verifier 17.0.0 graded INCONCLUSIVE.
+- simulation-broken.json and all-not-applicable.json: livingproof-evaluator-run v3.0.10
+  (ad95dad) contract examples integrity/termination/simulation-broken and
+  integrity/all-not-applicable.
+"""
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from livingproof_verifier.cli import verify
+from livingproof_verifier.runner import CONFIG_FORMAT
+
+_FIXTURES = Path(__file__).parent / "fixtures" / "integrity"
+
+# Each fake evaluator writes the manifest's object under --key verbatim as its result.
+_FAKE = """
+import argparse, json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("manifest", type=Path)
+parser.add_argument("--key")
+parser.add_argument("--out", type=Path)
+args = parser.parse_args()
+data = json.loads(args.manifest.read_text(encoding="utf-8"))
+args.out.parent.mkdir(parents=True, exist_ok=True)
+args.out.write_text(json.dumps(data[args.key]), encoding="utf-8")
+""".strip()
+
+
+def _fixture(name: str) -> dict:
+    return json.loads((_FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _scenario(verdicts: list[str]) -> dict:
+    steps = [{"id": f"step-{i}", "verdict": v, "summary": "x"} for i, v in enumerate(verdicts)]
+    return {
+        "format": "livingproof-evaluator-result/1.1.0",
+        "evaluator": {"id": "livingproof-scenario", "version": "2.0.0"},
+        "scenario": {"trial_id": "g1-mujoco", "steps": steps},
+    }
+
+
+def _evaluator(eval_id: str, key: str, grading: str, fmt: str) -> dict:
+    return {
+        "id": eval_id,
+        "grading": grading,
+        "entrypoint": {"module": "fake_eval"},
+        "arguments": ["{evidence_manifest}", "--key", key, "--out", "{result}"],
+        "exit_codes": {"0": "result"},
+        "result": fmt,
+    }
+
+
+def _run(tmp_path: Path, monkeypatch, integrity: dict, scenario: dict | None = None) -> dict:
+    mods = tmp_path / "mods"
+    mods.mkdir()
+    (mods / "fake_eval.py").write_text(_FAKE, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(mods))
+    manifest = tmp_path / "evidence" / "manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        json.dumps({"integrity": integrity, "scenario": scenario}), encoding="utf-8"
+    )
+    evaluators = [
+        _evaluator(
+            "livingproof-run-integrity",
+            "integrity",
+            "none",
+            "livingproof-evaluator-result/2.0.0",
+        )
+    ]
+    if scenario is not None:
+        evaluators.append(
+            _evaluator(
+                "livingproof-scenario", "scenario", "robot", "livingproof-evaluator-result/1.1.0"
+            )
+        )
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": "g1-mujoco", "evidence_manifest": "evidence/manifest.json"},
+                "provenance": {"commit": "abc1234"},
+                "evaluators": evaluators,
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    res = CliRunner().invoke(verify, ["run", "--config", str(config), "--output", str(out)])
+    assert res.exit_code == 0, res.output
+    (run_json,) = out.glob("runs/*/run.json")
+    return json.loads(run_json.read_text(encoding="utf-8"))
+
+
+def _verdicts(doc: dict) -> dict[str, str]:
+    return {record["id"]: record["verdict"] for record in doc["evaluators"]}
+
+
+@pytest.mark.parametrize(
+    ("integrity_fixture", "scenario_steps", "integrity_verdict", "run_verdict"),
+    [
+        # The real G1 run: a trusted test system and four passing steps is a PASS.
+        ("run-integrity-3.0.10-g1-mujoco.json", ["PASS"] * 4, "PASS", "PASS"),
+        # A trusted test system does not hide a robot FAIL.
+        ("run-integrity-3.0.10-g1-mujoco.json", ["PASS", "FAIL"], "PASS", "FAIL"),
+        # A trusted test system does not lift an inconclusive step.
+        ("run-integrity-3.0.10-g1-mujoco.json", ["PASS", "INCONCLUSIVE"], "PASS", "INCONCLUSIVE"),
+        # ERROR (a test-system finding) is untrusted: never PASS ...
+        ("simulation-broken.json", ["PASS"] * 4, "INCONCLUSIVE", "INCONCLUSIVE"),
+        # ... and FAIL still outranks it.
+        ("simulation-broken.json", ["PASS", "FAIL"], "INCONCLUSIVE", "FAIL"),
+        # INCONCLUSIVE (no check applicable) judged nothing: never PASS.
+        ("all-not-applicable.json", ["PASS"] * 4, "INCONCLUSIVE", "INCONCLUSIVE"),
+        ("all-not-applicable.json", ["FAIL"], "INCONCLUSIVE", "FAIL"),
+    ],
+)
+def test_integrity_status_folds_into_the_run_verdict(
+    tmp_path, monkeypatch, integrity_fixture, scenario_steps, integrity_verdict, run_verdict
+):
+    doc = _run(tmp_path, monkeypatch, _fixture(integrity_fixture), _scenario(scenario_steps))
+    assert _verdicts(doc)["livingproof-run-integrity"] == integrity_verdict
+    assert doc["verdict"] == run_verdict
+
+
+def test_real_g1_integrity_result_alone_is_a_pass(tmp_path, monkeypatch):
+    doc = _run(tmp_path, monkeypatch, _fixture("run-integrity-3.0.10-g1-mujoco.json"))
+    assert doc["verdict"] == "PASS"
+    (record,) = doc["evaluators"]
+    assert record["version"] == "3.0.10"
+    assert record["result_format"] == "livingproof-evaluator-result/2.0.0"
+
+
+def _without(path: tuple[str, ...]):
+    def edit(result: dict) -> None:
+        target = result["integrity"]
+        for key in path[:-1]:
+            target = target[key]
+        del target[path[-1]]
+
+    return edit
+
+
+def _set(path: tuple, value):
+    def edit(result: dict) -> None:
+        target = result["integrity"]
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = value
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        _without(("run", "test_system_status")),
+        _set(("run", "test_system_status"), "completed"),
+        _set(("run", "test_system_status"), "PASS"),
+        _without(("run", "success")),
+        _set(("run", "success"), False),
+        _set(("run", "success"), "true"),
+        _set(("run", "conclusion"), "INCONCLUSIVE"),
+        _set(("trials", 0, "test_system_status"), "ERROR"),
+        _set(("trials",), []),
+        _without(("trials",)),
+    ],
+    ids=[
+        "status-missing",
+        "status-lowercase",
+        "status-unknown",
+        "success-missing",
+        "success-false",
+        "success-not-boolean",
+        "conclusion-present",
+        "trial-error",
+        "no-trials",
+        "trials-missing",
+    ],
+)
+def test_an_untrusted_or_incomplete_integrity_run_is_never_a_pass(tmp_path, monkeypatch, edit):
+    result = copy.deepcopy(_fixture("run-integrity-3.0.10-g1-mujoco.json"))
+    edit(result)
+    doc = _run(tmp_path, monkeypatch, result, _scenario(["PASS"] * 4))
+    assert _verdicts(doc)["livingproof-run-integrity"] == "INCONCLUSIVE"
+    assert doc["verdict"] == "INCONCLUSIVE"

@@ -1,0 +1,82 @@
+{
+  "format": "livingproof-evaluator-result/2.0.0",
+  "evaluator": {
+    "id": "livingproof-run-integrity",
+    "version": "1.0.0",
+    "execution": "deterministic",
+    "display_name": "Run Integrity",
+    "publisher": "Living Proof Labs",
+    "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><rect width=\"16\" height=\"16\" fill=\"none\"/></svg>"
+  },
+  "inputs": [
+    {
+      "role": "manifest",
+      "uri": "manifest.json",
+      "sha256": "2b6ee2bd1092dd7e3c444f931fa426878b8a20fe74ce5767f554717a1f1a81b3"
+    },
+    {
+      "role": "lock",
+      "uri": "verification.lock.json",
+      "sha256": "4beaa5bd5b7637eec3647984340420f3a294618ed9db1417cdc9ace154bf36cb"
+    },
+    {
+      "role": "trials",
+      "uri": "trials.json",
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "role": "evidence",
+      "uri": "evidence.json",
+      "sha256": "e52b085821f8fe13ae177df0a687d0b96c999ddc2db0050c82d29902014e9e7b"
+    }
+  ],
+  "timestamps": {
+    "started_at": "2026-11-18T08:20:01Z",
+    "completed_at": "2026-11-18T08:20:02Z"
+  },
+  "integrity": {
+    "run": {
+      "id": "example-completeness-preconditions-unmet",
+      "test_system_status": "INCONCLUSIVE",
+      "conclusion": "INCONCLUSIVE",
+      "success": false
+    },
+    "trials": [
+      {
+        "id": "trial-01",
+        "test_system_status": "COMPLETED",
+        "success": true,
+        "percentage": 100
+      },
+      {
+        "id": "trial-02",
+        "test_system_status": "COMPLETED",
+        "success": true,
+        "percentage": 100
+      },
+      {
+        "id": "trial-03",
+        "test_system_status": "COMPLETED",
+        "success": true,
+        "percentage": 100
+      }
+    ],
+    "checks": [
+      {
+        "id": "completeness",
+        "version": "1.1.0",
+        "applicable": false,
+        "success": true,
+        "findings": []
+      },
+      {
+        "id": "plan-conformance",
+        "version": "1.2.0",
+        "applicable": false,
+        "success": true,
+        "findings": [],
+        "not_checked": []
+      }
+    ]
+  }
+}
