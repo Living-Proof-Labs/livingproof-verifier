@@ -109,12 +109,12 @@ jobs:
     name: system-test (verifier candidate)
     needs: [package-candidate]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@8c33a7974d6ddfff5117b1efe127df5ee7bbac42 # v7.0.0
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@66dee0105b8c3771986cff7756ff4edf3713a8ee # v12.1.0
     permissions:
       contents: read
       actions: read
     with:
-      image-ref: ghcr.io/living-proof-labs/livingproof:7.0.0@sha256:39bcb86b03ccbf8291254e01e8bc3e9715f7ba28eb0037928318ae0817f0e5cc
+      image-ref: ghcr.io/living-proof-labs/livingproof:12.1.0@sha256:236e5ffb493d6718400a9752ab362ad6a93a1791173eb75672c6866abf027367
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate
@@ -142,6 +142,7 @@ jobs:
           uv sync --locked --no-python-downloads
           uv run --locked --no-sync --no-python-downloads python tools/check_system_sim.py \
             --simulator mock --world-id hallway-open \
+            --image-version 12.1.0 \
             --artifact-prefix verifier-candidate-results \
             --case pass=PASS --case fail=FAIL --case advisory=INCONCLUSIVE \
             --summary "$GITHUB_STEP_SUMMARY" system-test-results

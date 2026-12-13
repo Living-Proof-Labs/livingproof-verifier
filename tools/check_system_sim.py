@@ -2,7 +2,7 @@
 """Require that every system-test run used the mock simulator (#33).
 
 ``check_system_sim.py RESULTS_DIR... [--simulator mock] [--world-id ID]
-[--artifact-prefix PREFIX --case NAME=VERDICT...] [--summary FILE]`` finds each
+[--image-version VERSION] [--artifact-prefix PREFIX --case NAME=VERDICT...] [--summary FILE]`` finds each
 ``run.json`` under the downloaded system-test results and exits 1, naming what is
 missing, unless each run shows the simulator was involved:
 
@@ -11,15 +11,17 @@ missing, unless each run shows the simulator was involved:
 - an ``observation`` artifact sits at ``trials/<trial>/observation/sim-observations.mcap``,
   on disk, with the listed sha256;
 - that MCAP holds ``/sim/observation`` messages, and, with ``--world-id``, the first one
-  carries that world id (the mock simulator echoes the world it was set up with).
+  carries that world id (the mock simulator echoes the world it was set up with);
+- with ``--image-version``, ``provenance.image`` records that image version, and any
+  recorded ``ref`` is digest-pinned with its ``sha256:...`` part as ``digest`` (verifier#64).
 
 With ``--case``, each case's results must be in exactly one downloaded artifact folder
 ``<PREFIX>-<NAME>-<run_id>-<attempt>`` holding exactly one ``run.json`` whose verdict is
 ``VERDICT``. A missing, extra or unknown case, or a verdict from the wrong case, fails.
 
 On success it prints, and appends to ``--summary``, one Markdown line per run with the
-simulator name, version and entry point, the sim artifact path and sha256, and the
-message count.
+simulator name, version and entry point, the sim artifact path and sha256, the
+message count and, with ``--image-version``, the recorded image version and ref.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from typing import Any
 
 SIM_FILE = "sim-observations.mcap"
 SIM_TOPIC = "/sim/observation"
+IMAGE_REF = re.compile(r"[^@\s]+@(?P<digest>sha256:[0-9a-f]{64})")
 
 
 class SimEvidenceError(Exception):
@@ -59,8 +62,40 @@ def _sim_messages(path: Path) -> list[dict[str, Any]]:
         ]
 
 
+def check_image(run_json: Path, provenance: Any, image_version: str) -> dict[str, Any]:
+    """Return ``provenance.image`` if it records ``image_version``, or raise ``SimEvidenceError``.
+
+    A recorded ``ref`` must be digest-pinned and its ``sha256:...`` part must be the recorded
+    ``digest``. The shared system test runs a candidate in an image it builds in the job,
+    which has no digest, so there the image records its version and no reference.
+    """
+    image = provenance.get("image") if isinstance(provenance, dict) else None
+    if not isinstance(image, dict):
+        raise SimEvidenceError(f"{run_json}: no provenance.image, so the image is not recorded")
+    if image.get("version") != image_version:
+        raise SimEvidenceError(
+            f"{run_json}: provenance.image.version is {image.get('version')!r}, "
+            f"expected {image_version!r}"
+        )
+    ref = image.get("ref")
+    if ref is not None:
+        match = IMAGE_REF.fullmatch(ref) if isinstance(ref, str) else None
+        if match is None or image.get("digest") != match.group("digest"):
+            raise SimEvidenceError(
+                f"{run_json}: provenance.image.ref {ref!r} and digest "
+                f"{image.get('digest')!r} do not agree"
+            )
+    elif "digest" in image:
+        raise SimEvidenceError(f"{run_json}: provenance.image has a digest but no ref")
+    return {"version": image["version"], "ref": ref, "digest": image.get("digest")}
+
+
 def check_run(
-    run_json: Path, *, simulator: str = "mock", world_id: str | None = None
+    run_json: Path,
+    *,
+    simulator: str = "mock",
+    world_id: str | None = None,
+    image_version: str | None = None,
 ) -> dict[str, Any]:
     """Return what the run recorded about its simulator, or raise ``SimEvidenceError``."""
     try:
@@ -120,8 +155,11 @@ def check_run(
                 f"expected {world_id!r}"
             )
 
+    image = check_image(run_json, provenance, image_version) if image_version is not None else None
+
     return {
         "run": run_json,
+        "image": image,
         "name": recorded["name"],
         "distribution": recorded.get("distribution"),
         "version": recorded["version"],
@@ -137,12 +175,16 @@ def check_results(
     *,
     simulator: str = "mock",
     world_id: str | None = None,
+    image_version: str | None = None,
 ) -> list[dict[str, Any]]:
     """Check every ``run.json`` under ``roots``; there must be at least one."""
     runs = sorted(path for root in roots for path in Path(root).rglob("run.json"))
     if not runs:
         raise SimEvidenceError("no run.json found in the system-test results")
-    return [check_run(path, simulator=simulator, world_id=world_id) for path in runs]
+    return [
+        check_run(path, simulator=simulator, world_id=world_id, image_version=image_version)
+        for path in runs
+    ]
 
 
 def check_cases(
@@ -152,6 +194,7 @@ def check_cases(
     cases: dict[str, str],
     simulator: str = "mock",
     world_id: str | None = None,
+    image_version: str | None = None,
 ) -> list[dict[str, Any]]:
     """Map each case's artifact folder to one ``run.json`` with that case's verdict."""
     folder = re.compile(rf"{re.escape(prefix)}-(?P<case>[A-Za-z0-9_]+)-\d+-\d+")
@@ -182,7 +225,9 @@ def check_cases(
             raise SimEvidenceError(
                 f"case {case!r}: run recorded {recorded!r}, expected {verdict!r}"
             )
-        item = check_run(runs[0], simulator=simulator, world_id=world_id)
+        item = check_run(
+            runs[0], simulator=simulator, world_id=world_id, image_version=image_version
+        )
         results.append({**item, "case": case, "verdict": recorded})
     return results
 
@@ -196,10 +241,15 @@ def _case(text: str) -> tuple[str, str]:
 
 def summary_line(found: dict[str, Any]) -> str:
     case = f"Case `{found['case']}` ({found['verdict']}): " if "case" in found else ""
+    image = found.get("image")
+    recorded = ""
+    if image:
+        ref = f" `{image['ref']}`" if image["ref"] else " (no reference)"
+        recorded = f", image `{image['version']}`{ref}"
     return (
         f"- {case}Simulator `{found['name']}` {found['distribution']} {found['version']}, "
         f"entry point `{found['entry_point']}`: `{found['path']}` "
-        f"sha256 `{found['sha256']}`, {found['messages']} `{SIM_TOPIC}` messages"
+        f"sha256 `{found['sha256']}`, {found['messages']} `{SIM_TOPIC}` messages{recorded}"
     )
 
 
@@ -208,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("roots", nargs="+", type=Path)
     parser.add_argument("--simulator", default="mock")
     parser.add_argument("--world-id")
+    parser.add_argument("--image-version")
     parser.add_argument("--artifact-prefix")
     parser.add_argument("--case", type=_case, action="append", default=[])
     parser.add_argument("--summary", type=Path)
@@ -222,9 +273,15 @@ def main(argv: list[str] | None = None) -> int:
                 cases=dict(args.case),
                 simulator=args.simulator,
                 world_id=args.world_id,
+                image_version=args.image_version,
             )
         else:
-            found = check_results(args.roots, simulator=args.simulator, world_id=args.world_id)
+            found = check_results(
+                args.roots,
+                simulator=args.simulator,
+                world_id=args.world_id,
+                image_version=args.image_version,
+            )
     except SimEvidenceError as exc:
         print(f"System test simulator check failed: {exc}", file=sys.stderr)
         return 1
