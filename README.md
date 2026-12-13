@@ -64,6 +64,8 @@ uv run python tools/check_system_sim.py --simulator mock --world-id hallway-open
   --case pass=PASS --case fail=FAIL --case advisory=INCONCLUSIVE system-test-results
 ```
 
+The `system-test-bounded` job is a second run of the shared workflow, in a closed loop on a bounded world (verifier#73). `system-test-inputs` stages, with `tools/stage_system_test_inputs.py`, a config whose trial has `duration_s` and whose world is the released hallway-open 0.2.0 document (`tests/fixtures/scenario/hallway-open.json`, a byte copy), and uploads it as the inputs artifact; the tool refuses a world with no `boundaries`. The job runs one case with the mock robot and simulator and the verdict `PASS`. `system-test-bounded-evidence` then runs `tools/check_system_sim.py --expect-end time_limit`, which also needs the trial file to be the closed-loop record `{"end", "observations"}` with that end word, so an open-loop trial fails. It does not check that a boundary was crossed: the mock simulator's base stays at the origin, so the trial runs to its time limit.
+
 ## Scope
 
 Run a configured robot trial, call its declared evaluators, and write each run as a results run folder (`run.json` plus its files). No rendering, history, or CI integration.

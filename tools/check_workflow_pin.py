@@ -2,7 +2,8 @@
 """Check that the shared system-test.yml pin and its comment agree (#33).
 
 ``verify.yml`` pins ``Living-Proof-Labs/livingproof/.github/workflows/system-test.yml`` to a
-full SHA followed by a comment. The comment must name what that SHA is:
+full SHA followed by a comment, in each job that calls it. Every pin's comment must name what
+that SHA is:
 
 - ``# vX.Y.Z``: a livingproof release at or after v4.8.3, the first whose system-test.yml
   works for an external caller (livingproof PR 308). The tag must be recorded in
@@ -40,29 +41,42 @@ RELEASED_PINS = {
     "v4.8.3": "eeba94c8e942e598d8068298e3e3aa099e013594",
     "v7.0.0": "8c33a7974d6ddfff5117b1efe127df5ee7bbac42",
     "v12.1.0": "66dee0105b8c3771986cff7756ff4edf3713a8ee",
+    "v13.0.0": "a92f3af2d40b98b1242aec4799b561e0cd83a4d2",
 }
 
 Resolver = Callable[[str], str]
 
 
-def pin_line(text: str) -> tuple[str, str, str]:
-    """Return ``(sha, comment, job_text)`` for the single system-test.yml pin."""
+def pin_lines(text: str) -> list[tuple[str, str, str]]:
+    """Return ``(sha, comment, job_text)`` for each system-test.yml pin, in file order."""
     found = list(re.finditer(rf"^    uses: {re.escape(SYSTEM_TEST)}@(.+)$", text, re.MULTILINE))
-    if len(found) != 1:
-        raise ValueError(f"expected one {SYSTEM_TEST} pin, found {len(found)}")
-    ref, _, comment = found[0].group(1).partition(" # ")
-    heads = list(re.finditer(r"^  \S", text[: found[0].start()], re.MULTILINE))
-    start = heads[-1].start() if heads else 0
-    end = re.search(r"^  \S", text[found[0].end() :], re.MULTILINE)
-    job = text[start : found[0].end() + (end.start() if end else len(text))]
-    return ref.strip(), comment.strip(), job
+    if not found:
+        raise ValueError(f"expected a {SYSTEM_TEST} pin, found none")
+    pins = []
+    for match in found:
+        ref, _, comment = match.group(1).partition(" # ")
+        heads = list(re.finditer(r"^  \S", text[: match.start()], re.MULTILINE))
+        start = heads[-1].start() if heads else 0
+        end = re.search(r"^  \S", text[match.end() :], re.MULTILINE)
+        job = text[start : match.end() + (end.start() if end else len(text))]
+        pins.append((ref.strip(), comment.strip(), job))
+    return pins
 
 
 def pin_problems(text: str, resolve: Resolver | None = None) -> list[str]:
+    """The problems of every system-test.yml pin in ``text``; each caller is checked."""
     try:
-        sha, comment, job = pin_line(text)
+        pins = pin_lines(text)
     except ValueError as exc:
         return [str(exc)]
+    return [
+        problem
+        for sha, comment, job in pins
+        for problem in _pin_problems(sha, comment, job, resolve)
+    ]
+
+
+def _pin_problems(sha: str, comment: str, job: str, resolve: Resolver | None) -> list[str]:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         return [f"system-test.yml is pinned to {sha!r}, not a full SHA"]
     release = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", comment)
@@ -126,8 +140,8 @@ def main(argv: list[str] | None = None) -> int:
     for problem in problems:
         print(f"system-test.yml pin: {problem}", file=sys.stderr)
     if not problems:
-        sha, comment, _ = pin_line(text)
-        print(f"system-test.yml pin {sha} # {comment} agrees")
+        for sha, comment, _ in pin_lines(text):
+            print(f"system-test.yml pin {sha} # {comment} agrees")
     return 1 if problems else 0
 
 
