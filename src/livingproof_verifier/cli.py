@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Click CLI for the livingproof verifier plugin (``livingproof verifier run``)."""
 
+import os
 from pathlib import Path
 
 import click
@@ -10,6 +11,7 @@ from .runner import (
     DEFAULT_ROBOT_CALL_TIMEOUT_S,
     MAX_ROBOT_CALL_TIMEOUT_S,
     VerificationExecutionError,
+    provenance_value,
     run_verification,
 )
 
@@ -45,7 +47,8 @@ provenance.image.
 \b
 provenance.commit and provenance.ci_run_url come from --commit and --ci-run-url
 (LIVINGPROOF_VERIFIER_COMMIT, LIVINGPROOF_VERIFIER_CI_RUN_URL), or else from the
-config's provenance block, or else are null. An empty value is unset.
+config's provenance block, or else are null. Values are stripped, and an empty or
+whitespace-only value at any level is unset, so the next level applies.
 
 \b
 With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the optional
@@ -212,7 +215,8 @@ def verify():
     show_envvar=True,
     metavar="SHA",
     help="Commit the run was made from, recorded as run.json provenance.commit. Overrides "
-    "the config's provenance.commit; an empty value is unset, so the config applies.",
+    "the config's provenance.commit. Stripped; an empty or whitespace-only value is unset, so "
+    "the environment variable, then the config, applies.",
 )
 @click.option(
     "--ci-run-url",
@@ -221,7 +225,8 @@ def verify():
     show_envvar=True,
     metavar="URL",
     help="URL of the CI run, recorded as run.json provenance.ci_run_url. Overrides the "
-    "config's provenance.ci_run_url; an empty value is unset, so the config applies.",
+    "config's provenance.ci_run_url. Stripped; an empty or whitespace-only value is unset, so "
+    "the environment variable, then the config, applies.",
 )
 @click.option(
     "--result-file",
@@ -261,8 +266,9 @@ def run_command(
             robot_timeout_s=robot_timeout_s,
             media=media,
             scenario=scenario,
-            commit=commit,
-            ci_run_url=ci_run_url,
+            # An empty or whitespace-only flag is unset, so its environment variable applies.
+            commit=provenance_value(commit, os.environ.get(ENV_PREFIX + "COMMIT")),
+            ci_run_url=provenance_value(ci_run_url, os.environ.get(ENV_PREFIX + "CI_RUN_URL")),
         )
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc

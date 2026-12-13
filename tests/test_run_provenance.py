@@ -154,3 +154,55 @@ def test_only_one_option_leaves_the_other_from_the_config(tmp_path, monkeypatch)
     provenance = _provenance(args, out, ["--commit", SHA])
     assert provenance["commit"] == SHA
     assert provenance["ci_run_url"] == CONFIG_URL
+
+
+def test_an_empty_flag_is_unset_so_its_environment_variable_applies(tmp_path, monkeypatch):
+    """Vera's L1: an empty --commit / --ci-run-url must not hide the environment variable."""
+    args, out = _setup(
+        tmp_path, monkeypatch, provenance={"commit": CONFIG_SHA, "ci_run_url": CONFIG_URL}
+    )
+    provenance = _provenance(
+        args,
+        out,
+        ["--commit", "", "--ci-run-url", ""],
+        env={"LIVINGPROOF_VERIFIER_COMMIT": SHA, "LIVINGPROOF_VERIFIER_CI_RUN_URL": URL},
+    )
+    assert provenance["commit"] == SHA
+    assert provenance["ci_run_url"] == URL
+
+
+@pytest.mark.parametrize("blank", ["", " ", "\t\n "])
+def test_an_empty_or_whitespace_config_value_is_recorded_as_null(tmp_path, monkeypatch, blank):
+    """Vera's L2: a configured provenance value that is empty or whitespace-only is unset."""
+    args, out = _setup(tmp_path, monkeypatch, provenance={"commit": blank, "ci_run_url": blank})
+    provenance = _provenance(args, out)
+    assert provenance["commit"] is None
+    assert provenance["ci_run_url"] is None
+
+
+@pytest.mark.parametrize(
+    ("extra", "env"),
+    [
+        (("--commit", "  ", "--ci-run-url", "\t"), None),
+        ((), {"LIVINGPROOF_VERIFIER_COMMIT": "  ", "LIVINGPROOF_VERIFIER_CI_RUN_URL": "\t"}),
+    ],
+)
+def test_a_whitespace_only_value_falls_through_and_set_values_are_stripped(
+    tmp_path, monkeypatch, extra, env
+):
+    """Vera's L3: whitespace-only is unset at every level; a set value is recorded stripped."""
+    args, out = _setup(
+        tmp_path,
+        monkeypatch,
+        provenance={"commit": f" {CONFIG_SHA}\n", "ci_run_url": f"\t{CONFIG_URL} "},
+    )
+    provenance = _provenance(args, out, extra, env=env)
+    assert provenance["commit"] == CONFIG_SHA
+    assert provenance["ci_run_url"] == CONFIG_URL
+
+
+def test_a_set_flag_is_recorded_stripped(tmp_path, monkeypatch):
+    args, out = _setup(tmp_path, monkeypatch)
+    provenance = _provenance(args, out, ["--commit", f" {SHA}\n", "--ci-run-url", f"\t{URL} "])
+    assert provenance["commit"] == SHA
+    assert provenance["ci_run_url"] == URL

@@ -114,6 +114,24 @@ class RunOutcome:
     result: dict[str, Any]
 
 
+def provenance_value(*candidates: object) -> object:
+    """The first set value, stripped, for provenance.commit or provenance.ci_run_url.
+
+    One rule at every level (flag, environment variable, config): a string is stripped,
+    and an empty or whitespace-only one is unset, so the next level applies. None is
+    unset. A value that is not a string is returned unchanged. With nothing set, None.
+    """
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        if isinstance(candidate, str):
+            candidate = candidate.strip()
+            if not candidate:
+                continue
+        return candidate
+    return None
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -1566,9 +1584,10 @@ def run_verification(
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
 
-    ``commit`` and ``ci_run_url``, when non-empty, are recorded as ``provenance.commit`` and
-    ``provenance.ci_run_url`` and override the config's ``provenance`` block. ``None`` or an
-    empty string leaves the configured value (or null).
+    ``commit`` and ``ci_run_url``, when set, are recorded stripped as ``provenance.commit`` and
+    ``provenance.ci_run_url`` and override the config's ``provenance`` block. ``None``, an empty
+    or a whitespace-only string is unset and leaves the configured value; a configured value
+    that is empty or whitespace-only is unset too, so the field is null.
 
     ``media`` (on by default) asks the simulator for trial media such as a screencast:
     its setup config gets ``media_dir``, the configured ``trial.media_dir`` or else a fresh
@@ -1990,9 +2009,9 @@ def run_verification(
             "verifier_version": __version__,
             "config_ref": config_file.name,
             "config_sha256": _sha256_file(config_file),
-            "commit": commit or provenance_cfg.get("commit"),
+            "commit": provenance_value(commit, provenance_cfg.get("commit")),
             "completed_at": completed_at,
-            "ci_run_url": ci_run_url or provenance_cfg.get("ci_run_url"),
+            "ci_run_url": provenance_value(ci_run_url, provenance_cfg.get("ci_run_url")),
         }
         image = image_provenance()
         if image is not None:
