@@ -43,6 +43,11 @@ digest-pinned reference (name:tag@sha256:...). Outside the image there is no
 provenance.image.
 
 \b
+provenance.commit and provenance.ci_run_url come from --commit and --ci-run-url
+(LIVINGPROOF_VERIFIER_COMMIT, LIVINGPROOF_VERIFIER_CI_RUN_URL), or else from the
+config's provenance block, or else are null. An empty value is unset.
+
+\b
 With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the optional
 trial.command (a JSON object) close the control loop when the simulator has
 run_with_robot and the robot has model() and control(): the simulator is given the
@@ -202,6 +207,23 @@ def verify():
     "The simulator gets trial.media_dir, or a fresh directory when none is configured.",
 )
 @click.option(
+    "--commit",
+    envvar=ENV_PREFIX + "COMMIT",
+    show_envvar=True,
+    metavar="SHA",
+    help="Commit the run was made from, recorded as run.json provenance.commit. Overrides "
+    "the config's provenance.commit; an empty value is unset, so the config applies.",
+)
+@click.option(
+    "--ci-run-url",
+    "ci_run_url",
+    envvar=ENV_PREFIX + "CI_RUN_URL",
+    show_envvar=True,
+    metavar="URL",
+    help="URL of the CI run, recorded as run.json provenance.ci_run_url. Overrides the "
+    "config's provenance.ci_run_url; an empty value is unset, so the config applies.",
+)
+@click.option(
     "--result-file",
     "result_file",
     envvar=ENV_PREFIX + "RESULT_FILE",
@@ -219,6 +241,8 @@ def run_command(
     robot_timeout_s: float,
     sim: str | None,
     media: bool,
+    commit: str | None,
+    ci_run_url: str | None,
     result_file: Path | None,
 ):
     """Run the configured trial and evaluators and write one run folder under --output.
@@ -237,6 +261,8 @@ def run_command(
             robot_timeout_s=robot_timeout_s,
             media=media,
             scenario=scenario,
+            commit=commit,
+            ci_run_url=ci_run_url,
         )
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc

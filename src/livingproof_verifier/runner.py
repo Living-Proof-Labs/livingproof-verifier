@@ -1512,8 +1512,14 @@ def run_verification(
     robot_timeout_s: float = DEFAULT_ROBOT_CALL_TIMEOUT_S,
     media: bool = True,
     scenario: str | None = None,
+    commit: str | None = None,
+    ci_run_url: str | None = None,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
+
+    ``commit`` and ``ci_run_url``, when non-empty, are recorded as ``provenance.commit`` and
+    ``provenance.ci_run_url`` and override the config's ``provenance`` block. ``None`` or an
+    empty string leaves the configured value (or null).
 
     ``media`` (on by default) asks the simulator for trial media such as a screencast:
     its setup config gets ``media_dir``, the configured ``trial.media_dir`` or else a fresh
@@ -1935,9 +1941,9 @@ def run_verification(
             "verifier_version": __version__,
             "config_ref": config_file.name,
             "config_sha256": _sha256_file(config_file),
-            "commit": provenance_cfg.get("commit"),
+            "commit": commit or provenance_cfg.get("commit"),
             "completed_at": completed_at,
-            "ci_run_url": provenance_cfg.get("ci_run_url"),
+            "ci_run_url": ci_run_url or provenance_cfg.get("ci_run_url"),
         }
         image = image_provenance()
         if image is not None:
