@@ -21,8 +21,14 @@ WORKFLOW = ROOT / ".github/workflows/verify.yml"
 GATE_JOB_ID = "verification-gate"
 GATE_NAME = "Repository verification gate"
 # The shared mock system test and its simulator evidence are required (#33): a failing
-# mock run or a run without the mock simulator blocks the merge.
-SYSTEM_TEST_JOBS = ["system-test-mock", "system-test-sim-evidence"]
+# mock run or a run without the mock simulator blocks the merge. So is the bounded
+# closed-loop run and its evidence (#73).
+SYSTEM_TEST_JOBS = [
+    "system-test-mock",
+    "system-test-sim-evidence",
+    "system-test-bounded",
+    "system-test-bounded-evidence",
+]
 GATE_JOBS = ["verify", "manual", "release-candidate", *SYSTEM_TEST_JOBS]
 GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2"
 GATE_INPUTS = ["needs", "required-jobs", "allowed-skips"]

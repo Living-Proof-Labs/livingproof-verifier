@@ -418,8 +418,9 @@ OTHER = "76ba0f2a9eb5021897765d28b862b12e35627ce3"  # livingproof v4.8.1
 
 
 def _repin(text: str, ref: str) -> str:
-    (line,) = re.findall(rf"^    uses: {re.escape(pin.SYSTEM_TEST)}@.+$", text, re.MULTILINE)
-    return text.replace(line, f"    uses: {pin.SYSTEM_TEST}@{ref}")
+    # Only the first caller: the others keep their own pin.
+    line = re.findall(rf"^    uses: {re.escape(pin.SYSTEM_TEST)}@.+$", text, re.MULTILINE)[0]
+    return text.replace(line, f"    uses: {pin.SYSTEM_TEST}@{ref}", 1)
 
 
 def test_system_test_pin_and_comment_agree():
@@ -456,10 +457,13 @@ def test_an_unreleased_pin_needs_its_recorded_comment_and_re_pin_note(monkeypatc
 
 def test_a_release_pin_must_be_the_commit_its_tag_resolves_to():
     text = VERIFY.read_text(encoding="utf-8")
-    sha, tag, _ = pin.pin_line(text)
+    sha, tag, _ = pin.pin_lines(text)[0]
     assert pin.pin_problems(text, {tag: sha}.__getitem__) == []
     moved = pin.pin_problems(text, {tag: OTHER}.__getitem__)
-    assert moved == [f"{tag} is {OTHER}, but system-test.yml is pinned to {sha}"]
+    # Every caller is checked, and each pins the same release.
+    assert moved == [f"{tag} is {OTHER}, but system-test.yml is pinned to {sha}"] * len(
+        pin.pin_lines(text)
+    )
     missing = pin.pin_problems(text, {}.__getitem__)
     assert missing and missing[0].startswith("cannot resolve")
 
@@ -473,3 +477,18 @@ def test_resolving_a_tag_peels_annotated_tags():
     }
     assert pin.resolve_tag("v4.8.3", objects.__getitem__) == UNRELEASED
     assert pin.resolve_tag("v4.8.2", objects.__getitem__) == OTHER
+
+
+def test_every_system_test_caller_is_checked():
+    text = VERIFY.read_text(encoding="utf-8")
+    assert len(pin.pin_lines(text)) > 1
+    (line,) = {
+        line
+        for line in re.findall(rf"^    uses: {re.escape(pin.SYSTEM_TEST)}@.+$", text, re.MULTILINE)
+    }
+    # Re-pin only the last caller to a commit its comment does not name.
+    last = text.rindex(line)
+    drifted = (
+        text[:last] + f"    uses: {pin.SYSTEM_TEST}@{OTHER} # v13.0.0" + text[last + len(line) :]
+    )
+    assert pin.pin_problems(drifted)
