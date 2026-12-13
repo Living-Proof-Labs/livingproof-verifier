@@ -2,7 +2,8 @@
 """Require that every system-test run used the mock simulator (#33).
 
 ``check_system_sim.py RESULTS_DIR... [--simulator mock] [--world-id ID]
-[--image-version VERSION] [--artifact-prefix PREFIX --case NAME=VERDICT...] [--summary FILE]`` finds each
+[--image-version VERSION] [--expect-end WORD] [--artifact-prefix PREFIX --case NAME=VERDICT...]
+[--summary FILE]`` finds each
 ``run.json`` under the downloaded system-test results and exits 1, naming what is
 missing, unless each run shows the simulator was involved:
 
@@ -13,7 +14,10 @@ missing, unless each run shows the simulator was involved:
 - that MCAP holds ``/sim/observation`` messages, and, with ``--world-id``, the first one
   carries that world id (the mock simulator echoes the world it was set up with);
 - with ``--image-version``, ``provenance.image`` records that image version, and any
-  recorded ``ref`` is digest-pinned with its ``sha256:...`` part as ``digest`` (verifier#64).
+  recorded ``ref`` is digest-pinned with its ``sha256:...`` part as ``digest`` (verifier#64);
+- with ``--expect-end``, the trial file is the closed-loop record ``{"end", "observations"}``
+  (an open-loop trial file is a bare list) and its ``end`` is that word, so a closed-loop
+  trial ran and ended as expected (verifier#73).
 
 With ``--case``, each case's results must be in exactly one downloaded artifact folder
 ``<PREFIX>-<NAME>-<run_id>-<attempt>`` holding exactly one ``run.json`` whose verdict is
@@ -34,6 +38,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+TRIAL_FILE = "trial.json"
 SIM_FILE = "sim-observations.mcap"
 SIM_TOPIC = "/sim/observation"
 IMAGE_REF = re.compile(r"[^@\s]+@(?P<digest>sha256:[0-9a-f]{64})")
@@ -90,12 +95,38 @@ def check_image(run_json: Path, provenance: Any, image_version: str) -> dict[str
     return {"version": image["version"], "ref": ref, "digest": image.get("digest")}
 
 
+def check_end(run_json: Path, run: dict[str, Any], trial_name: Any, expected: str) -> str:
+    """Return the trial file's ``end`` if it is ``expected``, or raise ``SimEvidenceError``."""
+    path = f"trials/{trial_name}/evidence-manifest/trials/{trial_name}/{TRIAL_FILE}"
+    artifacts = run.get("artifacts") if isinstance(run.get("artifacts"), list) else []
+    listed = [item for item in artifacts if isinstance(item, dict) and item.get("path") == path]
+    if len(listed) != 1:
+        raise SimEvidenceError(f"{run_json}: expected one trial file artifact at {path}")
+    file = run_json.parent / path
+    if not file.is_file():
+        raise SimEvidenceError(f"{run_json}: {path} is listed but not on disk")
+    if listed[0].get("sha256") != _sha256(file):
+        raise SimEvidenceError(f"{run_json}: {path} does not match its listed sha256")
+    try:
+        record = json.loads(file.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SimEvidenceError(f"{run_json}: {path} is not JSON: {exc}") from exc
+    if not isinstance(record, dict):
+        raise SimEvidenceError(f"{run_json}: {path} is not a closed-loop trial record")
+    if record.get("end") != expected:
+        raise SimEvidenceError(
+            f"{run_json}: the trial ended {record.get('end')!r}, expected {expected!r}"
+        )
+    return expected
+
+
 def check_run(
     run_json: Path,
     *,
     simulator: str = "mock",
     world_id: str | None = None,
     image_version: str | None = None,
+    expect_end: str | None = None,
 ) -> dict[str, Any]:
     """Return what the run recorded about its simulator, or raise ``SimEvidenceError``."""
     try:
@@ -156,10 +187,12 @@ def check_run(
             )
 
     image = check_image(run_json, provenance, image_version) if image_version is not None else None
+    end = check_end(run_json, run, trial_name, expect_end) if expect_end is not None else None
 
     return {
         "run": run_json,
         "image": image,
+        "end": end,
         "name": recorded["name"],
         "distribution": recorded.get("distribution"),
         "version": recorded["version"],
@@ -176,13 +209,20 @@ def check_results(
     simulator: str = "mock",
     world_id: str | None = None,
     image_version: str | None = None,
+    expect_end: str | None = None,
 ) -> list[dict[str, Any]]:
     """Check every ``run.json`` under ``roots``; there must be at least one."""
     runs = sorted(path for root in roots for path in Path(root).rglob("run.json"))
     if not runs:
         raise SimEvidenceError("no run.json found in the system-test results")
     return [
-        check_run(path, simulator=simulator, world_id=world_id, image_version=image_version)
+        check_run(
+            path,
+            simulator=simulator,
+            world_id=world_id,
+            image_version=image_version,
+            expect_end=expect_end,
+        )
         for path in runs
     ]
 
@@ -195,6 +235,7 @@ def check_cases(
     simulator: str = "mock",
     world_id: str | None = None,
     image_version: str | None = None,
+    expect_end: str | None = None,
 ) -> list[dict[str, Any]]:
     """Map each case's artifact folder to one ``run.json`` with that case's verdict."""
     folder = re.compile(rf"{re.escape(prefix)}-(?P<case>[A-Za-z0-9_]+)-\d+-\d+")
@@ -226,7 +267,11 @@ def check_cases(
                 f"case {case!r}: run recorded {recorded!r}, expected {verdict!r}"
             )
         item = check_run(
-            runs[0], simulator=simulator, world_id=world_id, image_version=image_version
+            runs[0],
+            simulator=simulator,
+            world_id=world_id,
+            image_version=image_version,
+            expect_end=expect_end,
         )
         results.append({**item, "case": case, "verdict": recorded})
     return results
@@ -246,6 +291,8 @@ def summary_line(found: dict[str, Any]) -> str:
     if image:
         ref = f" `{image['ref']}`" if image["ref"] else " (no reference)"
         recorded = f", image `{image['version']}`{ref}"
+    if found.get("end"):
+        recorded += f", trial ended `{found['end']}`"
     return (
         f"- {case}Simulator `{found['name']}` {found['distribution']} {found['version']}, "
         f"entry point `{found['entry_point']}`: `{found['path']}` "
@@ -259,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--simulator", default="mock")
     parser.add_argument("--world-id")
     parser.add_argument("--image-version")
+    parser.add_argument("--expect-end")
     parser.add_argument("--artifact-prefix")
     parser.add_argument("--case", type=_case, action="append", default=[])
     parser.add_argument("--summary", type=Path)
@@ -274,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
                 simulator=args.simulator,
                 world_id=args.world_id,
                 image_version=args.image_version,
+                expect_end=args.expect_end,
             )
         else:
             found = check_results(
@@ -281,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
                 simulator=args.simulator,
                 world_id=args.world_id,
                 image_version=args.image_version,
+                expect_end=args.expect_end,
             )
     except SimEvidenceError as exc:
         print(f"System test simulator check failed: {exc}", file=sys.stderr)

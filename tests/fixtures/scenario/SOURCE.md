@@ -2,9 +2,10 @@
 
 Byte copies, used as the world and robot documents of the scenario tests:
 
-- `hallway-open.json`: `.github/livingproof/hallway-open.json` in
-  [verification-report-template](https://github.com/Living-Proof-Labs/verification-report-template)
-  at `e6cf73d0f25dfb76586fc61f3a8abe68b2172a57`.
+- `hallway-open.json`: `worlds/hallway-open/0.2.0/world.json` in
+  [livingproof-worlds](https://github.com/Living-Proof-Labs/livingproof-worlds) at its
+  `v2.0.0` release (`c8dc39c0855119acb9571772ed76d940c6829729`): the bounded world
+  that `walk-hallway` 0.2.0 names.
 - `robot-profile.json` and `configuration-profile.json`: `robot.json` and
   `configurations/playground.json` in
   [livingproof-unitree-g1](https://github.com/Living-Proof-Labs/livingproof-unitree-g1)

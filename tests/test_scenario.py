@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A scenario's limits, command and time limit are resolved and recorded in the run evidence (#65).
 
-``--scenario walk-hallway@0.1.0`` (or ``trial.scenario``) is resolved from the scenario spec the
+``--scenario walk-hallway@0.2.0`` (or ``trial.scenario``) is resolved from the scenario spec the
 ``livingproof-scenario-parameters`` package ships, the ``trial.world`` document and the robot and
 configuration profile files. The fixtures are the open hallway and the Unitree G1's profiles.
 """
@@ -28,7 +28,7 @@ from livingproof_verifier.scenario import ScenarioError, resolve_scenario
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 RCS = FIXTURES / "rcs"
-SCENARIO = "walk-hallway@0.1.0"
+SCENARIO = "walk-hallway@0.2.0"
 TRIAL = "hallway"
 WALK = {"velocity_command": [0.5, 0, 0]}
 
@@ -218,7 +218,7 @@ def test_walk_hallway_resolves_the_limits_the_issue_states():
         "fits_width": True,
     }
     assert resolved.world["id"] == "hallway-open"
-    assert resolved.world["version"] == "0.1.0"
+    assert resolved.world["version"] == "0.2.0"
 
 
 def test_limits_follow_the_robot_profile_the_world_and_the_configuration():
@@ -242,8 +242,8 @@ def test_limits_follow_the_robot_profile_the_world_and_the_configuration():
     [
         ("walk-hallway", "must look like <id>@"),
         ("no-such-scenario@0.1.0", "unknown scenario 'no-such-scenario'; installed scenarios: "),
-        ("walk-hallway@9.9.9", "installed at revision 0.1.0, not 9.9.9"),
-        ("../walk-hallway@0.1.0", "must look like <id>@"),
+        ("walk-hallway@9.9.9", "installed at revision 0.2.0, not 9.9.9"),
+        ("../walk-hallway@0.2.0", "must look like <id>@"),
     ],
 )
 def test_an_unknown_scenario_or_revision_is_refused(ref, message):
@@ -254,7 +254,7 @@ def test_an_unknown_scenario_or_revision_is_refused(ref, message):
 def test_a_world_the_scenario_is_not_for_is_refused():
     world = _document("hallway-open")
     world["id"] = "hallway-other"
-    with pytest.raises(ScenarioError, match="is for world hallway-open 0.1.0, not hallway-other"):
+    with pytest.raises(ScenarioError, match="is for world hallway-open 0.2.0, not hallway-other"):
         _resolve(world=world)
 
 
@@ -262,7 +262,7 @@ def test_a_world_the_scenario_is_not_for_is_refused():
     ("missing", "found"),
     [
         ("content_version", "not hallway-open (no content_version)"),
-        ("id", "not (no id) 0.1.0"),
+        ("id", "not (no id) 0.2.0"),
     ],
 )
 def test_a_world_document_missing_its_id_or_content_version_is_named_not_none(missing, found):
@@ -271,7 +271,7 @@ def test_a_world_document_missing_its_id_or_content_version_is_named_not_none(mi
     with pytest.raises(ScenarioError) as raised:
         _resolve(world=world)
     message = str(raised.value)
-    assert message.endswith(f"is for world hallway-open 0.1.0, {found}")
+    assert message.endswith(f"is for world hallway-open 0.2.0, {found}")
     assert "None" not in message
 
 
@@ -326,7 +326,7 @@ def test_the_spec_gives_the_trial_its_command_and_time_limit(workspace):
     assert recorded["parameters"]["fall_height"] == 0.5
     assert recorded["world"] == {
         "id": "hallway-open",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "sha256": world["sha256"],
     }
     assert recorded["id"] == TRIAL
@@ -519,7 +519,7 @@ def test_the_scenario_flag_beats_its_environment_variable(workspace):
 def test_an_unresolvable_scenario_is_exit_1_with_nothing_written(workspace):
     result = _invoke(workspace, "--scenario", "walk-hallway@9.9.9")
     assert result.exit_code == 1
-    assert "installed at revision 0.1.0, not 9.9.9" in result.stderr
+    assert "installed at revision 0.2.0, not 9.9.9" in result.stderr
     assert not workspace["out"].exists()
 
 
