@@ -142,7 +142,7 @@ jobs:
           uv sync --locked --no-python-downloads
           uv run --locked --no-sync --no-python-downloads python tools/check_system_sim.py \
             --simulator mock --world-id hallway-open \
-            --image-ref ghcr.io/living-proof-labs/livingproof:12.1.0@sha256:236e5ffb493d6718400a9752ab362ad6a93a1791173eb75672c6866abf027367 \
+            --image-version 12.1.0 \
             --artifact-prefix verifier-candidate-results \
             --case pass=PASS --case fail=FAIL --case advisory=INCONCLUSIVE \
             --summary "$GITHUB_STEP_SUMMARY" system-test-results
