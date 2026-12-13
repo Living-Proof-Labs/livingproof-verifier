@@ -24,7 +24,12 @@ from livingproof_results import assert_conforms, verify_run
 from referencing import Registry, Resource
 
 from livingproof_verifier.cli import verify
-from livingproof_verifier.runner import CONFIG_FORMAT, VerificationExecutionError, run_verification
+from livingproof_verifier.runner import (
+    CONFIG_FORMAT,
+    VerificationExecutionError,
+    WorldDocumentError,
+    run_verification,
+)
 from livingproof_verifier.scenario import ScenarioError, resolve_scenario
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -476,16 +481,45 @@ def test_a_run_that_read_no_world_document_names_neither(workspace):
     verify_run(outcome.result_path.parent)
 
 
-@pytest.mark.parametrize("missing", ["id", "content_version"])
-def test_a_world_document_that_does_not_name_itself_names_no_world(workspace, missing):
+def _unnamed_world(workspace, field, value):
+    """Make the configured world document's ``field`` absent (``value`` None) or ``value``."""
     path = workspace["dir"] / "hallway-open.json"
     document = json.loads(path.read_text(encoding="utf-8"))
-    del document[missing]
+    if value is None:
+        del document[field]
+    else:
+        document[field] = value
     path.write_text(json.dumps(document), encoding="utf-8")
-    outcome = _run(workspace, scenario=None)
-    assert "world" not in outcome.result
-    assert set(_copies(outcome)) == {"x-world"}
-    verify_run(outcome.result_path.parent)
+
+
+UNNAMED = [
+    ("id", None),
+    ("content_version", None),
+    ("id", 7),
+    ("content_version", ""),
+]
+
+
+@pytest.mark.parametrize("field, value", UNNAMED)
+@pytest.mark.parametrize(
+    "run", [{"scenario": None}, {"sim": ""}], ids=["simulator-only", "scenario-only"]
+)
+def test_a_world_document_that_does_not_name_itself_is_refused(workspace, field, value, run):
+    _unnamed_world(workspace, field, value)
+    with pytest.raises(WorldDocumentError) as caught:
+        _run(workspace, **run)
+    assert isinstance(caught.value, VerificationExecutionError)
+    assert (caught.value.key, caught.value.field) == ("trial.world.document", field)
+    assert not workspace["out"].exists()
+    assert "setup" not in _events(workspace)
+
+
+def test_an_unnamed_world_document_is_exit_1_with_nothing_written(workspace):
+    _unnamed_world(workspace, "id", None)
+    result = _invoke(workspace)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert not workspace["out"].exists()
 
 
 def test_the_evaluator_reads_the_scenario_from_the_run_alone(workspace):

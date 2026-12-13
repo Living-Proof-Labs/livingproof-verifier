@@ -130,6 +130,21 @@ class RemovedConfigKeyError(VerificationExecutionError):
         self.key = key
 
 
+class WorldDocumentError(VerificationExecutionError):
+    """Raised when the configured world document does not name itself.
+
+    ``key`` is the configuration key that names the document (``trial.world.document``), and
+    ``field`` is the document field that is missing, not a string or empty: ``id`` or
+    ``content_version``. ``run.json`` names the world from these two, so a document without
+    both is refused before anything runs or is written.
+    """
+
+    def __init__(self, key: str, field: str, message: str) -> None:
+        super().__init__(message)
+        self.key = key
+        self.field = field
+
+
 @dataclass(frozen=True)
 class RunOutcome:
     run_id: str
@@ -539,6 +554,10 @@ def _resolve_sim(name: str) -> tuple[Simulator, SimInfo]:
         raise VerificationExecutionError(f"Cannot resolve simulator {name!r}: {exc}") from exc
 
 
+# The world document fields that name it: run.json ``world.id`` and ``world.version``.
+WORLD_NAME_FIELDS = ("id", "content_version")
+
+
 def _world_problem(context: str, detail: str) -> VerificationExecutionError:
     return VerificationExecutionError(f"{context}: configuration 'trial.world' {detail}.")
 
@@ -615,6 +634,15 @@ def _load_world_document(world: dict[str, Any], context: str, base_dir: Path) ->
             context,
             f"world document {path} must be a JSON object, got {type(parsed).__name__}",
         )
+    for field in WORLD_NAME_FIELDS:
+        value = parsed.get(field)
+        if not isinstance(value, str) or not value:
+            raise WorldDocumentError(
+                "trial.world.document",
+                field,
+                f"{context}: configuration 'trial.world' world document {path} must have a "
+                f"non-empty string {field!r}, got {value!r}.",
+            )
     mismatches: list[str] = []
     if "id" in world and world["id"] != parsed.get("id"):
         mismatches.append(f"id {world['id']!r} does not match the document id {parsed.get('id')!r}")
@@ -1559,7 +1587,7 @@ def _record_scenario_inputs(
 
     Returns the top-level ``run.json`` fields that name them, each ``{id, version, sha256}``
     with the sha256 of the copy as listed: ``scenario`` when there is a scenario, ``world``
-    when the world document was copied and names its ``id`` and ``content_version``.
+    when the world document was copied.
     """
     named: dict[str, dict[str, str]] = {}
     if resolved_scenario is not None:
@@ -1611,19 +1639,15 @@ def _world_name(
 ) -> dict[str, str] | None:
     """The world's ``id`` and ``version``: the resolved scenario's, else the document's own.
 
-    The document's ``id`` and ``content_version`` name it. A document without both as strings
-    names no world, and ``run.json`` then has no ``world``.
+    The document's ``id`` and ``content_version`` name it. Both were checked when the
+    document was read (``WorldDocumentError`` otherwise).
     """
     if resolved_scenario is not None:
         world = resolved_scenario.record()["world"]
         return {"id": world["id"], "version": world["version"]}
     if not isinstance(world_document, dict):
         return None
-    world_id = world_document.get("id")
-    version = world_document.get("content_version")
-    if not isinstance(world_id, str) or not isinstance(version, str):
-        return None
-    return {"id": world_id, "version": version}
+    return {"id": world_document["id"], "version": world_document["content_version"]}
 
 
 def _record_boundary_check(writer: RunWriter, scratch: Path, plan: BoundaryPlan) -> None:

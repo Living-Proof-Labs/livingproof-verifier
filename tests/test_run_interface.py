@@ -1438,7 +1438,10 @@ def test_world_document_reaches_the_simulator_as_spec_and_file_sha256(
 def test_a_foreign_world_document_is_passed_through_without_substitution(
     workspace, tmp_path, monkeypatch
 ):
-    raw = b'{"supplier": "other-lab", "layout": {"kind": "room"}}\n'
+    raw = (
+        b'{"id": "other-room", "content_version": "1.0.0", "supplier": "other-lab",'
+        b' "layout": {"kind": "room"}}\n'
+    )
     _plant_world_document(workspace, raw)
     _with_world(workspace, _document_world())
     spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
@@ -1500,11 +1503,13 @@ def test_a_mismatched_world_id_or_version_is_an_execution_error(
 def test_a_named_id_the_document_does_not_carry_is_an_execution_error(
     workspace, tmp_path, monkeypatch
 ):
-    _plant_world_document(workspace, b'{"supplier": "other-lab"}\n')
+    _plant_world_document(
+        workspace, b'{"id": "other-room", "content_version": "1.0.0", "supplier": "other-lab"}\n'
+    )
     _with_world(workspace, _document_world(id="hallway-open"))
     spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
     result = _run(*_drive_args(workspace), "--sim", "spy")
-    _assert_execution_failure(result, "id 'hallway-open'", "None")
+    _assert_execution_failure(result, "id 'hallway-open'", "'other-room'")
     assert spy.EVENTS == []
     assert not workspace["out"].exists()
 
