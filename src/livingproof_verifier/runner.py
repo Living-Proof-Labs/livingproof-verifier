@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,7 +82,7 @@ from .boundaries import (
     plan_boundary,
 )
 from .records import BOUNDARY_CHECK_SCHEMA, STOP_RECORD_SCHEMA, RecordSchemaError, check_record
-from .scenario import ResolvedScenario, ScenarioError, resolve_scenario
+from .scenario import ResolvedScenario, ScenarioError, resolve_scenario, spec_bytes
 from .uuidv7 import uuid7
 
 CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
@@ -95,6 +96,11 @@ EVIDENCE_MANIFEST_FILE = "manifest.json"
 STOP_RECORD_FILE = "stop.json"
 BOUNDARY_CHECK_FILE = "boundary-check.json"
 ROLE_BOUNDARY_CHECK = "x-boundary-check"
+# The scenario spec and the world document a trial used, copied into the run (verifier#89).
+ROLE_SCENARIO_SPEC = "x-scenario-spec"
+ROLE_WORLD = "x-world"
+SCENARIO_SPEC_FILE = "parameters.json"
+WORLD_FILE = "world.json"
 THRESHOLDS_FILE = "thresholds.json"
 SIM_OBSERVATION_FILE = "sim-observations.mcap"
 ROBOT_TOPIC = "/robot/observation"
@@ -1534,6 +1540,55 @@ def _check(schema: str, record: dict[str, Any]) -> None:
         raise VerificationExecutionError(f"Cannot record {exc.schema}: {exc}") from exc
 
 
+def _record_scenario_inputs(
+    writer: RunWriter,
+    scratch: Path,
+    trial_name: str,
+    scenario_ref: str | None,
+    world_source: Path | None,
+    world_sha256: str | None,
+) -> None:
+    """Copy the scenario spec and the world document the trial used into the run.
+
+    Each copy is listed in ``run.json`` with its sha256: the spec as
+    ``trials/<name>/scenario/parameters.json`` (role ``x-scenario-spec``), the world as
+    ``trials/<name>/world/world.json`` (role ``x-world``). A run can then be read without
+    trusting the catalog to still hold those versions. The world copy must hold the bytes
+    the run read; a file that changed since it was read is an execution error.
+    """
+    if scenario_ref is not None:
+        spec = scratch / "scenario-spec" / SCENARIO_SPEC_FILE
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_bytes(spec_bytes(scenario_ref))
+        _add(
+            writer,
+            spec,
+            ROLE_SCENARIO_SPEC,
+            trial=trial_name,
+            dest=f"trials/{trial_name}/scenario/{SCENARIO_SPEC_FILE}",
+        )
+    if world_source is not None:
+        world = scratch / "world" / WORLD_FILE
+        world.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copyfile(world_source, world)
+        except OSError as exc:
+            raise VerificationExecutionError(
+                f"Cannot copy world document {world_source}: {exc}"
+            ) from exc
+        if _sha256_file(world) != world_sha256:
+            raise VerificationExecutionError(
+                f"World document {world_source} changed while the run was starting."
+            )
+        _add(
+            writer,
+            world,
+            ROLE_WORLD,
+            trial=trial_name,
+            dest=f"trials/{trial_name}/world/{WORLD_FILE}",
+        )
+
+
 def _record_boundary_check(writer: RunWriter, scratch: Path, plan: BoundaryPlan) -> None:
     """List how the boundary check applied as ``boundary-check.json`` (role ``x-boundary-check``).
 
@@ -1738,6 +1793,13 @@ def run_verification(
             ),
             "robot": robot_name,
         }
+    # The world document this trial read, if any: the scenario's, or the simulator's.
+    run_world = setup_config.get("world") if sim_name is not None else scenario_world
+    world_source: Path | None = None
+    world_sha256: str | None = None
+    if isinstance(run_world, dict) and "spec" in run_world:
+        world_source = _resolve_path(base_dir, trial["world"]["document"], "trial.world.document")
+        world_sha256 = run_world["sha256"]
     media_root, media_before, media_scratch = _media_request(
         media and sim_name is not None, optional_paths["media_dir"]
     )
@@ -1794,6 +1856,14 @@ def run_verification(
                 end=_trial_end(loop, trial_error),
                 outcome=state.outcome(loop),
             )
+        _record_scenario_inputs(
+            writer,
+            scratch,
+            trial_name,
+            scenario_ref if resolved_scenario is not None else None,
+            world_source,
+            world_sha256,
+        )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"
             try:

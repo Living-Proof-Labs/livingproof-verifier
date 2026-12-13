@@ -55,6 +55,10 @@ Each case's results are uploaded as `verifier-candidate-results-<case>-<run-id>-
 - `runs/<id>/trials/<trial>/observation/observations.mcap`: MCAP recording of the `mock` robot's `observe()` output.
 - `runs/<id>/trials/<trial>/observation/sim-observations.mcap`: MCAP recording of the `mock` simulator's observations, one `/sim/observation` message each. It shows that the simulator ran the trial.
 - `runs/<id>/trials/<trial>/evidence-manifest/manifest.json`: The trial's evidence manifest, which the verifier generates from the config; nothing configures it. It is `{"format": "livingproof-hallway-evidence/2.0.0", "id": "<trial.name>"}`, the one format the evaluators read today, plus the resolved scenario fields when there is a scenario. Without a simulator that is all it holds, and it is what the evaluators receive. With a simulator it also has top-level `trial.name`, `trial.path` (`trials/<name>/trial.json`) and `trial.sha256` for the trial this run drove. `trials/<name>/trial.json` beside it is that trial's simulator observations. `trial.outcome` is present for every simulator trial: `PASS`, `FAIL` or `ERROR`. It records how the trial executed; `run.json` `verdict` is the grade.
+- `runs/<id>/trials/<trial>/scenario/parameters.json` (role `x-scenario-spec`): a byte copy of the scenario spec the run resolved, as the installed `livingproof-scenario-parameters` package ships it. Present when there is a scenario.
+- `runs/<id>/trials/<trial>/world/world.json` (role `x-world`): a byte copy of the `trial.world.document` file the run read, for a run with a scenario or a simulator. It is not written when nothing read the world document. A copy that no longer matches the bytes the run read is an execution error.
+
+Both copies are listed in `run.json` with their sha256, so the run holds the scenario and world it was graded against without trusting the catalog to still carry those versions. The sha256 of each equals the sha256 of the catalog file that was used. The generated evidence manifest does not point at them yet.
 - `runs/<id>/evaluators/<evaluator>/<trial>.json`: The evaluator's result.
 
 To check downloaded results yourself:

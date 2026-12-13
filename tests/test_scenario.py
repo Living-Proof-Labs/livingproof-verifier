@@ -9,6 +9,7 @@ configuration profile files. The fixtures are the open hallway and the Unitree G
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import inspect
 import json
 import shutil
@@ -335,6 +336,66 @@ def test_the_spec_gives_the_trial_its_command_and_time_limit(workspace):
     assert recorded["trial"]["name"] == TRIAL
     verify_run(outcome.result_path.parent)
     assert_conforms(workspace["out"])
+
+
+def _copies(outcome) -> dict[str, dict]:
+    """The listed scenario spec and world copies, by role, with the run folder they sit in."""
+    found = {}
+    for item in outcome.result["artifacts"]:
+        if item["role"] in ("x-scenario-spec", "x-world"):
+            found[item["role"]] = item
+    return found
+
+
+def _catalog_spec_sha256() -> str:
+    from importlib.resources import files
+
+    path = files("livingproof_scenario_parameters").joinpath(
+        "scenarios", "walk-hallway", "parameters.json"
+    )
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_scenario_spec_and_the_world_are_copied_into_the_run(workspace):
+    outcome = _run(workspace)
+    copies = _copies(outcome)
+    folder = outcome.result_path.parent
+    world_source = workspace["dir"] / "hallway-open.json"
+    expected = {
+        "x-scenario-spec": (
+            f"trials/{TRIAL}/scenario/parameters.json",
+            _catalog_spec_sha256(),
+        ),
+        "x-world": (
+            f"trials/{TRIAL}/world/world.json",
+            hashlib.sha256(world_source.read_bytes()).hexdigest(),
+        ),
+    }
+    assert set(copies) == set(expected)
+    for role, (path, digest) in expected.items():
+        assert copies[role]["path"] == path
+        assert copies[role]["sha256"] == digest
+        assert copies[role]["trial"] == TRIAL
+        assert hashlib.sha256((folder / path).read_bytes()).hexdigest() == digest
+    assert (folder / expected["x-world"][0]).read_bytes() == world_source.read_bytes()
+    verify_run(folder)
+    assert_conforms(workspace["out"])
+
+
+def test_a_run_without_a_scenario_has_no_scenario_spec_copy(workspace):
+    outcome = _run(workspace, scenario=None)
+    assert set(_copies(outcome)) == {"x-world"}
+
+
+def test_a_run_without_a_simulator_still_copies_what_its_scenario_read(workspace):
+    outcome = _run(workspace, sim="")
+    assert set(_copies(outcome)) == {"x-scenario-spec", "x-world"}
+    verify_run(outcome.result_path.parent)
+
+
+def test_a_world_document_nothing_read_is_not_copied(workspace):
+    outcome = _run(workspace, scenario=None, sim="")
+    assert _copies(outcome) == {}
 
 
 def test_the_evaluator_reads_the_scenario_from_the_run_alone(workspace):
