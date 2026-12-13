@@ -341,6 +341,52 @@ def test_a_trial_that_never_crosses_runs_its_full_duration(tmp_path, monkeypatch
     assert check["status"] == "checked"
 
 
+@pytest.mark.parametrize(
+    ("step", "word"),
+    [
+        # Observation 10, after the last of the 10 control calls, is x = 3.0: on the exit edge.
+        ((0.3, 0.0), "mission-done"),
+        # Observation 10 is y = 0.8, past wall-left y = 0.75; observation 9 (y = 0.72) is inside.
+        ((0.0, 0.08), "left-world"),
+    ],
+)
+def test_a_crossing_in_the_final_observation_ends_the_trial(tmp_path, monkeypatch, step, word):
+    _use(monkeypatch, Walker(step), exit="exit")
+    outcome = run_verification(
+        _config(tmp_path, monkeypatch, BOUNDED), tmp_path / "out", robot="mock", sim="mock"
+    )
+    run, recorded, trial, check, stop = _recorded(tmp_path / "out")
+    assert outcome.verdict == run["verdict"] == "PASS"
+    assert recorded["outcome"] == "PASS"
+    assert trial["end"] == word
+    assert [o["step"] for o in trial["observations"]] == list(range(11))
+    assert check == {"status": "checked", "reason": None}
+    assert stop is None
+
+
+class FinalWithoutPose(Walker):
+    """A walker whose last observation, after the 10th control call, has no base pose."""
+
+    def _observe(self, tick):
+        observation = super()._observe(tick)
+        if tick == 10:
+            del observation.values["base_pose"]
+        return observation
+
+
+def test_a_final_observation_without_a_position_is_an_execution_error(tmp_path, monkeypatch):
+    _use(monkeypatch, FinalWithoutPose((0.01, 0.0)), exit="exit")
+    with pytest.raises(VerificationExecutionError) as caught:
+        run_verification(
+            _config(tmp_path, monkeypatch, BOUNDED), tmp_path / "out", robot="mock", sim="mock"
+        )
+    assert isinstance(caught.value.__cause__.__cause__, b.PositionError)
+    run, recorded, _, _, stop = _recorded(tmp_path / "out")
+    assert run["verdict"] == "INCONCLUSIVE"
+    assert recorded["outcome"] == "ERROR"
+    assert (stop["outcome"], stop["control_calls"], stop["end"]) == ("execution-error", 10, None)
+
+
 def test_an_unbounded_world_is_inconclusive(tmp_path, monkeypatch):
     _use(monkeypatch, Walker((0.5, 0.0)), exit="exit")
     outcome = run_verification(

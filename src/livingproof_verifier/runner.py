@@ -644,6 +644,10 @@ class _ControlRecorder:
     The first end is final: any later call is counted and answered with the same ``EndTrial``.
     A missing or non-finite position is kept as ``position_failure`` and raised, like a robot
     failure.
+
+    The observation after the last planned call reaches no ``control`` call, so
+    :meth:`check_final` checks it once the loop completed (Vera L1 on #82): a crossing there is
+    kept as ``final_end`` and recorded as the trial's end word, with every observation kept.
     """
 
     def __init__(self, robot: ControllableRobot, name: str, timeout_s: float) -> None:
@@ -657,6 +661,7 @@ class _ControlRecorder:
         self.boundary: BoundaryPlan | None = None
         self.end: EndRequest | None = None
         self.position_failure: tuple[int, Exception] | None = None
+        self.final_end: str | None = None
         self._previous: tuple[float, float] | None = None
 
     def model(self) -> RobotModel:
@@ -699,6 +704,24 @@ class _ControlRecorder:
             raise
         self.recorded.append((tick, dict(targets or {})))
         return targets
+
+    def check_final(self, sensors: Any) -> None:
+        """Check the completed loop's last observation, which no ``control`` call received.
+
+        Its tick is the one after the last call. A crossing is kept as ``final_end``; a missing
+        or non-finite position is kept as ``position_failure``, as on any call.
+        """
+        plan = self.boundary
+        if self.end is not None or plan is None or plan.boundary is None:
+            return
+        try:
+            position = base_position(sensors)
+        except PositionError as exc:
+            self.position_failure = (self.calls + 1, exc)
+            return
+        edge = crossed_edge(plan.boundary, self._previous or position, position, plan.exit)
+        if edge is not None:
+            self.final_end = end_word(edge, plan.exit)
 
 
 @dataclass
@@ -1010,6 +1033,17 @@ def _run_closed_loop(
         raised=raised,
         observations=len(observations) if _is_observation_list(observations) else None,
     )
+    if result.outcome == TrialEnd.COMPLETED and _is_observation_list(observations) and observations:
+        loop.recorder.check_final(observations[-1].values)
+        if loop.recorder.position_failure is not None:
+            tick, cause = loop.recorder.position_failure
+            problem = VerificationExecutionError(
+                f"Simulator {sim_name!r} gave no position the boundary check can use in the "
+                f"final observation (tick {tick}): {cause}"
+            )
+            problem.__cause__ = cause
+            state.fail(problem)
+            return observations
     if result.outcome in (TrialEnd.COMPLETED, TrialEnd.ENDED_EARLY):
         return observations
     problem = _loop_execution_error(sim_name, loop, raised, result.error)
@@ -1246,12 +1280,15 @@ TRIAL_ERROR = "ERROR"
 def _trial_end(loop: _ClosedLoop | None, trial_error: Exception | None) -> str | None:
     """The trial file's ``end``: the boundary end word, else ``time_limit``, for a closed loop.
 
-    A closed loop the boundary check ended records ``mission-done`` or ``left-world``; one
-    that ran its planned duration records ``time_limit``. Other trials record no ``end``.
+    A closed loop the boundary check ended records ``mission-done`` or ``left-world``, including
+    when only the final observation crossed; one that ran its planned duration inside the region
+    records ``time_limit``. Other trials record no ``end``.
     """
     if loop is None or trial_error is not None:
         return None
-    return loop.recorder.end.reason if loop.recorder.end is not None else CLOSED_LOOP_END
+    if loop.recorder.end is not None:
+        return loop.recorder.end.reason
+    return loop.recorder.final_end or CLOSED_LOOP_END
 
 
 def _trial_evidence_bytes(
