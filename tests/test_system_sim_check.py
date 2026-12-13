@@ -274,6 +274,85 @@ def test_main_exits_1_naming_what_is_missing(tmp_path, monkeypatch, capsys):
     assert "no provenance.simulator" in err
 
 
+# --- provenance.image (verifier#64) -----------------------------------------------------
+
+IMAGE_DIGEST = "sha256:" + "5e" * 32
+IMAGE_REF = f"ghcr.io/living-proof-labs/livingproof:12.1.0@{IMAGE_DIGEST}"
+
+
+@pytest.fixture
+def image_run(tmp_path, monkeypatch) -> Path:
+    """A real verifier run inside an image: the image's version and the digest-pinned ref."""
+    monkeypatch.setenv("LIVINGPROOF_IMAGE_VERSION", "12.1.0")
+    monkeypatch.setenv("LIVINGPROOF_IMAGE_REF", IMAGE_REF)
+    return _verifier_run(tmp_path, monkeypatch, sim="mock")
+
+
+def _check_image(run_json: Path, image_ref: str = IMAGE_REF):
+    return checker.check_run(run_json, simulator="mock", world_id=WORLD["id"], image_ref=image_ref)
+
+
+def test_a_run_recording_the_pinned_image_passes_and_reports_it(image_run):
+    found = _check_image(image_run)
+    assert found["image"] == {"version": "12.1.0", "ref": IMAGE_REF, "digest": IMAGE_DIGEST}
+
+
+def test_without_image_ref_the_image_is_not_checked(sim_run):
+    assert _check(sim_run)["image"] is None
+
+
+def test_a_run_without_provenance_image_fails_the_image_check(sim_run):
+    with pytest.raises(checker.SimEvidenceError):
+        _check_image(sim_run)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda image: image.update(version=""),
+        lambda image: image.pop("version"),
+        lambda image: image.pop("ref"),
+        lambda image: image.update(ref=IMAGE_REF.replace("12.1.0", "12.0.0")),
+        lambda image: image.pop("digest"),
+        lambda image: image.update(digest="sha256:" + "0" * 64),
+    ],
+    ids=["empty-version", "no-version", "no-ref", "other-ref", "no-digest", "other-digest"],
+)
+def test_an_image_record_that_does_not_match_the_pinned_ref_fails(image_run, change):
+    _edit(image_run, lambda doc: change(doc["provenance"]["image"]))
+    with pytest.raises(checker.SimEvidenceError):
+        _check_image(image_run)
+
+
+@pytest.mark.parametrize(
+    "image_ref",
+    [
+        "ghcr.io/living-proof-labs/livingproof:12.1.0",
+        "ghcr.io/living-proof-labs/livingproof@sha256:abc",
+        IMAGE_REF + "x",
+    ],
+    ids=["no-digest", "short-digest", "trailing-text"],
+)
+def test_an_image_ref_that_is_not_digest_pinned_is_refused(image_run, image_ref):
+    with pytest.raises(checker.SimEvidenceError):
+        _check_image(image_run, image_ref)
+
+
+def test_main_checks_every_case_for_the_image_and_summarises_it(image_run, tmp_path, capsys):
+    root = _case_results(image_run, tmp_path / "dl", CASES)
+    args = [str(root), "--world-id", "hallway-open", "--artifact-prefix", PREFIX]
+    for case, verdict in CASES.items():
+        args += ["--case", f"{case}={verdict}"]
+    summary = tmp_path / "summary.md"
+    assert checker.main([*args, "--image-ref", IMAGE_REF, "--summary", str(summary)]) == 0
+    for text in (capsys.readouterr().out, summary.read_text(encoding="utf-8")):
+        assert text.count(IMAGE_REF) == len(CASES)
+    (run_json,) = (root / f"{PREFIX}-fail-48251320606-1").rglob("run.json")
+    _edit(run_json, lambda doc: doc["provenance"].pop("image"))
+    assert checker.main([*args, "--image-ref", IMAGE_REF]) == 1
+    assert checker.main(args) == 0
+
+
 # --- workflow wiring -------------------------------------------------------------------
 
 
