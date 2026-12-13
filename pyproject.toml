@@ -14,10 +14,14 @@ dependencies = [
     "click>=8.1",
     # provenance.image (verifier#64) is first accepted by the run.json schema in 3.1.0.
     "livingproof-results>=3.1.0",
-    # The robot schema validators (livingproof-robot#25) first ship in 2.0.0.
-    "livingproof-robot>=2.0.0",
+    # The robot schema validators (livingproof-robot#25) first ship in 2.0.0, but
+    # livingproof-sim 5.0.0 requires livingproof-robot>=4.0.0, so 4.0.0 is the lowest
+    # version that installs.
+    "livingproof-robot>=4.0.0",
     "livingproof-scenario-parameters>=3.4.0",
-    "livingproof-sim>=2.0.0",
+    # EndRequest and EndTrial (livingproof-sim#38), which the closed-loop boundary check
+    # raises, first ship in 5.0.0.
+    "livingproof-sim>=5.0.0",
     # The record schemas (stop.json, boundary-check.json) are checked with jsonschema; the
     # floor is livingproof-results' own (Draft 2020-12 with referencing).
     "jsonschema>=4.18.0",
