@@ -134,7 +134,6 @@ LOOP_SIM = textwrap.dedent(
     SETUP = []
     LOOPS = []
     RUNS = []
-    CAUGHT = []
 
 
     class LoopSimulator:
@@ -163,35 +162,12 @@ LOOP_SIM = textwrap.dedent(
             elif mode == "extra":
                 steps += 1
             targets = {}
-            caught = None
             for tick in range(1, steps + 1):
                 try:
                     targets = robot.control(dict(observations[-1].values), dict(trial["command"]))
                 except Exception as exc:
                     if mode == "wrap":
                         raise RuntimeError(f"simulator lost the robot: {exc}") from exc
-                    if mode == "swallow-stop":
-                        request = getattr(exc, "request", None)
-                        CAUGHT.append(
-                            (
-                                type(exc).__name__,
-                                getattr(request, "tick", None),
-                                getattr(request, "reason", None),
-                            )
-                        )
-                        continue
-                    if mode == "continue-reraise":
-                        if caught is None:
-                            caught = exc
-                        request = getattr(exc, "request", None)
-                        CAUGHT.append(
-                            (
-                                type(exc).__name__,
-                                getattr(request, "tick", None),
-                                getattr(request, "reason", None),
-                            )
-                        )
-                        continue
                     if mode != "swallow":  # "swallow" keeps the previous targets and carries on
                         raise
                 observations.append(
@@ -199,8 +175,6 @@ LOOP_SIM = textwrap.dedent(
                         step=tick, time_s=tick * 0.02, values={"targets": dict(targets)}
                     )
                 )
-            if mode == "continue-reraise" and caught is not None:
-                raise caught
             if mode == "not-observations":
                 return ["not an observation"]
             return observations
@@ -891,10 +865,8 @@ def test_the_released_closed_loop_contracts_are_the_floor_and_the_lock(name):
     assert tuple(int(x) for x in locked["version"].split(".")[:3]) >= (1, 3, 0)
 
 
-# --- evaluator stop ---------------------------------------------------------------------------
+# --- the completed closed loop ----------------------------------------------------------------
 
-STOP_REASON = "hallway.stays-upright"
-STOP_DETAIL = "tipped"
 RUN_JSON_KEYS = {
     "format",
     "id",
@@ -907,152 +879,17 @@ RUN_JSON_KEYS = {
 }
 
 
-def _spy(ticks: list[int], *, stop_at: int | None):
-    from livingproof_sim.stop import StopRequest
-
-    def request(tick, _sensors):
-        ticks.append(tick)
-        if stop_at is not None and tick == stop_at:
-            return StopRequest(reason=STOP_REASON, tick=stop_at, detail=STOP_DETAIL)
-        return None
-
-    return request
-
-
-def _arm(monkeypatch, ticks: list[int], *, stop_at: int | None) -> None:
-    monkeypatch.setattr("livingproof_verifier.runner._request_stop", _spy(ticks, stop_at=stop_at))
-
-
-def _mark_evaluator(workspace) -> Path:
-    marker = workspace["dir"] / "evaluator-ran"
-    source = workspace["dir"] / "mods" / "loop_eval.py"
-    source.write_text(
-        source.read_text(encoding="utf-8") + f"\nPath({str(marker)!r}).write_text('ran')\n",
-        encoding="utf-8",
-    )
-    return marker
-
-
-def _stop_file(outcome) -> dict:
-    (artifact,) = [item for item in outcome.result["artifacts"] if item["role"] == "stop-record"]
-    path = outcome.result_path.parent / artifact["path"]
-    data = path.read_bytes()
-    assert artifact["path"] == "stop.json"
-    assert artifact["media_type"] == "application/json"
-    assert artifact["sha256"] == hashlib.sha256(data).hexdigest()
-    return json.loads(data)
-
-
-def test_a_stop_on_tick_3_of_10_is_a_mission_failure(workspace, plugins, monkeypatch):
-    ticks: list[int] = []
-    _arm(monkeypatch, ticks, stop_at=3)
-    marker = _mark_evaluator(workspace)
-    outcome = _run(workspace, "ctl", "mock", duration_s=0.2)
-    record = _stop_file(outcome)
-    assert outcome.verdict == "FAIL"
-    assert record == {
-        "outcome": "mission-failure",
-        "planned_steps": 10,
-        "control_calls": 3,
-        "stop": {"reason": STOP_REASON, "tick": 3, "detail": STOP_DETAIL},
-        "error": None,
-    }
-    assert set(outcome.result) == RUN_JSON_KEYS
-    assert outcome.result["evaluators"] == []
-    assert ticks == [1, 2, 3]
-    assert len(plugins["ctl"].CALLS) == 2
-    assert not marker.exists()
-    (manifest_artifact,) = [
-        item for item in outcome.result["artifacts"] if item["role"] == "evidence-manifest"
-    ]
-    manifest_path = outcome.result_path.parent / manifest_artifact["path"]
-    recorded_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    trial = recorded_manifest["trial"]
-    assert trial["name"] == outcome.result["trial"]["name"] == TRIAL
-    assert trial["path"] == f"trials/{TRIAL}/trial.json"
-    assert trial["outcome"] == "FAIL"
-    trial_file = manifest_path.parent / trial["path"]
-    assert trial["sha256"] == hashlib.sha256(trial_file.read_bytes()).hexdigest()
-    trial_document = json.loads(trial_file.read_text(encoding="utf-8"))
-    assert "end" not in trial_document
-    assert "trial-01" not in json.dumps(recorded_manifest)
-    verify_run(outcome.result_path.parent)
-    assert_conforms(workspace["out"])
-
-
-def test_a_mission_failure_whose_stop_fails_records_error(workspace, plugins, monkeypatch):
-    _arm(monkeypatch, [], stop_at=3)
-    monkeypatch.setenv("LOOP_SIM_STOP", "raise")
-    marker = _mark_evaluator(workspace)
-    _recorded_error(workspace, "ctl", "loop", "stop() failed: stop exploded", duration_s=0.2)
-    assert len(plugins["ctl"].CALLS) == 2
-    assert not marker.exists()
-
-
-def test_mission_failure_exits_0_and_writes_the_run_folder(workspace, plugins, monkeypatch):
-    _arm(monkeypatch, [], stop_at=3)
-    result = _cli(_config(workspace, duration_s=0.2), workspace, "--robot", "ctl", "--sim", "mock")
-    assert result.exit_code == 0, result.stderr
-    assert "FAIL" in result.output
-    assert len(plugins["ctl"].CALLS) == 2
-    (run_json,) = workspace["out"].glob("runs/*/run.json")
-    document = json.loads(run_json.read_text(encoding="utf-8"))
-    assert document["verdict"] == "FAIL"
-    assert (run_json.parent / "stop.json").is_file()
-
-
-def test_a_simulator_that_swallows_the_stop_is_an_execution_error(workspace, plugins, monkeypatch):
-    monkeypatch.setenv("LOOP_SIM_MODE", "swallow-stop")
-    ticks: list[int] = []
-    _arm(monkeypatch, ticks, stop_at=3)
-    _recorded_error(
-        workspace,
-        "ctl",
-        "loop",
-        "returned instead of letting StopRequested propagate",
-        duration_s=0.2,
-    )
-    assert ticks == [1, 2, 3]
-    assert len(plugins["ctl"].CALLS) == 2
-    assert len(plugins["loop"].CAUGHT) == 8
-    assert set(plugins["loop"].CAUGHT) == {("StopRequested", 3, STOP_REASON)}
-
-
-def test_a_simulator_that_continues_and_reraise_is_an_execution_error(
-    workspace, plugins, monkeypatch
-):
-    monkeypatch.setenv("LOOP_SIM_MODE", "continue-reraise")
-    ticks: list[int] = []
-    _arm(monkeypatch, ticks, stop_at=3)
-    _recorded_error(workspace, "ctl", "loop", "did not stop fully", duration_s=0.2)
-    assert ticks == [1, 2, 3]
-    assert len(plugins["ctl"].CALLS) == 2
-    assert plugins["loop"].CAUGHT == [("StopRequested", 3, STOP_REASON)] * 8
-
-
-def test_no_stop_keeps_todays_completed_closed_loop(workspace, plugins, monkeypatch):
-    ticks: list[int] = []
-    _arm(monkeypatch, ticks, stop_at=None)
+def test_a_completed_closed_loop_records_time_limit_and_no_stop_record(workspace, plugins):
     outcome = _run(workspace, "ctl", "mock", duration_s=0.2)
     assert outcome.verdict == "PASS"
     trial, trial_document = _manifest_trial(outcome.result_path.parent, outcome.result)
     assert trial["outcome"] == "PASS"
     assert trial_document["end"] == "time_limit"
-    assert ticks == list(range(1, 11))
     assert len(plugins["ctl"].CALLS) == 10
     assert not any(item["role"] == "stop-record" for item in outcome.result["artifacts"])
     assert not (outcome.result_path.parent / "stop.json").exists()
     assert set(outcome.result) == RUN_JSON_KEYS
     verify_run(outcome.result_path.parent)
-
-
-def test_swallowed_stop_exits_1_from_the_cli_and_records_error(workspace, plugins, monkeypatch):
-    monkeypatch.setenv("LOOP_SIM_MODE", "swallow-stop")
-    _arm(monkeypatch, [], stop_at=3)
-    result = _cli(_config(workspace, duration_s=0.2), workspace, "--robot", "ctl", "--sim", "loop")
-    assert result.exit_code == 1
-    assert "returned instead of letting StopRequested propagate" in result.stderr
-    _assert_error_recorded(workspace["out"], "returned instead of letting StopRequested propagate")
 
 
 # --- docs -------------------------------------------------------------------------------------
@@ -1066,7 +903,7 @@ def test_readme_and_help_document_the_closed_loop():
         assert needle in readme, needle
     for needle in ("trial.duration_s", "run_with_robot"):
         assert needle in help_text, needle
-    for needle in ("stop.json", "stop-record", "mission failure"):
+    for needle in ("stop.json", "stop-record"):
         assert needle in readme, needle
         assert needle in help_text, needle
 

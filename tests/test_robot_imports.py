@@ -106,8 +106,6 @@ SIM_ALLOWED = frozenset(
         "SimResolutionError",
         "SimulationObservation",
         "Simulator",
-        "StopRequest",
-        "StopRequested",
         "classify_run",
         "describe_sim",
         "load_sim",
