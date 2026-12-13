@@ -190,8 +190,9 @@ def test_the_boundary_check_schema():
 class Walker:
     """A controlled simulator whose base walks a fixed step each period."""
 
-    def __init__(self, step=(0.5, 0.0), *, pose=True, swallow=False):
+    def __init__(self, step=(0.5, 0.0), *, pose=True, swallow=False, start=(0.0, 0.0)):
         self.step = step
+        self.start = start
         self.pose = pose
         self.swallow = swallow
         self.robot_calls = 0
@@ -205,7 +206,11 @@ class Walker:
     def _observe(self, tick):
         values = {"tick": tick}
         if self.pose:
-            position = [self.step[0] * tick, self.step[1] * tick, 0.7]
+            position = [
+                self.start[0] + self.step[0] * tick,
+                self.start[1] + self.step[1] * tick,
+                0.7,
+            ]
             values["base_pose"] = {"position": position, "quaternion": [1.0, 0.0, 0.0, 0.0]}
         return SimulationObservation(step=tick, time_s=round(tick * 0.02, 9), values=values)
 
@@ -452,6 +457,24 @@ def test_a_bounded_trial_without_a_position_is_an_execution_error(tmp_path, monk
     assert run["verdict"] == "INCONCLUSIVE"
     assert recorded["outcome"] == "ERROR"
     assert check["status"] == "checked"
+    assert (stop["outcome"], stop["control_calls"], stop["end"]) == ("execution-error", 1, None)
+
+
+@pytest.mark.parametrize("start", [(3.0, 0.0), (5.0, 0.0), (3.0, 0.75)])
+def test_a_trial_that_starts_on_or_past_the_exit_is_an_execution_error(
+    tmp_path, monkeypatch, start
+):
+    # On the exit edge, beyond it, and on the vertex the exit shares with wall-left.
+    _use(monkeypatch, Walker((0.0, 0.0), start=start), exit="exit")
+    with pytest.raises(VerificationExecutionError) as caught:
+        run_verification(
+            _config(tmp_path, monkeypatch, BOUNDED), tmp_path / "out", robot="mock", sim="mock"
+        )
+    assert isinstance(caught.value.__cause__.__cause__, b.StartError)
+    run, recorded, _, check, stop = _recorded(tmp_path / "out")
+    assert run["verdict"] == "INCONCLUSIVE"
+    assert recorded["outcome"] == "ERROR"
+    assert check == {"status": "checked", "reason": None}
     assert (stop["outcome"], stop["control_calls"], stop["end"]) == ("execution-error", 1, None)
 
 

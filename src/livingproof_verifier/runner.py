@@ -71,9 +71,11 @@ from mcap.writer import Writer
 
 from . import __version__
 from .boundaries import (
+    MISSION_DONE,
     UNDECLARED,
     BoundaryPlan,
     PositionError,
+    StartError,
     base_position,
     crossed_edge,
     end_word,
@@ -662,6 +664,7 @@ class _ControlRecorder:
         self.end: EndRequest | None = None
         self.position_failure: tuple[int, Exception] | None = None
         self.final_end: str | None = None
+        self.start_failure: tuple[int, StartError] | None = None
         self._previous: tuple[float, float] | None = None
 
     def model(self) -> RobotModel:
@@ -674,6 +677,8 @@ class _ControlRecorder:
         tick = self.calls
         if self.end is not None:
             raise EndTrial(self.end)
+        if self.start_failure is not None:
+            raise self.start_failure[1]
         plan = self.boundary
         if plan is not None and plan.boundary is not None:
             try:
@@ -682,6 +687,15 @@ class _ControlRecorder:
                 self.position_failure = (tick, exc)
                 raise
             edge = crossed_edge(plan.boundary, self._previous or position, position, plan.exit)
+            if (
+                edge is not None
+                and self._previous is None
+                and end_word(edge, plan.exit) == MISSION_DONE
+            ):
+                # The first position is on or past the exit: a bad spawn, not a mission done.
+                failure = StartError(f"the trial starts on or past the exit edge {plan.exit!r}")
+                self.start_failure = (tick, failure)
+                raise failure
             if edge is not None:
                 self.end = EndRequest(end_word(edge, plan.exit), tick)
                 raise EndTrial(self.end)
@@ -1024,6 +1038,15 @@ def _run_closed_loop(
             f"{tick}: {cause}"
         )
         problem.__cause__ = raised
+        state.fail(problem)
+        return _observation_list(observations)
+    if loop.recorder.start_failure is not None:
+        tick, cause = loop.recorder.start_failure
+        problem = VerificationExecutionError(
+            f"Simulator {sim_name!r} started the robot where the boundary check cannot run it "
+            f"(tick {tick}): {cause}"
+        )
+        problem.__cause__ = cause
         state.fail(problem)
         return _observation_list(observations)
     result = classify_run(

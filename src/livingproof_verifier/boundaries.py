@@ -39,6 +39,14 @@ class PositionError(ValueError):
     """The simulator's observation has no usable ``base_pose.position`` to check."""
 
 
+class StartError(ValueError):
+    """The trial starts on or past the scenario's exit edge, so it cannot be run (Rivet, #82 L2).
+
+    A first position whose crossing would be ``mission-done`` is a bad spawn, not a mission
+    done: the trial is an execution error instead of a clean end.
+    """
+
+
 @dataclass(frozen=True)
 class Boundary:
     """A declared region: its vertices and the name of each edge, in order."""
