@@ -2,8 +2,8 @@
 """Require that every system-test run used the mock simulator (#33).
 
 ``check_system_sim.py RESULTS_DIR... [--simulator mock] [--world-id ID]
-[--image-version VERSION] [--expect-end WORD] [--artifact-prefix PREFIX --case NAME=VERDICT...]
-[--summary FILE]`` finds each
+[--image-version VERSION] [--expect-end WORD] [--expect-boundary-check STATUS]
+[--artifact-prefix PREFIX --case NAME=VERDICT...] [--summary FILE]`` finds each
 ``run.json`` under the downloaded system-test results and exits 1, naming what is
 missing, unless each run shows the simulator was involved:
 
@@ -17,7 +17,10 @@ missing, unless each run shows the simulator was involved:
   recorded ``ref`` is digest-pinned with its ``sha256:...`` part as ``digest`` (verifier#64);
 - with ``--expect-end``, the trial file is the closed-loop record ``{"end", "observations"}``
   (an open-loop trial file is a bare list) and its ``end`` is that word, so a closed-loop
-  trial ran and ended as expected (verifier#73).
+  trial ran and ended as expected (verifier#73);
+- with ``--expect-boundary-check``, the run lists ``boundary-check.json`` (role ``x-boundary-check``)
+  with its sha256 and its ``status`` is that word (``checked`` for a world that declares its
+  boundaries), so the boundary check was applied and not skipped (verifier#73).
 
 With ``--case``, each case's results must be in exactly one downloaded artifact folder
 ``<PREFIX>-<NAME>-<run_id>-<attempt>`` holding exactly one ``run.json`` whose verdict is
@@ -39,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 TRIAL_FILE = "trial.json"
+BOUNDARY_ROLE = "x-boundary-check"
 SIM_FILE = "sim-observations.mcap"
 SIM_TOPIC = "/sim/observation"
 IMAGE_REF = re.compile(r"[^@\s]+@(?P<digest>sha256:[0-9a-f]{64})")
@@ -120,6 +124,29 @@ def check_end(run_json: Path, run: dict[str, Any], trial_name: Any, expected: st
     return expected
 
 
+def check_boundary(run_json: Path, run: dict[str, Any], expected: str) -> str:
+    """Return the boundary check's ``status`` if it is ``expected``, or raise ``SimEvidenceError``."""
+    artifacts = run.get("artifacts") if isinstance(run.get("artifacts"), list) else []
+    listed = [a for a in artifacts if isinstance(a, dict) and a.get("role") == BOUNDARY_ROLE]
+    if len(listed) != 1 or not isinstance(listed[0].get("path"), str):
+        raise SimEvidenceError(f"{run_json}: expected one {BOUNDARY_ROLE} artifact")
+    file = run_json.parent / listed[0]["path"]
+    if not file.is_file():
+        raise SimEvidenceError(f"{run_json}: {listed[0]['path']} is listed but not on disk")
+    if listed[0].get("sha256") != _sha256(file):
+        raise SimEvidenceError(f"{run_json}: {listed[0]['path']} does not match its listed sha256")
+    try:
+        record = json.loads(file.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SimEvidenceError(f"{run_json}: {listed[0]['path']} is not JSON: {exc}") from exc
+    status = record.get("status") if isinstance(record, dict) else None
+    if status != expected:
+        raise SimEvidenceError(
+            f"{run_json}: the boundary check is {status!r}, expected {expected!r}"
+        )
+    return expected
+
+
 def check_run(
     run_json: Path,
     *,
@@ -127,6 +154,7 @@ def check_run(
     world_id: str | None = None,
     image_version: str | None = None,
     expect_end: str | None = None,
+    expect_boundary_check: str | None = None,
 ) -> dict[str, Any]:
     """Return what the run recorded about its simulator, or raise ``SimEvidenceError``."""
     try:
@@ -189,10 +217,17 @@ def check_run(
     image = check_image(run_json, provenance, image_version) if image_version is not None else None
     end = check_end(run_json, run, trial_name, expect_end) if expect_end is not None else None
 
+    boundary = (
+        check_boundary(run_json, run, expect_boundary_check)
+        if expect_boundary_check is not None
+        else None
+    )
+
     return {
         "run": run_json,
         "image": image,
         "end": end,
+        "boundary_check": boundary,
         "name": recorded["name"],
         "distribution": recorded.get("distribution"),
         "version": recorded["version"],
@@ -210,6 +245,7 @@ def check_results(
     world_id: str | None = None,
     image_version: str | None = None,
     expect_end: str | None = None,
+    expect_boundary_check: str | None = None,
 ) -> list[dict[str, Any]]:
     """Check every ``run.json`` under ``roots``; there must be at least one."""
     runs = sorted(path for root in roots for path in Path(root).rglob("run.json"))
@@ -222,6 +258,7 @@ def check_results(
             world_id=world_id,
             image_version=image_version,
             expect_end=expect_end,
+            expect_boundary_check=expect_boundary_check,
         )
         for path in runs
     ]
@@ -236,6 +273,7 @@ def check_cases(
     world_id: str | None = None,
     image_version: str | None = None,
     expect_end: str | None = None,
+    expect_boundary_check: str | None = None,
 ) -> list[dict[str, Any]]:
     """Map each case's artifact folder to one ``run.json`` with that case's verdict."""
     folder = re.compile(rf"{re.escape(prefix)}-(?P<case>[A-Za-z0-9_]+)-\d+-\d+")
@@ -272,6 +310,7 @@ def check_cases(
             world_id=world_id,
             image_version=image_version,
             expect_end=expect_end,
+            expect_boundary_check=expect_boundary_check,
         )
         results.append({**item, "case": case, "verdict": recorded})
     return results
@@ -293,6 +332,8 @@ def summary_line(found: dict[str, Any]) -> str:
         recorded = f", image `{image['version']}`{ref}"
     if found.get("end"):
         recorded += f", trial ended `{found['end']}`"
+    if found.get("boundary_check"):
+        recorded += f", boundary check `{found['boundary_check']}`"
     return (
         f"- {case}Simulator `{found['name']}` {found['distribution']} {found['version']}, "
         f"entry point `{found['entry_point']}`: `{found['path']}` "
@@ -307,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--world-id")
     parser.add_argument("--image-version")
     parser.add_argument("--expect-end")
+    parser.add_argument("--expect-boundary-check")
     parser.add_argument("--artifact-prefix")
     parser.add_argument("--case", type=_case, action="append", default=[])
     parser.add_argument("--summary", type=Path)
@@ -323,6 +365,7 @@ def main(argv: list[str] | None = None) -> int:
                 world_id=args.world_id,
                 image_version=args.image_version,
                 expect_end=args.expect_end,
+                expect_boundary_check=args.expect_boundary_check,
             )
         else:
             found = check_results(
@@ -331,6 +374,7 @@ def main(argv: list[str] | None = None) -> int:
                 world_id=args.world_id,
                 image_version=args.image_version,
                 expect_end=args.expect_end,
+                expect_boundary_check=args.expect_boundary_check,
             )
     except SimEvidenceError as exc:
         print(f"System test simulator check failed: {exc}", file=sys.stderr)

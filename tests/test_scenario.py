@@ -56,6 +56,10 @@ SPY_SIM = textwrap.dedent(
     from livingproof_sim import SimulationObservation
 
 
+    # The bounded world checks the base position each tick; the origin is inside it.
+    AT_ORIGIN = {"base_pose": {"position": [0.0, 0.0, 0.0]}}
+
+
     class SpySimulator:
         def _log(self, event, payload=None):
             with open(os.environ["SPY_LOG"], "a", encoding="utf-8") as handle:
@@ -66,15 +70,17 @@ SPY_SIM = textwrap.dedent(
 
         def run(self, trial):
             self._log("run", trial)
-            return [SimulationObservation(step=0, time_s=0.0, values={})]
+            return [SimulationObservation(step=0, time_s=0.0, values=AT_ORIGIN)]
 
         def run_with_robot(self, trial, robot):
             self._log("run_with_robot", trial)
             dt = robot.model().control_dt_s
-            observations = [SimulationObservation(step=0, time_s=0.0, values={})]
+            observations = [SimulationObservation(step=0, time_s=0.0, values=AT_ORIGIN)]
             for tick in range(1, trial["steps"] + 1):
-                robot.control({}, dict(trial["command"]))
-                observations.append(SimulationObservation(step=tick, time_s=tick * dt, values={}))
+                robot.control(AT_ORIGIN, dict(trial["command"]))
+                observations.append(
+                    SimulationObservation(step=tick, time_s=tick * dt, values=AT_ORIGIN)
+                )
             return observations
 
         def stop(self):

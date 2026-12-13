@@ -211,7 +211,7 @@ jobs:
         run: |
           uv sync --locked --no-python-downloads
           uv run --locked --no-sync --no-python-downloads python tools/check_system_sim.py \
-            --simulator mock --expect-end time_limit \
+            --simulator mock --expect-end time_limit --expect-boundary-check checked \
             --image-version 13.0.0 \
             --artifact-prefix verifier-bounded-results \
             --case pass=PASS \
