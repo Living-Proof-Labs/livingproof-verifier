@@ -283,7 +283,56 @@ def _extract_verdict(payload: dict[str, Any]) -> str:
     scenario = payload.get("scenario")
     if isinstance(scenario, dict) and isinstance(scenario.get("steps"), list):
         return _fold_step_verdicts(scenario["steps"])
+    integrity = payload.get("integrity")
+    if isinstance(integrity, dict) and isinstance(integrity.get("run"), dict):
+        return _integrity_run_verdict(integrity)
     return "INCONCLUSIVE"
+
+
+def _integrity_run_verdict(integrity: dict[str, Any]) -> str:
+    """One verdict from a ``livingproof-evaluator-result/2.0.0`` integrity payload.
+
+    That payload has no robot verdict (its schema rejects ``verdict``). Its own judgement is
+    ``integrity.run.test_system_status``: COMPLETED means the reported checks found a
+    trustworthy test system; ERROR (a test-system finding) and INCONCLUSIVE (no check was
+    applicable) both carry ``run.conclusion: INCONCLUSIVE``. Only a COMPLETED run with
+    ``success`` true, no conclusion, every trial row COMPLETED, and at least one applicable check
+    with every applicable check succeeded is a PASS here. Anything
+    else, including a missing or unknown status, is INCONCLUSIVE: an untrusted test system never
+    grades the run PASS, and this payload never produces FAIL.
+    """
+    run = integrity["run"]
+    trials = integrity.get("trials")
+    trusted = (
+        run.get("test_system_status") == "COMPLETED"
+        and run.get("success") is True
+        and "conclusion" not in run
+        and isinstance(trials, list)
+        and len(trials) > 0
+        and all(
+            isinstance(trial, dict) and trial.get("test_system_status") == "COMPLETED"
+            for trial in trials
+        )
+        and _some_applicable_check_and_all_applicable_succeeded(integrity.get("checks"))
+    )
+    return "PASS" if trusted else "INCONCLUSIVE"
+
+
+def _some_applicable_check_and_all_applicable_succeeded(checks: Any) -> bool:
+    """True when at least one check was applicable and every applicable check succeeded.
+
+    Earlier integrity result formats read COMPLETED, success true and 100 even when no reported
+    check was applicable; evaluator-run says that reading does not mean the run was trustworthy.
+    A check that was not applicable judged nothing and is outside the run's percentage, so it
+    neither counts towards trust nor against it. A check entry that is not an object, or whose
+    ``applicable`` is not a boolean, is not a judgement the run can rest on.
+    """
+    if not isinstance(checks, list) or not checks:
+        return False
+    if not all(isinstance(c, dict) and isinstance(c.get("applicable"), bool) for c in checks):
+        return False
+    applicable = [c for c in checks if c["applicable"] is True]
+    return bool(applicable) and all(c.get("success") is True for c in applicable)
 
 
 def _fold_step_verdicts(steps: list[Any]) -> str:

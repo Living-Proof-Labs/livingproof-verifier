@@ -1,0 +1,186 @@
+{
+  "format": "livingproof-evaluator-result/2.0.0",
+  "evaluator": {
+    "id": "livingproof-run-integrity",
+    "version": "3.0.10",
+    "execution": "deterministic",
+    "display_name": "Run Integrity",
+    "publisher": "Living Proof Labs",
+    "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"3.5\" stroke=\"currentColor\" stroke-width=\"2\"/><path d=\"M6.5 12.5h3l1.2-3 2.2 7 1.6-4H17.5\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"
+  },
+  "inputs": [
+    {
+      "role": "manifest",
+      "uri": "g1-mujoco-manifest.json",
+      "sha256": "8a2ca10efc786eb56ece2384b8d711bb88a3de67ad088412ded54b8857dbaf6b"
+    },
+    {
+      "role": "observations",
+      "uri": "trials/g1-mujoco/trial.json",
+      "sha256": "d1e4250bd4ae53428ff2a6b3cf3b4caf645457bb6032152e34a45a5b8abef01b"
+    }
+  ],
+  "timestamps": {
+    "started_at": "2026-12-13T15:05:44Z",
+    "completed_at": "2026-12-13T15:05:44Z"
+  },
+  "integrity": {
+    "run": {
+      "id": "run",
+      "test_system_status": "COMPLETED",
+      "success": true,
+      "percentage": 100.0
+    },
+    "trials": [
+      {
+        "id": "g1-mujoco",
+        "test_system_status": "COMPLETED",
+        "success": true,
+        "percentage": 100
+      }
+    ],
+    "checks": [
+      {
+        "id": "completeness",
+        "version": "1.1.0",
+        "applicable": true,
+        "success": true,
+        "percentage": 100.0,
+        "findings": []
+      },
+      {
+        "id": "pins",
+        "version": "1.1.0",
+        "applicable": false,
+        "success": true,
+        "findings": [],
+        "not_checked": [
+          {
+            "subject": "specs",
+            "reason": "not-declared"
+          },
+          {
+            "subject": "runner",
+            "reason": "not-declared"
+          },
+          {
+            "subject": "verifier",
+            "reason": "not-declared"
+          },
+          {
+            "subject": "world",
+            "reason": "not-declared"
+          },
+          {
+            "subject": "configuration",
+            "reason": "not-declared"
+          }
+        ]
+      },
+      {
+        "id": "plan-conformance",
+        "version": "1.2.0",
+        "applicable": false,
+        "success": true,
+        "findings": [],
+        "not_checked": [
+          {
+            "subject": "lock-command-speed",
+            "reason": "not-declared"
+          }
+        ]
+      },
+      {
+        "id": "termination",
+        "version": "1.1.0",
+        "applicable": true,
+        "success": true,
+        "percentage": 100.0,
+        "findings": [],
+        "referrals": []
+      },
+      {
+        "id": "recording",
+        "version": "1.2.0",
+        "applicable": false,
+        "success": true,
+        "findings": [],
+        "not_checked": []
+      }
+    ]
+  },
+  "descriptor": {
+    "title": "Run Integrity",
+    "purpose": "Judges whether the run and the test system can be trusted.",
+    "version": "3.0.10",
+    "kind": "Test system",
+    "source": "Living Proof Labs",
+    "tier": "test_system_status",
+    "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\"><rect x=\"3.5\" y=\"4.5\" width=\"17\" height=\"15\" rx=\"3.5\" stroke=\"currentColor\" stroke-width=\"2\"/><path d=\"M6.5 12.5h3l1.2-3 2.2 7 1.6-4H17.5\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
+    "icon_accessible_name": "Run Integrity",
+    "success_copy": "The trial has its observation file. Every trial that ended on its own stopped for a reason the plan allows.",
+    "facts": [
+      {
+        "state": "passed",
+        "label": "Trial evidence is complete",
+        "detail": "The trial has its observation file."
+      },
+      {
+        "state": "passed",
+        "label": "Trials ended for allowed reasons",
+        "detail": "Every trial that ended on its own stopped for a reason the plan allows."
+      },
+      {
+        "state": "not_checked",
+        "label": "Runner, world and settings match the lock",
+        "detail": "Nothing in this run applied to it."
+      },
+      {
+        "state": "not_checked",
+        "label": "Spec files",
+        "detail": "The lock does not declare its spec files, so they could not be compared with the lock."
+      },
+      {
+        "state": "not_checked",
+        "label": "Runner",
+        "detail": "The lock does not declare its runner, so it could not be compared with the lock."
+      },
+      {
+        "state": "not_checked",
+        "label": "Verifier",
+        "detail": "The lock does not declare its verifier, so it could not be compared with the lock."
+      },
+      {
+        "state": "not_checked",
+        "label": "World",
+        "detail": "The lock does not declare its world, so it could not be compared with the lock."
+      },
+      {
+        "state": "not_checked",
+        "label": "Configuration",
+        "detail": "The lock does not declare its configuration, so it could not be compared with the lock."
+      },
+      {
+        "state": "not_checked",
+        "label": "Trials match the plan",
+        "detail": "The plan or the lock records no command speed."
+      },
+      {
+        "state": "not_checked",
+        "label": "Command speed against the lock",
+        "detail": "The plan or the lock does not record a command speed, so there was nothing to compare."
+      },
+      {
+        "state": "not_checked",
+        "label": "Recordings are usable",
+        "detail": "Nothing in this run applied to it."
+      },
+      {
+        "state": "setting",
+        "label": "Stop reasons allowed",
+        "detail": "time-limit, mission-done, left-world, adapter-or-scenario-done. simulation-broken is never allowed.",
+        "default": true
+      }
+    ]
+  }
+}
