@@ -54,10 +54,6 @@ def _config(tmp_path: Path, monkeypatch, **trial) -> Path:
     mods.mkdir()
     (mods / "rcs_eval.py").write_text(EVALUATOR, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(mods))
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"format": "livingproof-hallway-evidence/2.0.0", "trials": {"count": 1}}),
-        encoding="utf-8",
-    )
     (tmp_path / "eval.json").write_text(
         json.dumps(
             {
@@ -75,7 +71,7 @@ def _config(tmp_path: Path, monkeypatch, **trial) -> Path:
         json.dumps(
             {
                 "format": CONFIG_FORMAT,
-                "trial": {"name": TRIAL, "evidence_manifest": "manifest.json", **trial},
+                "trial": {"name": TRIAL, **trial},
                 "evaluators": [{"descriptor": "eval.json"}],
             }
         ),

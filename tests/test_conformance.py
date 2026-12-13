@@ -29,12 +29,14 @@ parser = argparse.ArgumentParser()
 parser.add_argument("manifest", type=Path)
 parser.add_argument("--out", type=Path)
 parser.add_argument("--out-dir", type=Path)
+parser.add_argument("--verdict", default="PASS")
+parser.add_argument("--note", default="")
 args = parser.parse_args()
-data = json.loads(args.manifest.read_text(encoding="utf-8"))
+json.loads(args.manifest.read_text(encoding="utf-8"))
 payload = {
     "format": "livingproof-evaluator-result/2.0.0",
     "evaluator": {"id": "conform", "version": "1.0.0"},
-    "conclusion": data.get("verdict", "PASS"),
+    "conclusion": args.verdict,
 }
 if args.out:
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -55,21 +57,20 @@ def evaluator_env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _config(base: Path, *, mode: str = "result", manifest: dict | None = None) -> Path:
+def _config(base: Path, *, mode: str = "result", verdict: str = "PASS") -> Path:
     base.mkdir(parents=True, exist_ok=True)
-    (base / "manifest.json").write_text(json.dumps(manifest or {}), encoding="utf-8")
     target = "{result}" if mode == "result" else "{result_dir}"
     flag = "--out" if mode == "result" else "--out-dir"
     cfg = {
         "format": CONFIG_FORMAT,
-        "trial": {"name": "walk-hallway", "evidence_manifest": "manifest.json"},
+        "trial": {"name": "walk-hallway"},
         "provenance": {"commit": "abc1234"},
         "evaluators": [
             {
                 "id": "conform",
                 "grading": "robot",
                 "entrypoint": {"module": "conform_eval"},
-                "arguments": ["{evidence_manifest}", flag, target],
+                "arguments": ["{evidence_manifest}", flag, target, "--verdict", verdict],
                 "exit_codes": {"0": "result"},
                 "result": "livingproof-evaluator-result/2.0.0",
             }
@@ -111,11 +112,9 @@ def test_livingproof_sim_floor_is_at_least_1_2_0():
 
 def test_written_results_and_each_run_folder_conform(evaluator_env):
     output = evaluator_env / "out"
-    passed = run_verification(
-        _config(evaluator_env / "single", manifest={"verdict": "PASS"}), output
-    )
+    passed = run_verification(_config(evaluator_env / "single", verdict="PASS"), output)
     failed = run_verification(
-        _config(evaluator_env / "directory", mode="dir", manifest={"verdict": "FAIL"}), output
+        _config(evaluator_env / "directory", mode="dir", verdict="FAIL"), output
     )
 
     # Produced results folder, then each run folder the writer stored in it.

@@ -24,12 +24,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CONFIG_FORMAT = "livingproof-verifier-config/1.0.0"
+CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
 TRIAL = "livingproof-bounded-closed-loop"
 DURATION_S = 1.0
 CONFIG = "config.json"
+# The config for the shared system test mock cases, which run open loop in a world named by
+# id and version only. The system test replaces its evaluators with each case mock evaluator.
+MOCK_CONFIG = "mock-config.json"
+MOCK_TRIAL = "livingproof-integration-fixture"
+MOCK_WORLD = {"id": "hallway-open", "version": "0.1.0"}
 WORLD = "world.json"
-MANIFEST = "manifest.json"
 EVALUATOR = "mock-evaluator-pass.json"
 DESCRIPTOR = {
     "format": "livingproof-evaluator-implementation/2",
@@ -67,7 +71,6 @@ def stage(world: Path, out_dir: Path) -> Path:
     check_world(world)
     out_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(world, out_dir / WORLD)
-    (out_dir / MANIFEST).write_text("{}\n", encoding="utf-8")
     (out_dir / EVALUATOR).write_text(json.dumps(DESCRIPTOR, indent=2) + "\n", encoding="utf-8")
     config = {
         "format": CONFIG_FORMAT,
@@ -75,11 +78,16 @@ def stage(world: Path, out_dir: Path) -> Path:
             "name": TRIAL,
             "world": {"document": WORLD},
             "duration_s": DURATION_S,
-            "evidence_manifest": MANIFEST,
         },
         "evaluators": [{"descriptor": EVALUATOR}],
     }
     (out_dir / CONFIG).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    mock_config = {
+        "format": CONFIG_FORMAT,
+        "trial": {"name": MOCK_TRIAL, "world": MOCK_WORLD},
+        "evaluators": [{"descriptor": EVALUATOR}],
+    }
+    (out_dir / MOCK_CONFIG).write_text(json.dumps(mock_config, indent=2) + "\n", encoding="utf-8")
     return out_dir / CONFIG
 
 

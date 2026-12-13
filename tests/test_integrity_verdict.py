@@ -32,19 +32,19 @@ from livingproof_verifier.runner import CONFIG_FORMAT
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "integrity"
 
-# Each fake evaluator writes the manifest's object under --key verbatim as its result.
+# Each fake evaluator writes the JSON file at --payload verbatim as its result.
 _FAKE = """
 import argparse, json
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument("manifest", type=Path)
-parser.add_argument("--key")
+parser.add_argument("--payload", type=Path)
 parser.add_argument("--out", type=Path)
 args = parser.parse_args()
-data = json.loads(args.manifest.read_text(encoding="utf-8"))
+json.loads(args.manifest.read_text(encoding="utf-8"))
 args.out.parent.mkdir(parents=True, exist_ok=True)
-args.out.write_text(json.dumps(data[args.key]), encoding="utf-8")
+args.out.write_text(args.payload.read_text(encoding="utf-8"), encoding="utf-8")
 """.strip()
 
 
@@ -61,12 +61,12 @@ def _scenario(verdicts: list[str]) -> dict:
     }
 
 
-def _evaluator(eval_id: str, key: str, grading: str, fmt: str) -> dict:
+def _evaluator(eval_id: str, payload: Path, grading: str, fmt: str) -> dict:
     return {
         "id": eval_id,
         "grading": grading,
         "entrypoint": {"module": "fake_eval"},
-        "arguments": ["{evidence_manifest}", "--key", key, "--out", "{result}"],
+        "arguments": ["{evidence_manifest}", "--payload", str(payload), "--out", "{result}"],
         "exit_codes": {"0": "result"},
         "result": fmt,
     }
@@ -77,15 +77,14 @@ def _run(tmp_path: Path, monkeypatch, integrity: dict, scenario: dict | None = N
     mods.mkdir()
     (mods / "fake_eval.py").write_text(_FAKE, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(mods))
-    manifest = tmp_path / "evidence" / "manifest.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text(
-        json.dumps({"integrity": integrity, "scenario": scenario}), encoding="utf-8"
-    )
+    payloads = tmp_path / "payloads"
+    payloads.mkdir()
+    (payloads / "integrity.json").write_text(json.dumps(integrity), encoding="utf-8")
+    (payloads / "scenario.json").write_text(json.dumps(scenario), encoding="utf-8")
     evaluators = [
         _evaluator(
             "livingproof-run-integrity",
-            "integrity",
+            payloads / "integrity.json",
             "none",
             "livingproof-evaluator-result/2.0.0",
         )
@@ -93,7 +92,10 @@ def _run(tmp_path: Path, monkeypatch, integrity: dict, scenario: dict | None = N
     if scenario is not None:
         evaluators.append(
             _evaluator(
-                "livingproof-scenario", "scenario", "robot", "livingproof-evaluator-result/1.1.0"
+                "livingproof-scenario",
+                payloads / "scenario.json",
+                "robot",
+                "livingproof-evaluator-result/1.1.0",
             )
         )
     config = tmp_path / "config.json"
@@ -101,7 +103,7 @@ def _run(tmp_path: Path, monkeypatch, integrity: dict, scenario: dict | None = N
         json.dumps(
             {
                 "format": CONFIG_FORMAT,
-                "trial": {"name": "g1-mujoco", "evidence_manifest": "evidence/manifest.json"},
+                "trial": {"name": "g1-mujoco"},
                 "provenance": {"commit": "abc1234"},
                 "evaluators": evaluators,
             }

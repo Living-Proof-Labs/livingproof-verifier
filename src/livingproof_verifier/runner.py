@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,13 +82,25 @@ from .boundaries import (
     plan_boundary,
 )
 from .records import BOUNDARY_CHECK_SCHEMA, STOP_RECORD_SCHEMA, RecordSchemaError, check_record
-from .scenario import ResolvedScenario, ScenarioError, resolve_scenario
+from .scenario import ResolvedScenario, ScenarioError, resolve_scenario, spec_bytes
 from .uuidv7 import uuid7
 
-CONFIG_FORMAT = "livingproof-verifier-config/1.0.0"
+CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
+
+# The evidence manifest the verifier generates for every run. This is the one format the
+# evaluators read today; the verifier writes the document and nothing configures it.
+EVIDENCE_MANIFEST_FORMAT = "livingproof-hallway-evidence/2.0.0"
+
+# The file name of the generated manifest under the trial's ``evidence-manifest`` folder.
+EVIDENCE_MANIFEST_FILE = "manifest.json"
 STOP_RECORD_FILE = "stop.json"
 BOUNDARY_CHECK_FILE = "boundary-check.json"
 ROLE_BOUNDARY_CHECK = "x-boundary-check"
+# The scenario spec and the world document a trial used, copied into the run (verifier#89).
+ROLE_SCENARIO_SPEC = "x-scenario-spec"
+ROLE_WORLD = "x-world"
+SCENARIO_SPEC_FILE = "parameters.json"
+WORLD_FILE = "world.json"
 THRESHOLDS_FILE = "thresholds.json"
 SIM_OBSERVATION_FILE = "sim-observations.mcap"
 ROBOT_TOPIC = "/robot/observation"
@@ -104,6 +117,32 @@ MAX_ROBOT_CALL_TIMEOUT_S = MAX_DURATION_S
 
 class VerificationExecutionError(RuntimeError):
     """Raised when a verification run cannot execute (distinct from a recorded FAIL)."""
+
+
+class RemovedConfigKeyError(VerificationExecutionError):
+    """Raised when the configuration sets a key this format no longer accepts.
+
+    ``key`` is the dotted name of the key, such as ``trial.evidence_manifest``.
+    """
+
+    def __init__(self, key: str, message: str) -> None:
+        super().__init__(message)
+        self.key = key
+
+
+class WorldDocumentError(VerificationExecutionError):
+    """Raised when the configured world document does not name itself.
+
+    ``key`` is the configuration key that names the document (``trial.world.document``), and
+    ``field`` is the document field that is missing, not a string or empty: ``id`` or
+    ``content_version``. ``run.json`` names the world from these two, so a document without
+    both is refused before anything runs or is written.
+    """
+
+    def __init__(self, key: str, field: str, message: str) -> None:
+        super().__init__(message)
+        self.key = key
+        self.field = field
 
 
 @dataclass(frozen=True)
@@ -390,7 +429,7 @@ def _aggregate_verdict(verdicts: list[str]) -> str:
     return "INCONCLUSIVE"
 
 
-def _check_trial_name(trial_name: str, manifest_path: Path) -> None:
+def _check_trial_name(trial_name: str) -> None:
     """Refuse a trial name the run writer would refuse, before any robot or simulator runs.
 
     The first file a run records is the evidence manifest under the trial, so this asks
@@ -398,10 +437,10 @@ def _check_trial_name(trial_name: str, manifest_path: Path) -> None:
     makes, and fails with the message recording it would give.
     """
     try:
-        default_layout(manifest_path.name, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+        default_layout(EVIDENCE_MANIFEST_FILE, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
     except ValueError as exc:
         raise VerificationExecutionError(
-            f"Cannot record {manifest_path.name!r} as {ROLE_EVIDENCE_MANIFEST!r}: {exc}"
+            f"Cannot record {EVIDENCE_MANIFEST_FILE!r} as {ROLE_EVIDENCE_MANIFEST!r}: {exc}"
         ) from exc
 
 
@@ -515,6 +554,10 @@ def _resolve_sim(name: str) -> tuple[Simulator, SimInfo]:
         raise VerificationExecutionError(f"Cannot resolve simulator {name!r}: {exc}") from exc
 
 
+# The world document fields that name it: run.json ``world.id`` and ``world.version``.
+WORLD_NAME_FIELDS = ("id", "content_version")
+
+
 def _world_problem(context: str, detail: str) -> VerificationExecutionError:
     return VerificationExecutionError(f"{context}: configuration 'trial.world' {detail}.")
 
@@ -591,6 +634,15 @@ def _load_world_document(world: dict[str, Any], context: str, base_dir: Path) ->
             context,
             f"world document {path} must be a JSON object, got {type(parsed).__name__}",
         )
+    for field in WORLD_NAME_FIELDS:
+        value = parsed.get(field)
+        if not isinstance(value, str) or not value:
+            raise WorldDocumentError(
+                "trial.world.document",
+                field,
+                f"{context}: configuration 'trial.world' world document {path} must have a "
+                f"non-empty string {field!r}, got {value!r}.",
+            )
     mismatches: list[str] = []
     if "id" in world and world["id"] != parsed.get("id"):
         mismatches.append(f"id {world['id']!r} does not match the document id {parsed.get('id')!r}")
@@ -1310,40 +1362,24 @@ def _trial_evidence_path(trial_name: str) -> str:
     return f"trials/{trial_name}/trial.json"
 
 
-def _drop_recorded_trial_counts(recorded: dict[str, Any]) -> None:
-    """Drop ``plan.trials.count``, ``trials.count`` and ``trials.results``.
+def _generated_manifest(trial_name: str) -> dict[str, Any]:
+    """The evidence manifest the verifier generates before any scenario or trial is added.
 
-    Empty objects left by those keys are removed. Other fields stay. This edits
-    the recorded copy only; the configured file on disk is not written.
+    ``format`` is the evidence format the evaluators read and ``id`` is the resolved
+    ``trial.name``, which evaluators use as the run's id. Nothing else is configured.
     """
-    plan = recorded.get("plan")
-    if isinstance(plan, dict):
-        plan_trials = plan.get("trials")
-        if isinstance(plan_trials, dict):
-            plan_trials.pop("count", None)
-            if not plan_trials:
-                del plan["trials"]
-        if not plan:
-            del recorded["plan"]
-    trials = recorded.get("trials")
-    if isinstance(trials, dict):
-        trials.pop("count", None)
-        trials.pop("results", None)
-        if not trials:
-            del recorded["trials"]
+    return {"format": EVIDENCE_MANIFEST_FORMAT, "id": trial_name}
 
 
 def _manifest_for_named_trial(
-    configured: dict[str, Any], trial_name: str, evidence: dict[str, Any]
+    generated: dict[str, Any], trial_name: str, evidence: dict[str, Any]
 ) -> dict[str, Any]:
-    """Return the configured manifest with the one driven trial filled in.
+    """Return the generated manifest with the one driven trial filled in.
 
-    Other configured fields stay. The recorded copy has no trial count and no
-    ``trials.results``. Top-level ``trial`` is ``name``, plus ``path``, ``sha256``
+    Other fields stay. Top-level ``trial`` is ``name``, plus ``path``, ``sha256``
     and, when ``evidence`` includes it, ``outcome``.
     """
-    recorded = copy.deepcopy(configured)
-    _drop_recorded_trial_counts(recorded)
+    recorded = copy.deepcopy(generated)
     recorded["trial"] = {"name": trial_name, **evidence}
     return recorded
 
@@ -1397,8 +1433,7 @@ def _trial_evidence_bytes(
 def _record_driven_trial(
     writer: RunWriter,
     scratch: Path,
-    configured: dict[str, Any],
-    manifest_path: Path,
+    generated: dict[str, Any],
     trial_name: str,
     observations: list[SimulationObservation],
     *,
@@ -1423,8 +1458,8 @@ def _record_driven_trial(
     }
     if outcome is not None:
         evidence["outcome"] = outcome
-    recorded = _manifest_for_named_trial(configured, trial_name, evidence)
-    manifest = _record_manifest(writer, scratch, recorded, manifest_path, trial_name)
+    recorded = _manifest_for_named_trial(generated, trial_name, evidence)
+    manifest = _record_manifest(writer, scratch, recorded, trial_name)
     manifest_dir = PurePosixPath(manifest.path).parent.as_posix()
     _add(writer, evidence_src, ROLE_FILE, trial=trial_name, dest=f"{manifest_dir}/{relative}")
     return writer.folder / manifest.path
@@ -1434,11 +1469,10 @@ def _record_manifest(
     writer: RunWriter,
     scratch: Path,
     recorded: dict[str, Any],
-    manifest_path: Path,
     trial_name: str,
 ) -> Artifact:
-    """Write ``recorded`` under the configured manifest's file name and list it in the run."""
-    rewritten = scratch / "evidence-manifest" / manifest_path.name
+    """Write ``recorded`` as the trial's evidence manifest and list it in the run."""
+    rewritten = scratch / "evidence-manifest" / EVIDENCE_MANIFEST_FILE
     rewritten.parent.mkdir(parents=True, exist_ok=True)
     try:
         rewritten.write_text(
@@ -1451,21 +1485,20 @@ def _record_manifest(
 
 
 def _manifest_with_scenario(
-    configured: dict[str, Any], scenario: ResolvedScenario | None
+    generated: dict[str, Any], scenario: ResolvedScenario | None
 ) -> dict[str, Any]:
-    """The configured manifest with the resolved scenario recorded in it.
+    """The generated manifest with the resolved scenario recorded in it.
 
-    ``scenario``, ``parameters`` and the world's ``id``, ``version`` and ``sha256`` are set
-    from the resolution. Other fields stay. Without a scenario it is the manifest unchanged.
+    ``scenario``, ``parameters`` and ``world`` (its ``id``, ``version`` and ``sha256``) are set
+    from the resolution. Without a scenario it is the manifest unchanged.
     """
     if scenario is None:
-        return configured
-    recorded = copy.deepcopy(configured)
+        return generated
+    recorded = copy.deepcopy(generated)
     fields = scenario.record()
     recorded["scenario"] = fields["scenario"]
     recorded["parameters"] = fields["parameters"]
-    world = recorded.get("world")
-    recorded["world"] = {**world, **fields["world"]} if isinstance(world, dict) else fields["world"]
+    recorded["world"] = fields["world"]
     return recorded
 
 
@@ -1533,6 +1566,88 @@ def _check(schema: str, record: dict[str, Any]) -> None:
         check_record(schema, record)
     except RecordSchemaError as exc:
         raise VerificationExecutionError(f"Cannot record {exc.schema}: {exc}") from exc
+
+
+def _record_scenario_inputs(
+    writer: RunWriter,
+    scratch: Path,
+    trial_name: str,
+    resolved_scenario: ResolvedScenario | None,
+    world_source: Path | None,
+    world_sha256: str | None,
+    world_document: Any,
+) -> dict[str, dict[str, str]]:
+    """Copy the scenario spec and the world document the trial used into the run.
+
+    Each copy is listed in ``run.json`` with its sha256: the spec as
+    ``trials/<name>/scenario/parameters.json`` (role ``x-scenario-spec``), the world as
+    ``trials/<name>/world/world.json`` (role ``x-world``). A run can then be read without
+    trusting the catalog to still hold those versions. The world copy must hold the bytes
+    the run read; a file that changed since it was read is an execution error.
+
+    Returns the top-level ``run.json`` fields that name them, each ``{id, version, sha256}``
+    with the sha256 of the copy as listed: ``scenario`` when there is a scenario, ``world``
+    when the world document was copied.
+    """
+    named: dict[str, dict[str, str]] = {}
+    if resolved_scenario is not None:
+        scenario_ref = resolved_scenario.record()["scenario"]
+        spec = scratch / "scenario-spec" / SCENARIO_SPEC_FILE
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_bytes(spec_bytes(scenario_ref))
+        spec_artifact = _add(
+            writer,
+            spec,
+            ROLE_SCENARIO_SPEC,
+            trial=trial_name,
+            dest=f"trials/{trial_name}/scenario/{SCENARIO_SPEC_FILE}",
+        )
+        scenario_id, scenario_version = scenario_ref.split("@", 1)
+        named["scenario"] = {
+            "id": scenario_id,
+            "version": scenario_version,
+            "sha256": spec_artifact.sha256,
+        }
+    if world_source is not None:
+        world = scratch / "world" / WORLD_FILE
+        world.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copyfile(world_source, world)
+        except OSError as exc:
+            raise VerificationExecutionError(
+                f"Cannot copy world document {world_source}: {exc}"
+            ) from exc
+        if _sha256_file(world) != world_sha256:
+            raise VerificationExecutionError(
+                f"World document {world_source} changed while the run was starting."
+            )
+        world_artifact = _add(
+            writer,
+            world,
+            ROLE_WORLD,
+            trial=trial_name,
+            dest=f"trials/{trial_name}/world/{WORLD_FILE}",
+        )
+        world_name = _world_name(resolved_scenario, world_document)
+        if world_name is not None:
+            named["world"] = {**world_name, "sha256": world_artifact.sha256}
+    return named
+
+
+def _world_name(
+    resolved_scenario: ResolvedScenario | None, world_document: Any
+) -> dict[str, str] | None:
+    """The world's ``id`` and ``version``: the resolved scenario's, else the document's own.
+
+    The document's ``id`` and ``content_version`` name it. Both were checked when the
+    document was read (``WorldDocumentError`` otherwise).
+    """
+    if resolved_scenario is not None:
+        world = resolved_scenario.record()["world"]
+        return {"id": world["id"], "version": world["version"]}
+    if not isinstance(world_document, dict):
+        return None
+    return {"id": world_document["id"], "version": world_document["content_version"]}
 
 
 def _record_boundary_check(writer: RunWriter, scratch: Path, plan: BoundaryPlan) -> None:
@@ -1667,13 +1782,16 @@ def run_verification(
     if not isinstance(trial_name, str) or not trial_name:
         raise VerificationExecutionError("Configuration 'trial.name' must be a non-empty string.")
 
+    if "evidence_manifest" in trial:
+        raise RemovedConfigKeyError(
+            "trial.evidence_manifest",
+            "Configuration 'trial.evidence_manifest' is no longer accepted: the verifier "
+            "generates the evidence manifest. Delete the key.",
+        )
+
     base_dir = config_file.parent
-    manifest_raw = trial.get("evidence_manifest")
-    manifest_path = _resolve_path(base_dir, manifest_raw, "trial.evidence_manifest")
-    if not manifest_path.is_file():
-        raise VerificationExecutionError(f"Evidence manifest not found: {manifest_path}")
-    manifest_doc = _load_json(manifest_path, "evidence manifest")
-    _check_trial_name(trial_name, manifest_path)
+    _check_trial_name(trial_name)
+    manifest_doc = _generated_manifest(trial_name)
 
     optional_paths: dict[str, str | None] = {
         "media_dir": None,
@@ -1702,10 +1820,6 @@ def run_verification(
     if scenario_ref is not None:
         if not isinstance(scenario_ref, str):
             raise VerificationExecutionError("Configuration 'trial.scenario' must be a string.")
-        if not isinstance(manifest_doc, dict):
-            raise VerificationExecutionError(
-                "Evidence manifest must be a JSON object so the resolved scenario can be recorded."
-            )
         resolved_scenario, scenario_world = _resolve_trial_scenario(scenario_ref, trial, base_dir)
         # The spec supplies the trial's command and time limit unless the configuration sets them.
         if trial.get("duration_s") is None and resolved_scenario.time_limit_s is not None:
@@ -1740,6 +1854,13 @@ def run_verification(
             ),
             "robot": robot_name,
         }
+    # The world document this trial read, if any: the scenario's, or the simulator's.
+    run_world = setup_config.get("world") if sim_name is not None else scenario_world
+    world_source: Path | None = None
+    world_sha256: str | None = None
+    if isinstance(run_world, dict) and "spec" in run_world:
+        world_source = _resolve_path(base_dir, trial["world"]["document"], "trial.world.document")
+        world_sha256 = run_world["sha256"]
     media_root, media_before, media_scratch = _media_request(
         media and sim_name is not None, optional_paths["media_dir"]
     )
@@ -1761,10 +1882,6 @@ def run_verification(
     )
     if loop is not None:
         loop.recorder.boundary = boundary_plan
-    if sim_name is not None and not isinstance(manifest_doc, dict):
-        raise VerificationExecutionError(
-            "Evidence manifest must be a JSON object so the driven trial can be recorded."
-        )
     state = _TrialState()
     observation, sim_observations = _run_trial(
         resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop, timeout_s, state
@@ -1784,32 +1901,31 @@ def run_verification(
     with tempfile.TemporaryDirectory(prefix="livingproof-verifier-") as scratch_name:
         scratch = Path(scratch_name)
         writer = RunWriter(scratch / "run", run_id=run_id)
-        # Without a simulator the configured manifest is recorded unchanged. With one,
-        # it is the plan input: the recorded copy names the trial this run drove.
-        if sim_observations is None and resolved_scenario is None:
-            _add(writer, manifest_path, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
-            evidence_manifest = manifest_path
-        elif sim_observations is None:
-            recorded_manifest = _manifest_with_scenario(manifest_doc, resolved_scenario)
-            artifact = _record_manifest(
-                writer, scratch, recorded_manifest, manifest_path, trial_name
-            )
+        # The manifest is generated from the config. With a simulator its recorded copy
+        # also names the trial this run drove.
+        generated = _manifest_with_scenario(manifest_doc, resolved_scenario)
+        if sim_observations is None:
+            artifact = _record_manifest(writer, scratch, generated, trial_name)
             evidence_manifest = writer.folder / artifact.path
         else:
-            if not isinstance(manifest_doc, dict):
-                raise VerificationExecutionError(
-                    "Evidence manifest must be a JSON object so the driven trial can be recorded."
-                )
             evidence_manifest = _record_driven_trial(
                 writer,
                 scratch,
-                _manifest_with_scenario(manifest_doc, resolved_scenario),
-                manifest_path,
+                generated,
                 trial_name,
                 sim_observations,
                 end=_trial_end(loop, trial_error),
                 outcome=state.outcome(loop),
             )
+        named_inputs = _record_scenario_inputs(
+            writer,
+            scratch,
+            trial_name,
+            resolved_scenario,
+            world_source,
+            world_sha256,
+            run_world.get("spec") if isinstance(run_world, dict) else None,
+        )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"
             try:
@@ -2031,6 +2147,8 @@ def run_verification(
                 verdict=overall_verdict,
                 started_at=started_at,
                 provenance=provenance,
+                scenario=named_inputs.get("scenario"),
+                world=named_inputs.get("world"),
             )
             stored = save_run(output_root, scratch / "run")
         except (OSError, ValueError) as exc:

@@ -246,10 +246,6 @@ def _config(tmp_path, monkeypatch, world) -> Path:
     mods.mkdir()
     (mods / "boundary_eval.py").write_text(EVALUATOR, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(mods))
-    (tmp_path / "manifest.json").write_text(
-        json.dumps({"format": "livingproof-hallway-evidence/2.0.0", "trials": {"count": 1}}),
-        encoding="utf-8",
-    )
     (tmp_path / "eval.json").write_text(
         json.dumps(
             {
@@ -262,7 +258,7 @@ def _config(tmp_path, monkeypatch, world) -> Path:
         ),
         encoding="utf-8",
     )
-    trial = {"name": "bounded", "evidence_manifest": "manifest.json", "duration_s": 0.2}
+    trial = {"name": "bounded", "duration_s": 0.2}
     if world is not None:
         (tmp_path / "world.json").write_text(json.dumps(world), encoding="utf-8")
         trial["world"] = {"document": "world.json"}
@@ -270,7 +266,7 @@ def _config(tmp_path, monkeypatch, world) -> Path:
     path.write_text(
         json.dumps(
             {
-                "format": "livingproof-verifier-config/1.0.0",
+                "format": "livingproof-verifier-config/2.0.0",
                 "trial": trial,
                 "evaluators": [{"descriptor": "eval.json"}],
             }

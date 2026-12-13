@@ -9,6 +9,7 @@ configuration profile files. The fixtures are the open hallway and the Unitree G
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import inspect
 import json
 import shutil
@@ -23,7 +24,12 @@ from livingproof_results import assert_conforms, verify_run
 from referencing import Registry, Resource
 
 from livingproof_verifier.cli import verify
-from livingproof_verifier.runner import CONFIG_FORMAT, VerificationExecutionError, run_verification
+from livingproof_verifier.runner import (
+    CONFIG_FORMAT,
+    VerificationExecutionError,
+    WorldDocumentError,
+    run_verification,
+)
 from livingproof_verifier.scenario import ScenarioError, resolve_scenario
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -125,9 +131,6 @@ def workspace(tmp_path, monkeypatch):
     folder.mkdir()
     for name in ("hallway-open", "robot-profile", "configuration-profile"):
         shutil.copy(FIXTURES / "scenario" / f"{name}.json", folder / f"{name}.json")
-    (folder / "manifest.json").write_text(
-        json.dumps({"format": "livingproof-hallway-evidence/2.0.0", "id": TRIAL}), encoding="utf-8"
-    )
     (folder / "eval.json").write_text(
         json.dumps(
             {
@@ -146,7 +149,6 @@ def workspace(tmp_path, monkeypatch):
 def _config(workspace, **trial) -> Path:
     base = {
         "name": TRIAL,
-        "evidence_manifest": "manifest.json",
         "world": {"document": "hallway-open.json"},
         "robot_profile": "robot-profile.json",
         "configuration_profile": "configuration-profile.json",
@@ -341,6 +343,185 @@ def test_the_spec_gives_the_trial_its_command_and_time_limit(workspace):
     assert_conforms(workspace["out"])
 
 
+def _copies(outcome) -> dict[str, dict]:
+    """The listed scenario spec and world copies, by role, with the run folder they sit in."""
+    found = {}
+    for item in outcome.result["artifacts"]:
+        if item["role"] in ("x-scenario-spec", "x-world"):
+            found[item["role"]] = item
+    return found
+
+
+def _catalog_spec_sha256() -> str:
+    from importlib.resources import files
+
+    path = files("livingproof_scenario_parameters").joinpath(
+        "scenarios", "walk-hallway", "parameters.json"
+    )
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_scenario_spec_and_the_world_are_copied_into_the_run(workspace):
+    outcome = _run(workspace)
+    copies = _copies(outcome)
+    folder = outcome.result_path.parent
+    world_source = workspace["dir"] / "hallway-open.json"
+    expected = {
+        "x-scenario-spec": (
+            f"trials/{TRIAL}/scenario/parameters.json",
+            _catalog_spec_sha256(),
+        ),
+        "x-world": (
+            f"trials/{TRIAL}/world/world.json",
+            hashlib.sha256(world_source.read_bytes()).hexdigest(),
+        ),
+    }
+    assert set(copies) == set(expected)
+    for role, (path, digest) in expected.items():
+        assert copies[role]["path"] == path
+        assert copies[role]["sha256"] == digest
+        assert copies[role]["trial"] == TRIAL
+        assert hashlib.sha256((folder / path).read_bytes()).hexdigest() == digest
+    assert (folder / expected["x-world"][0]).read_bytes() == world_source.read_bytes()
+    verify_run(folder)
+    assert_conforms(workspace["out"])
+
+
+def test_a_run_without_a_scenario_has_no_scenario_spec_copy(workspace):
+    outcome = _run(workspace, scenario=None)
+    assert set(_copies(outcome)) == {"x-world"}
+
+
+def test_a_run_without_a_simulator_still_copies_what_its_scenario_read(workspace):
+    outcome = _run(workspace, sim="")
+    assert set(_copies(outcome)) == {"x-scenario-spec", "x-world"}
+    verify_run(outcome.result_path.parent)
+
+
+def test_a_world_document_nothing_read_is_not_copied(workspace):
+    outcome = _run(workspace, scenario=None, sim="")
+    assert _copies(outcome) == {}
+
+
+# --- run.json names the scenario and the world (#89 item 2) ---------------------------------
+
+ROLE_OF = {"scenario": "x-scenario-spec", "world": "x-world"}
+
+
+def _installed_run_schema_validator() -> Draft202012Validator:
+    """The run.json schema of the installed livingproof-results, as it ships it."""
+    from importlib.resources import files
+
+    schema = json.loads(
+        files("livingproof_results").joinpath("schema", "run.schema.json").read_text("utf-8")
+    )
+    return Draft202012Validator(schema)
+
+
+def test_run_json_names_the_scenario_and_the_world(workspace):
+    outcome = _run(workspace)
+    world_source = workspace["dir"] / "hallway-open.json"
+    assert outcome.result["scenario"] == {
+        "id": "walk-hallway",
+        "version": "0.2.0",
+        "sha256": _catalog_spec_sha256(),
+    }
+    assert outcome.result["world"] == {
+        "id": "hallway-open",
+        "version": "0.2.0",
+        "sha256": hashlib.sha256(world_source.read_bytes()).hexdigest(),
+    }
+
+
+def test_each_named_sha256_equals_its_artifact_entry(workspace):
+    outcome = _run(workspace)
+    copies = _copies(outcome)
+    folder = outcome.result_path.parent
+    for key, role in ROLE_OF.items():
+        assert outcome.result[key]["sha256"] == copies[role]["sha256"], key
+        digest = hashlib.sha256((folder / copies[role]["path"]).read_bytes()).hexdigest()
+        assert outcome.result[key]["sha256"] == digest, key
+    # The world is the one the scenario resolved against.
+    assert outcome.result["world"] == _recorded_manifest(outcome)["world"]
+
+
+def test_the_named_run_json_validates_through_the_installed_results_schema(workspace):
+    # Needs livingproof-results>=3.2.0: older schemas refuse top-level scenario and world,
+    # and older RunWriter.finish takes neither.
+    outcome = _run(workspace)
+    assert {"scenario", "world"} <= set(outcome.result)
+    errors = list(_installed_run_schema_validator().iter_errors(outcome.result))
+    assert errors == []
+    verify_run(outcome.result_path.parent)
+    assert_conforms(workspace["out"])
+
+
+def test_a_run_with_a_scenario_and_no_simulator_names_both(workspace):
+    outcome = _run(workspace, sim="")
+    assert set(outcome.result) >= {"scenario", "world"}
+    for key, role in ROLE_OF.items():
+        assert outcome.result[key]["sha256"] == _copies(outcome)[role]["sha256"], key
+    verify_run(outcome.result_path.parent)
+
+
+def test_a_run_without_a_scenario_names_the_world_its_simulator_read(workspace):
+    outcome = _run(workspace, scenario=None)
+    assert "scenario" not in outcome.result
+    assert outcome.result["world"] == {
+        "id": "hallway-open",
+        "version": "0.2.0",
+        "sha256": _copies(outcome)["x-world"]["sha256"],
+    }
+    verify_run(outcome.result_path.parent)
+
+
+def test_a_run_that_read_no_world_document_names_neither(workspace):
+    outcome = _run(workspace, scenario=None, sim="")
+    assert not {"scenario", "world"} & set(outcome.result)
+    verify_run(outcome.result_path.parent)
+
+
+def _unnamed_world(workspace, field, value):
+    """Make the configured world document's ``field`` absent (``value`` None) or ``value``."""
+    path = workspace["dir"] / "hallway-open.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if value is None:
+        del document[field]
+    else:
+        document[field] = value
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+UNNAMED = [
+    ("id", None),
+    ("content_version", None),
+    ("id", 7),
+    ("content_version", ""),
+]
+
+
+@pytest.mark.parametrize("field, value", UNNAMED)
+@pytest.mark.parametrize(
+    "run", [{"scenario": None}, {"sim": ""}], ids=["simulator-only", "scenario-only"]
+)
+def test_a_world_document_that_does_not_name_itself_is_refused(workspace, field, value, run):
+    _unnamed_world(workspace, field, value)
+    with pytest.raises(WorldDocumentError) as caught:
+        _run(workspace, **run)
+    assert isinstance(caught.value, VerificationExecutionError)
+    assert (caught.value.key, caught.value.field) == ("trial.world.document", field)
+    assert not workspace["out"].exists()
+    assert "setup" not in _events(workspace)
+
+
+def test_an_unnamed_world_document_is_exit_1_with_nothing_written(workspace):
+    _unnamed_world(workspace, "id", None)
+    result = _invoke(workspace)
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert not workspace["out"].exists()
+
+
 def test_the_evaluator_reads_the_scenario_from_the_run_alone(workspace):
     outcome = _run(workspace)
     received = (workspace["plugin"] / "received.json").read_text(encoding="utf-8")
@@ -367,18 +548,6 @@ def test_the_scenario_is_recorded_without_a_simulator(workspace):
     assert "trial" not in recorded
     assert json.loads((workspace["plugin"] / "received.json").read_text("utf-8")) == recorded
     verify_run(outcome.result_path.parent)
-
-
-def test_a_manifest_field_set_by_the_configuration_is_kept(workspace):
-    manifest = workspace["dir"] / "manifest.json"
-    manifest.write_text(
-        json.dumps({"id": TRIAL, "plan": {"note": "kept"}, "world": {"clear_width": 1.5}}),
-        encoding="utf-8",
-    )
-    recorded = _recorded_manifest(_run(workspace))
-    assert recorded["plan"] == {"note": "kept"}
-    assert recorded["world"]["clear_width"] == 1.5
-    assert recorded["world"]["id"] == "hallway-open"
 
 
 def test_the_config_names_the_scenario_and_the_flag_beats_it(workspace):
@@ -425,7 +594,7 @@ def test_no_scenario_records_no_scenario(workspace):
         ({"world": None}, "set trial.world.document"),
         ({"robot_profile": None}, "set trial.robot_profile"),
         ({"configuration_profile": "missing.json"}, "Configured configuration_profile not found"),
-        ({"robot_profile": "manifest.json"}, "cannot be resolved"),
+        ({"robot_profile": "eval.json"}, "cannot be resolved"),
     ],
 )
 def test_a_scenario_that_cannot_be_resolved_runs_nothing(workspace, trial, message):

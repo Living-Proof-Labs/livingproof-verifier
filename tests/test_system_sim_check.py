@@ -59,7 +59,6 @@ def _verifier_run(tmp_path: Path, monkeypatch, *, sim: str | None, robot: str | 
     mods.mkdir(exist_ok=True)
     (mods / "syssim_eval.py").write_text(EVALUATOR, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(mods))
-    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
     (tmp_path / "eval.json").write_text(
         json.dumps(
             {
@@ -77,7 +76,7 @@ def _verifier_run(tmp_path: Path, monkeypatch, *, sim: str | None, robot: str | 
         json.dumps(
             {
                 "format": CONFIG_FORMAT,
-                "trial": {"name": TRIAL, "world": WORLD, "evidence_manifest": "manifest.json"},
+                "trial": {"name": TRIAL, "world": WORLD},
                 "evaluators": [{"descriptor": "eval.json"}],
             }
         ),

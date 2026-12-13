@@ -107,15 +107,17 @@ jobs:
           if-no-files-found: error
   system-test-mock:
     name: system-test (verifier candidate)
-    needs: [package-candidate]
-    if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@a92f3af2d40b98b1242aec4799b561e0cd83a4d2 # v13.0.0
+    needs: [package-candidate, system-test-inputs]
+    if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@30bd1c0a8a7ef37f4bbb1ea77050750fc31d4057 # v15.1.0
     permissions:
       contents: read
       actions: read
     with:
-      image-ref: ghcr.io/living-proof-labs/livingproof:13.0.0@sha256:d83f2a00846c5e34337698df523e90aeca962cc1cd72daceeb43c121d8497cc9
+      image-ref: ghcr.io/living-proof-labs/livingproof:15.1.0@sha256:15b473e525247a43416ab47a131ac76e0615feb450ea55b08f150e47d41125d9
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
+      inputs-artifact: verifier-bounded-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+      config: mock-config.json
       summary-label: Verifier candidate
       artifact-prefix: verifier-candidate
   system-test-sim-evidence:
@@ -142,7 +144,7 @@ jobs:
           uv sync --locked --no-python-downloads
           uv run --locked --no-sync --no-python-downloads python tools/check_system_sim.py \
             --simulator mock --world-id hallway-open \
-            --image-version 13.0.0 \
+            --image-version 15.1.0 \
             --artifact-prefix verifier-candidate-results \
             --case pass=PASS --case fail=FAIL --case advisory=INCONCLUSIVE \
             --summary "$GITHUB_STEP_SUMMARY" system-test-results
@@ -173,12 +175,12 @@ jobs:
     name: system-test (verifier candidate, bounded closed-loop world)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@a92f3af2d40b98b1242aec4799b561e0cd83a4d2 # v13.0.0
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@30bd1c0a8a7ef37f4bbb1ea77050750fc31d4057 # v15.1.0
     permissions:
       contents: read
       actions: read
     with:
-      image-ref: ghcr.io/living-proof-labs/livingproof:13.0.0@sha256:d83f2a00846c5e34337698df523e90aeca962cc1cd72daceeb43c121d8497cc9
+      image-ref: ghcr.io/living-proof-labs/livingproof:15.1.0@sha256:15b473e525247a43416ab47a131ac76e0615feb450ea55b08f150e47d41125d9
       candidate-artifact: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
       inputs-artifact: verifier-bounded-inputs-${{ github.run_id }}-${{ github.run_attempt }}
       config: config.json
@@ -212,7 +214,7 @@ jobs:
           uv sync --locked --no-python-downloads
           uv run --locked --no-sync --no-python-downloads python tools/check_system_sim.py \
             --simulator mock --expect-end time_limit --expect-boundary-check checked \
-            --image-version 13.0.0 \
+            --image-version 15.1.0 \
             --artifact-prefix verifier-bounded-results \
             --case pass=PASS \
             --summary "$GITHUB_STEP_SUMMARY" system-test-results

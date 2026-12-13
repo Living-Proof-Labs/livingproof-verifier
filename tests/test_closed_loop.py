@@ -258,7 +258,6 @@ def workspace(tmp_path, monkeypatch):
     mods.mkdir()
     (mods / "loop_eval.py").write_text(EVALUATOR, encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(mods))
-    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
     (tmp_path / "eval.json").write_text(
         json.dumps(
             {
@@ -283,7 +282,6 @@ def _config(workspace, **trial) -> Path:
                 "trial": {
                     "name": TRIAL,
                     "world": WORLD,
-                    "evidence_manifest": "manifest.json",
                     **trial,
                 },
                 "evaluators": [{"descriptor": "eval.json"}],
@@ -801,20 +799,19 @@ def test_a_closed_loop_gives_the_evaluator_the_recorded_manifest(workspace):
     ]
     relative = artifact["path"]
     recorded = run_folder / relative
-    configured = (workspace["dir"] / "manifest.json").resolve()
     # Evaluators run while the run folder is still being written. The published run is a
     # copy of that folder, so the absolute path does not survive: the path is that
-    # folder's evidence-manifest artifact, and it is not the configured file.
+    # folder's evidence-manifest artifact.
     depth = len(Path(relative).parts)
     if len(received.parents) < depth:
         seen_relative = received.as_posix()
     else:
         seen_relative = received.relative_to(received.parents[depth - 1]).as_posix()
     assert seen_relative == relative
-    assert received != configured
     assert json.loads(recorded.read_text(encoding="utf-8")) == document
     trial = document["trial"]
     assert trial["name"] == outcome.result["trial"]["name"] == TRIAL
+    assert document["id"] == TRIAL
     assert trial["path"] == f"trials/{TRIAL}/trial.json"
     assert trial["outcome"] == "PASS"
     trial_file = recorded.parent / trial["path"]
@@ -823,12 +820,18 @@ def test_a_closed_loop_gives_the_evaluator_the_recorded_manifest(workspace):
     assert "count" not in json.dumps(document)
 
 
-def test_no_simulator_gives_the_evaluator_the_configured_manifest(workspace):
-    _run(workspace, "mock", "")
+def test_no_simulator_gives_the_evaluator_the_generated_manifest(workspace):
+    outcome = _run(workspace, "mock", "")
     received, document = _evidence_manifest_seen_by_evaluator(workspace)
-    configured = (workspace["dir"] / "manifest.json").resolve()
-    assert received == configured
-    assert document == json.loads(configured.read_text(encoding="utf-8"))
+    (artifact,) = [
+        item for item in outcome.result["artifacts"] if item["role"] == "evidence-manifest"
+    ]
+    assert Path(artifact["path"]).as_posix() == f"trials/{TRIAL}/evidence-manifest/manifest.json"
+    assert document == {"format": "livingproof-hallway-evidence/2.0.0", "id": TRIAL}
+    assert (
+        json.loads((outcome.result_path.parent / artifact["path"]).read_text("utf-8")) == document
+    )
+    assert received.name == "manifest.json"
 
 
 # --- dependency floors ------------------------------------------------------------------------
