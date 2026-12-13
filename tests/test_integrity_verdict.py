@@ -13,6 +13,11 @@ Fixtures in tests/fixtures/integrity are byte copies of real results:
 - simulation-broken.json and all-not-applicable.json: livingproof-evaluator-run v3.0.10
   (ad95dad) contract examples integrity/termination/simulation-broken and
   integrity/all-not-applicable.
+- clean.json, completeness-preconditions-unmet.json, pins-none-checked.json,
+  plan-conformance-no-lock.json, plan-conformance-preconditions-unmet.json and
+  recording-no-media.json: the same tag's integrity/<name>/result.json examples (a "/" in the
+  example path is "-" here). The last five read COMPLETED, success true and 100 with no
+  applicable check, which evaluator-run says does not mean the run was trustworthy.
 """
 
 import copy
@@ -201,3 +206,81 @@ def test_an_untrusted_or_incomplete_integrity_run_is_never_a_pass(tmp_path, monk
     doc = _run(tmp_path, monkeypatch, result, _scenario(["PASS"] * 4))
     assert _verdicts(doc)["livingproof-run-integrity"] == "INCONCLUSIVE"
     assert doc["verdict"] == "INCONCLUSIVE"
+
+
+def test_the_clean_contract_example_is_a_pass(tmp_path, monkeypatch):
+    doc = _run(tmp_path, monkeypatch, _fixture("clean.json"), _scenario(["PASS"] * 4))
+    assert _verdicts(doc)["livingproof-run-integrity"] == "PASS"
+    assert doc["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "completeness-preconditions-unmet.json",
+        "pins-none-checked.json",
+        "plan-conformance-no-lock.json",
+        "plan-conformance-preconditions-unmet.json",
+        "recording-no-media.json",
+    ],
+)
+def test_a_completed_run_with_no_applicable_check_is_never_a_pass(tmp_path, monkeypatch, example):
+    doc = _run(tmp_path, monkeypatch, _fixture(example), _scenario(["PASS"] * 4))
+    assert _verdicts(doc)["livingproof-run-integrity"] == "INCONCLUSIVE"
+    assert doc["verdict"] == "INCONCLUSIVE"
+
+
+def test_a_completed_run_with_no_applicable_check_does_not_hide_a_fail(tmp_path, monkeypatch):
+    doc = _run(tmp_path, monkeypatch, _fixture("pins-none-checked.json"), _scenario(["FAIL"]))
+    assert _verdicts(doc)["livingproof-run-integrity"] == "INCONCLUSIVE"
+    assert doc["verdict"] == "FAIL"
+
+
+def _edit_checks(edit):
+    def apply(result: dict) -> None:
+        edit(result["integrity"])
+
+    return apply
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        # An applicable check that did not succeed, though the run row says COMPLETED.
+        _edit_checks(lambda i: i["checks"][0].update(success=False)),
+        _edit_checks(lambda i: i["checks"][0].pop("success")),
+        # Every check marked not applicable.
+        _edit_checks(lambda i: [c.update(applicable=False) for c in i["checks"]]),
+        _edit_checks(lambda i: i["checks"][0].update(applicable="true")),
+        _edit_checks(lambda i: i["checks"].append("completeness")),
+        _edit_checks(lambda i: i.update(checks=[])),
+        _edit_checks(lambda i: i.pop("checks")),
+        _edit_checks(lambda i: i.update(checks={"id": "completeness"})),
+    ],
+    ids=[
+        "applicable-check-not-successful",
+        "applicable-check-success-missing",
+        "no-check-applicable",
+        "applicable-not-boolean",
+        "check-not-an-object",
+        "no-checks",
+        "checks-missing",
+        "checks-not-a-list",
+    ],
+)
+def test_the_checks_must_show_a_successful_applicable_check(tmp_path, monkeypatch, edit):
+    result = copy.deepcopy(_fixture("run-integrity-3.0.10-g1-mujoco.json"))
+    edit(result)
+    doc = _run(tmp_path, monkeypatch, result, _scenario(["PASS"] * 4))
+    assert _verdicts(doc)["livingproof-run-integrity"] == "INCONCLUSIVE"
+    assert doc["verdict"] == "INCONCLUSIVE"
+
+
+def test_a_failed_check_that_was_not_applicable_does_not_count(tmp_path, monkeypatch):
+    result = copy.deepcopy(_fixture("run-integrity-3.0.10-g1-mujoco.json"))
+    not_applicable = [c for c in result["integrity"]["checks"] if c["applicable"] is False]
+    assert not_applicable
+    not_applicable[0]["success"] = False
+    doc = _run(tmp_path, monkeypatch, result, _scenario(["PASS"] * 4))
+    assert _verdicts(doc)["livingproof-run-integrity"] == "PASS"
+    assert doc["verdict"] == "PASS"
