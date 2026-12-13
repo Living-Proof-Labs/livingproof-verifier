@@ -27,6 +27,7 @@
         },
         "reason": {
           "enum": [
+            "no-world-document",
             "no-boundaries",
             "invalid-boundaries"
           ]
@@ -41,7 +42,6 @@
         "reason": {
           "enum": [
             "no-world",
-            "no-world-document",
             "open-loop"
           ]
         }

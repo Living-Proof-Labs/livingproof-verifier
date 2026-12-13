@@ -58,7 +58,7 @@ def test_the_plan_for_each_kind_of_world():
     cases = [
         (None, True, (b.NOT_APPLICABLE, b.NO_WORLD)),
         ({"spec": {"boundaries": BOUNDARIES}}, False, (b.NOT_APPLICABLE, b.OPEN_LOOP)),
-        ({"id": "hallway-open", "version": "0.2.0"}, True, (b.NOT_APPLICABLE, b.NO_WORLD_DOCUMENT)),
+        ({"id": "hallway-open", "version": "0.2.0"}, True, (b.UNDECLARED, b.NO_WORLD_DOCUMENT)),
         ({"spec": {"id": "hallway-open"}}, True, (b.UNDECLARED, b.NO_BOUNDARIES)),
         (
             {"spec": {"boundaries": {"vertices": [], "edges": []}}},
@@ -168,12 +168,15 @@ def test_the_boundary_check_schema():
     for record in (
         {"status": "checked", "reason": None},
         {"status": "undeclared", "reason": "no-boundaries"},
+        {"status": "undeclared", "reason": "no-world-document"},
         {"status": "not-applicable", "reason": "no-world"},
+        {"status": "not-applicable", "reason": "open-loop"},
     ):
         check_record(BOUNDARY_CHECK_SCHEMA, record)
     for record in (
         {"status": "checked", "reason": "no-world"},
         {"status": "not-applicable", "reason": None},
+        {"status": "not-applicable", "reason": "no-world-document"},
         {"status": "undeclared", "reason": "no-world"},
         {"status": "checked", "reason": None, "edge": "exit"},
     ):
@@ -349,6 +352,22 @@ def test_an_unbounded_world_is_inconclusive(tmp_path, monkeypatch):
     assert recorded["outcome"] == "PASS"
     assert trial["end"] == "time_limit"
     assert check == {"status": "undeclared", "reason": "no-boundaries"}
+    assert stop is None
+
+
+def test_a_world_given_only_by_id_and_version_is_inconclusive(tmp_path, monkeypatch):
+    _use(monkeypatch, Walker((0.5, 0.0)), exit="exit")
+    config = _config(tmp_path, monkeypatch, None)
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["trial"]["world"] = {"id": "hallway-open", "version": "0.2.0"}
+    config.write_text(json.dumps(document), encoding="utf-8")
+    outcome = run_verification(config, tmp_path / "out", robot="mock", sim="mock")
+    run, recorded, trial, check, stop = _recorded(tmp_path / "out")
+    assert outcome.verdict == run["verdict"] == "INCONCLUSIVE"
+    assert run["evaluators"][0]["verdict"] == "PASS"
+    assert recorded["outcome"] == "PASS"
+    assert trial["end"] == "time_limit"
+    assert check == {"status": "undeclared", "reason": "no-world-document"}
     assert stop is None
 
 

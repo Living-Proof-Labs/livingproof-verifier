@@ -51,9 +51,9 @@ A world document that declares boundaries locks the closed loop to that region: 
 base_pose.position is no longer strictly inside it, the verifier ends the trial with
 EndTrial and the trial file's end is mission-done (the scenario's exit edge) or
 left-world (any other edge), instead of time_limit. boundary-check.json (role
-x-boundary-check) records checked, undeclared (the world document declares no
-boundaries: the verdict is INCONCLUSIVE unless an evaluator fails) or not-applicable
-(no world, a world without a document, or an open loop).
+x-boundary-check) records checked, undeclared (a world given only by id and version, or
+a document that declares no boundaries: the verdict is INCONCLUSIVE unless an evaluator
+fails) or not-applicable (no world at all, or an open loop).
 The recorded manifest's trial.outcome is PASS for a completed or ended loop and ERROR
 for an execution error. An open-loop simulator trial (no closed loop) is PASS when run()
 returns. trial.outcome is how the trial executed, not the grade: the run.json verdict

@@ -880,7 +880,7 @@ RUN_JSON_KEYS = {
 
 
 def test_a_completed_closed_loop_records_time_limit_and_no_stop_record(workspace, plugins):
-    outcome = _run(workspace, "ctl", "mock", duration_s=0.2)
+    outcome = _run(workspace, "ctl", "mock", duration_s=0.2, world=None)
     assert outcome.verdict == "PASS"
     trial, trial_document = _manifest_trial(outcome.result_path.parent, outcome.result)
     assert trial["outcome"] == "PASS"
@@ -1075,7 +1075,7 @@ def test_a_robot_whose_model_config_has_tuples_still_runs_and_the_simulator_gets
     tup = _plugin(tmp_path / "p5", monkeypatch, "robots", "tup", "tup_robot", TUPLE_ROBOT)
     raw = tup.CtlRobot().model().to_config()
     assert (raw["actuators"], raw["sensors"]) == (("hip", "knee"), ("imu",))  # a real tuple model
-    outcome = _run(workspace, "tup", "loop", duration_s=1.0)
+    outcome = _run(workspace, "tup", "loop", duration_s=1.0, world=None)
     assert outcome.verdict == "PASS"
     assert plugins["loop"].EVENTS == ["setup", "run_with_robot", "stop"]
     (config,) = plugins["loop"].SETUP

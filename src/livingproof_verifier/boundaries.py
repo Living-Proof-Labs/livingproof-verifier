@@ -67,10 +67,12 @@ class BoundaryPlan:
 def plan_boundary(world: Any, *, closed_loop: bool, exit: str | None) -> BoundaryPlan:
     """Decide how the boundary check applies to a simulator trial.
 
-    No world at all is unchecked and recorded as not applicable, as is a world named only by
-    ``id`` and ``version`` (no world document to read boundaries from) and an open-loop trial,
-    which the verifier cannot end early. A closed loop in a world document that declares no
-    boundaries, or an invalid declaration, is ``undeclared``, which makes the run INCONCLUSIVE.
+    No world at all (a mock) is unchecked and recorded as not applicable, as is an open-loop
+    trial, which the verifier cannot end early. A closed loop in a real world whose boundaries
+    cannot be read is ``undeclared``, which makes the run INCONCLUSIVE: a world given only by
+    ``id`` and ``version`` (the verifier has no reliable way to fetch the released world
+    document, so it does not resolve one), a world document that declares no boundaries, or an
+    invalid declaration.
     """
     if world is None:
         return BoundaryPlan(NOT_APPLICABLE, NO_WORLD)
@@ -78,7 +80,7 @@ def plan_boundary(world: Any, *, closed_loop: bool, exit: str | None) -> Boundar
         return BoundaryPlan(NOT_APPLICABLE, OPEN_LOOP)
     spec = world.get("spec") if isinstance(world, Mapping) else None
     if not isinstance(spec, Mapping):
-        return BoundaryPlan(NOT_APPLICABLE, NO_WORLD_DOCUMENT)
+        return BoundaryPlan(UNDECLARED, NO_WORLD_DOCUMENT)
     if "boundaries" not in spec:
         return BoundaryPlan(UNDECLARED, NO_BOUNDARIES)
     boundary = _boundary(spec["boundaries"])
