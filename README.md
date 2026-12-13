@@ -59,6 +59,8 @@ Each case's results are uploaded as `verifier-candidate-results-<case>-<run-id>-
 - `runs/<id>/trials/<trial>/world/world.json` (role `x-world`): a byte copy of the `trial.world.document` file the run read, for a run with a scenario or a simulator. It is not written when nothing read the world document. A copy that no longer matches the bytes the run read is an execution error.
 
 Both copies are listed in `run.json` with their sha256, so the run holds the scenario and world it was graded against without trusting the catalog to still carry those versions. The sha256 of each equals the sha256 of the catalog file that was used. The generated evidence manifest does not point at them yet.
+
+`run.json` also names them at the top level, under livingproof-results' run schema (3.2.0 or later, which this package requires). `scenario` is `{"id", "version", "sha256"}`: the scenario reference's id and revision (`walk-hallway`, `0.2.0`) and the sha256 of the `x-scenario-spec` copy. It is present when there is a scenario. `world` is `{"id", "version", "sha256"}`: the world document's `id` and `content_version` and the sha256 of the `x-world` copy. It is present when the world document was copied and names itself: with a scenario its id and version are the ones the scenario resolved against, and without one (a simulator run) they are the document's own, so a document without a string `id` and `content_version` is still copied but names no `world`. Each `sha256` equals the matching artifact entry's `sha256`.
 - `runs/<id>/evaluators/<evaluator>/<trial>.json`: The evaluator's result.
 
 To check downloaded results yourself:

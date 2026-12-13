@@ -398,6 +398,96 @@ def test_a_world_document_nothing_read_is_not_copied(workspace):
     assert _copies(outcome) == {}
 
 
+# --- run.json names the scenario and the world (#89 item 2) ---------------------------------
+
+ROLE_OF = {"scenario": "x-scenario-spec", "world": "x-world"}
+
+
+def _installed_run_schema_validator() -> Draft202012Validator:
+    """The run.json schema of the installed livingproof-results, as it ships it."""
+    from importlib.resources import files
+
+    schema = json.loads(
+        files("livingproof_results").joinpath("schema", "run.schema.json").read_text("utf-8")
+    )
+    return Draft202012Validator(schema)
+
+
+def test_run_json_names_the_scenario_and_the_world(workspace):
+    outcome = _run(workspace)
+    world_source = workspace["dir"] / "hallway-open.json"
+    assert outcome.result["scenario"] == {
+        "id": "walk-hallway",
+        "version": "0.2.0",
+        "sha256": _catalog_spec_sha256(),
+    }
+    assert outcome.result["world"] == {
+        "id": "hallway-open",
+        "version": "0.2.0",
+        "sha256": hashlib.sha256(world_source.read_bytes()).hexdigest(),
+    }
+
+
+def test_each_named_sha256_equals_its_artifact_entry(workspace):
+    outcome = _run(workspace)
+    copies = _copies(outcome)
+    folder = outcome.result_path.parent
+    for key, role in ROLE_OF.items():
+        assert outcome.result[key]["sha256"] == copies[role]["sha256"], key
+        digest = hashlib.sha256((folder / copies[role]["path"]).read_bytes()).hexdigest()
+        assert outcome.result[key]["sha256"] == digest, key
+    # The world is the one the scenario resolved against.
+    assert outcome.result["world"] == _recorded_manifest(outcome)["world"]
+
+
+def test_the_named_run_json_validates_through_the_installed_results_schema(workspace):
+    # Needs livingproof-results>=3.2.0: older schemas refuse top-level scenario and world,
+    # and older RunWriter.finish takes neither.
+    outcome = _run(workspace)
+    assert {"scenario", "world"} <= set(outcome.result)
+    errors = list(_installed_run_schema_validator().iter_errors(outcome.result))
+    assert errors == []
+    verify_run(outcome.result_path.parent)
+    assert_conforms(workspace["out"])
+
+
+def test_a_run_with_a_scenario_and_no_simulator_names_both(workspace):
+    outcome = _run(workspace, sim="")
+    assert set(outcome.result) >= {"scenario", "world"}
+    for key, role in ROLE_OF.items():
+        assert outcome.result[key]["sha256"] == _copies(outcome)[role]["sha256"], key
+    verify_run(outcome.result_path.parent)
+
+
+def test_a_run_without_a_scenario_names_the_world_its_simulator_read(workspace):
+    outcome = _run(workspace, scenario=None)
+    assert "scenario" not in outcome.result
+    assert outcome.result["world"] == {
+        "id": "hallway-open",
+        "version": "0.2.0",
+        "sha256": _copies(outcome)["x-world"]["sha256"],
+    }
+    verify_run(outcome.result_path.parent)
+
+
+def test_a_run_that_read_no_world_document_names_neither(workspace):
+    outcome = _run(workspace, scenario=None, sim="")
+    assert not {"scenario", "world"} & set(outcome.result)
+    verify_run(outcome.result_path.parent)
+
+
+@pytest.mark.parametrize("missing", ["id", "content_version"])
+def test_a_world_document_that_does_not_name_itself_names_no_world(workspace, missing):
+    path = workspace["dir"] / "hallway-open.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    del document[missing]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    outcome = _run(workspace, scenario=None)
+    assert "world" not in outcome.result
+    assert set(_copies(outcome)) == {"x-world"}
+    verify_run(outcome.result_path.parent)
+
+
 def test_the_evaluator_reads_the_scenario_from_the_run_alone(workspace):
     outcome = _run(workspace)
     received = (workspace["plugin"] / "received.json").read_text(encoding="utf-8")

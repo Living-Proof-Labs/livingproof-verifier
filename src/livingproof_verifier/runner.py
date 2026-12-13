@@ -1544,10 +1544,11 @@ def _record_scenario_inputs(
     writer: RunWriter,
     scratch: Path,
     trial_name: str,
-    scenario_ref: str | None,
+    resolved_scenario: ResolvedScenario | None,
     world_source: Path | None,
     world_sha256: str | None,
-) -> None:
+    world_document: Any,
+) -> dict[str, dict[str, str]]:
     """Copy the scenario spec and the world document the trial used into the run.
 
     Each copy is listed in ``run.json`` with its sha256: the spec as
@@ -1555,18 +1556,30 @@ def _record_scenario_inputs(
     ``trials/<name>/world/world.json`` (role ``x-world``). A run can then be read without
     trusting the catalog to still hold those versions. The world copy must hold the bytes
     the run read; a file that changed since it was read is an execution error.
+
+    Returns the top-level ``run.json`` fields that name them, each ``{id, version, sha256}``
+    with the sha256 of the copy as listed: ``scenario`` when there is a scenario, ``world``
+    when the world document was copied and names its ``id`` and ``content_version``.
     """
-    if scenario_ref is not None:
+    named: dict[str, dict[str, str]] = {}
+    if resolved_scenario is not None:
+        scenario_ref = resolved_scenario.record()["scenario"]
         spec = scratch / "scenario-spec" / SCENARIO_SPEC_FILE
         spec.parent.mkdir(parents=True, exist_ok=True)
         spec.write_bytes(spec_bytes(scenario_ref))
-        _add(
+        spec_artifact = _add(
             writer,
             spec,
             ROLE_SCENARIO_SPEC,
             trial=trial_name,
             dest=f"trials/{trial_name}/scenario/{SCENARIO_SPEC_FILE}",
         )
+        scenario_id, scenario_version = scenario_ref.split("@", 1)
+        named["scenario"] = {
+            "id": scenario_id,
+            "version": scenario_version,
+            "sha256": spec_artifact.sha256,
+        }
     if world_source is not None:
         world = scratch / "world" / WORLD_FILE
         world.parent.mkdir(parents=True, exist_ok=True)
@@ -1580,13 +1593,37 @@ def _record_scenario_inputs(
             raise VerificationExecutionError(
                 f"World document {world_source} changed while the run was starting."
             )
-        _add(
+        world_artifact = _add(
             writer,
             world,
             ROLE_WORLD,
             trial=trial_name,
             dest=f"trials/{trial_name}/world/{WORLD_FILE}",
         )
+        world_name = _world_name(resolved_scenario, world_document)
+        if world_name is not None:
+            named["world"] = {**world_name, "sha256": world_artifact.sha256}
+    return named
+
+
+def _world_name(
+    resolved_scenario: ResolvedScenario | None, world_document: Any
+) -> dict[str, str] | None:
+    """The world's ``id`` and ``version``: the resolved scenario's, else the document's own.
+
+    The document's ``id`` and ``content_version`` name it. A document without both as strings
+    names no world, and ``run.json`` then has no ``world``.
+    """
+    if resolved_scenario is not None:
+        world = resolved_scenario.record()["world"]
+        return {"id": world["id"], "version": world["version"]}
+    if not isinstance(world_document, dict):
+        return None
+    world_id = world_document.get("id")
+    version = world_document.get("content_version")
+    if not isinstance(world_id, str) or not isinstance(version, str):
+        return None
+    return {"id": world_id, "version": version}
 
 
 def _record_boundary_check(writer: RunWriter, scratch: Path, plan: BoundaryPlan) -> None:
@@ -1856,13 +1893,14 @@ def run_verification(
                 end=_trial_end(loop, trial_error),
                 outcome=state.outcome(loop),
             )
-        _record_scenario_inputs(
+        named_inputs = _record_scenario_inputs(
             writer,
             scratch,
             trial_name,
-            scenario_ref if resolved_scenario is not None else None,
+            resolved_scenario,
             world_source,
             world_sha256,
+            run_world.get("spec") if isinstance(run_world, dict) else None,
         )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"
@@ -2085,6 +2123,8 @@ def run_verification(
                 verdict=overall_verdict,
                 started_at=started_at,
                 provenance=provenance,
+                scenario=named_inputs.get("scenario"),
+                world=named_inputs.get("world"),
             )
             stored = save_run(output_root, scratch / "run")
         except (OSError, ValueError) as exc:

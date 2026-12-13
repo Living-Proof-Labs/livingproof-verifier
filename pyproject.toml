@@ -12,8 +12,9 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
-    # provenance.image (verifier#64) is first accepted by the run.json schema in 3.1.0.
-    "livingproof-results>=3.1.0",
+    # Top-level scenario and world in run.json (verifier#89) are first accepted by the
+    # run.json schema, and taken by RunWriter.finish, in 3.2.0 (provenance.image needed 3.1.0).
+    "livingproof-results>=3.2.0",
     # The robot schema validators (livingproof-robot#25) first ship in 2.0.0, but
     # livingproof-sim 5.0.0 requires livingproof-robot>=4.0.0, so 4.0.0 is the lowest
     # version that installs.
