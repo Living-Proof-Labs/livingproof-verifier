@@ -1272,8 +1272,9 @@ def _assert_open_loop_error_recorded(out: Path, before: set[Path], *needles: str
     assert isinstance(json.loads(trial_file.read_text(encoding="utf-8")), list)
     (stop,) = [a for a in document["artifacts"] if a["role"] == "stop-record"]
     record = json.loads((run_json.parent / stop["path"]).read_text(encoding="utf-8"))
+    assert set(record) == {"outcome", "planned_steps", "control_calls", "end", "error"}
     assert record["outcome"] == "execution-error"
-    assert (record["planned_steps"], record["control_calls"], record["stop"]) == (0, 0, None)
+    assert (record["planned_steps"], record["control_calls"], record["end"]) == (0, 0, None)
     for needle in needles:
         assert needle in record["error"], record["error"]
     return run_json

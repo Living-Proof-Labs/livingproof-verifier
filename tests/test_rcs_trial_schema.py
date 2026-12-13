@@ -3,8 +3,8 @@
 
 That schema's ``trial`` is exactly ``{name, path, sha256, outcome}`` (``additionalProperties``
 false) with ``outcome`` PASS, FAIL or ERROR. Every simulator trial the verifier records, on
-every path, must validate: closed-loop and open-loop PASS, mission-failure FAIL and the
-ERROR paths. The schemas are the vendored copies in ``tests/fixtures/rcs`` (see SOURCE.md).
+every path, must validate: closed-loop and open-loop PASS and the ERROR
+paths. The schemas are the vendored copies in ``tests/fixtures/rcs`` (see SOURCE.md).
 """
 
 from __future__ import annotations
@@ -153,23 +153,6 @@ def test_closed_loop_pass_meets_the_rcs_schema(tmp_path, monkeypatch):
     outcome = run_verification(config, tmp_path / "out", robot="mock", sim="mock")
     _assert_meets_rcs_schema(_recorded_trial(_only_run(tmp_path / "out")), "PASS")
     assert outcome.verdict == "PASS"
-
-
-def test_closed_loop_mission_failure_meets_the_rcs_schema(tmp_path, monkeypatch):
-    from livingproof_sim import StopRequest
-
-    def stop_on_3(tick, _sensors):
-        return (
-            StopRequest(reason="hallway.stays-upright", tick=3, detail="tipped")
-            if tick == 3
-            else None
-        )
-
-    monkeypatch.setattr(runner, "_request_stop", stop_on_3)
-    config = _config(tmp_path, monkeypatch, duration_s=0.2)
-    outcome = run_verification(config, tmp_path / "out", robot="mock", sim="mock")
-    assert outcome.verdict == "FAIL"
-    _assert_meets_rcs_schema(_recorded_trial(_only_run(tmp_path / "out")), "FAIL")
 
 
 def test_closed_loop_error_meets_the_rcs_schema(tmp_path, monkeypatch):

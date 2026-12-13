@@ -47,18 +47,14 @@ With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the option
 trial.command (a JSON object) close the control loop when the simulator has
 run_with_robot and the robot has model() and control(): the simulator is given the
 robot and calls its control() every control period. Otherwise nothing changes.
-An evaluator stop that run_with_robot lets propagate on that tick is a mission failure:
-exit 0, verdict FAIL, and stop.json listed in run.json with role stop-record.
-The configured evaluators are not run. A stop the simulator swallows, or follows
-with further control calls, is an execution error. The recorded manifest's
-trial.outcome is PASS for a completed loop, FAIL for a mission failure and ERROR for
+The recorded manifest's trial.outcome is PASS for a completed loop and ERROR for
 an execution error. An open-loop simulator trial (no closed loop) is PASS when run()
 returns. trial.outcome is how the trial executed, not the grade: the run.json verdict
 is the overall result. A simulator trial that started (run or run_with_robot was
 called) and then failed (run or control() raising or timing out, a wrong control()
-call count, a swallowed stop, a bad return, or stop() failing) is exit 1, but the run
+call count, a bad return, or stop() failing) is exit 1, but the run
 folder is still written: verdict INCONCLUSIVE, trial.outcome ERROR, and stop.json
-holding the error.
+(role stop-record in run.json) holding the error.
 
 \b
 With a scenario (--scenario, or trial.scenario in the config), the verifier resolves its
