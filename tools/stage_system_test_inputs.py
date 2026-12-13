@@ -28,6 +28,11 @@ CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
 TRIAL = "livingproof-bounded-closed-loop"
 DURATION_S = 1.0
 CONFIG = "config.json"
+# The config for the shared system test mock cases, which run open loop in a world named by
+# id and version only. The system test replaces its evaluators with each case mock evaluator.
+MOCK_CONFIG = "mock-config.json"
+MOCK_TRIAL = "livingproof-integration-fixture"
+MOCK_WORLD = {"id": "hallway-open", "version": "0.1.0"}
 WORLD = "world.json"
 EVALUATOR = "mock-evaluator-pass.json"
 DESCRIPTOR = {
@@ -77,6 +82,12 @@ def stage(world: Path, out_dir: Path) -> Path:
         "evaluators": [{"descriptor": EVALUATOR}],
     }
     (out_dir / CONFIG).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    mock_config = {
+        "format": CONFIG_FORMAT,
+        "trial": {"name": MOCK_TRIAL, "world": MOCK_WORLD},
+        "evaluators": [{"descriptor": EVALUATOR}],
+    }
+    (out_dir / MOCK_CONFIG).write_text(json.dumps(mock_config, indent=2) + "\n", encoding="utf-8")
     return out_dir / CONFIG
 
 

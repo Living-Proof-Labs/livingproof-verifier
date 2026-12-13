@@ -122,6 +122,31 @@ def test_main_checks_the_case_and_names_the_end_in_the_summary(tmp_path, monkeyp
     assert checker.main([*args[:-2], "mission-done", str(results)]) == 1
 
 
+def test_the_staged_mock_config_runs_without_an_evidence_manifest(tmp_path, monkeypatch):
+    config_path = stage.stage(WORLD, tmp_path / "inputs").parent / stage.MOCK_CONFIG
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    assert "evidence_manifest" not in config["trial"]
+    mods = tmp_path / "mods"
+    mods.mkdir()
+    (mods / "staged_eval.py").write_text(EVALUATOR, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(mods))
+    (config_path.parent / stage.EVALUATOR).write_text(
+        json.dumps(
+            {
+                "id": "staged",
+                "grading": "robot",
+                "entrypoint": {"module": "staged_eval"},
+                "arguments": ["{evidence_manifest}", "--out", "{result}"],
+                "exit_codes": {"0": "result"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    outcome = run_verification(config_path, tmp_path / "results", robot="mock", sim="mock")
+    assert outcome.verdict == "PASS"
+    assert outcome.result["trial"] == {"name": stage.MOCK_TRIAL}
+
+
 def test_a_world_without_boundaries_is_refused(tmp_path):
     world = json.loads(WORLD.read_text(encoding="utf-8"))
     del world["boundaries"]
