@@ -40,10 +40,11 @@ class PositionError(ValueError):
 
 
 class StartError(ValueError):
-    """The trial starts on or past the scenario's exit edge, so it cannot be run (Rivet, #82 L2).
+    """The trial starts on or past a boundary edge, so it cannot be run (Rivet, #82 L2).
 
-    A first position whose crossing would be ``mission-done`` is a bad spawn, not a mission
-    done: the trial is an execution error instead of a clean end.
+    A first position that is not strictly inside the region is an invalid start, not a robot
+    result: whichever edge it is on or past, the exit or any other, the trial is an execution
+    error instead of ending as ``mission-done`` or ``left-world``.
     """
 
 

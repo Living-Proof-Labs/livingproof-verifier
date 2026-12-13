@@ -460,12 +460,27 @@ def test_a_bounded_trial_without_a_position_is_an_execution_error(tmp_path, monk
     assert (stop["outcome"], stop["control_calls"], stop["end"]) == ("execution-error", 1, None)
 
 
-@pytest.mark.parametrize("start", [(3.0, 0.0), (5.0, 0.0), (3.0, 0.75)])
-def test_a_trial_that_starts_on_or_past_the_exit_is_an_execution_error(
-    tmp_path, monkeypatch, start
+@pytest.mark.parametrize(
+    ("start", "exit"),
+    [
+        # On the exit edge, beyond it, and on the vertex the exit shares with wall-left.
+        ((3.0, 0.0), "exit"),
+        ((5.0, 0.0), "exit"),
+        ((3.0, 0.75), "exit"),
+        # On or past a non-exit edge: wall-left, wall-right and the entrance.
+        ((0.0, 0.75), "exit"),
+        ((0.0, 2.0), "exit"),
+        ((0.0, -0.75), "exit"),
+        ((-3.0, 0.0), "exit"),
+        ((-5.0, 0.0), "exit"),
+        # Past the exit edge when the scenario names no exit (it would be left-world).
+        ((5.0, 0.0), None),
+    ],
+)
+def test_a_trial_that_starts_on_or_past_any_edge_is_an_execution_error(
+    tmp_path, monkeypatch, start, exit
 ):
-    # On the exit edge, beyond it, and on the vertex the exit shares with wall-left.
-    _use(monkeypatch, Walker((0.0, 0.0), start=start), exit="exit")
+    _use(monkeypatch, Walker((0.0, 0.0), start=start), exit=exit)
     with pytest.raises(VerificationExecutionError) as caught:
         run_verification(
             _config(tmp_path, monkeypatch, BOUNDED), tmp_path / "out", robot="mock", sim="mock"

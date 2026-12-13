@@ -71,7 +71,6 @@ from mcap.writer import Writer
 
 from . import __version__
 from .boundaries import (
-    MISSION_DONE,
     UNDECLARED,
     BoundaryPlan,
     PositionError,
@@ -687,13 +686,9 @@ class _ControlRecorder:
                 self.position_failure = (tick, exc)
                 raise
             edge = crossed_edge(plan.boundary, self._previous or position, position, plan.exit)
-            if (
-                edge is not None
-                and self._previous is None
-                and end_word(edge, plan.exit) == MISSION_DONE
-            ):
-                # The first position is on or past the exit: a bad spawn, not a mission done.
-                failure = StartError(f"the trial starts on or past the exit edge {plan.exit!r}")
+            if edge is not None and self._previous is None:
+                # The first position is on or past an edge: an invalid start, not a robot result.
+                failure = StartError(f"the trial starts on or past the boundary edge {edge!r}")
                 self.start_failure = (tick, failure)
                 raise failure
             if edge is not None:
