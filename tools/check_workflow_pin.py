@@ -6,9 +6,8 @@ full SHA followed by a comment, in each job that calls it. Every pin's comment m
 that SHA is:
 
 - ``# vX.Y.Z``: a livingproof release at or after v4.8.3, the first whose system-test.yml
-  works for an external caller (livingproof PR 308). The tag must be recorded in
-  ``RELEASED_PINS`` with that SHA, and with ``--resolve-tags`` it is also looked up through
-  the GitHub API (annotated tags are peeled) and must point at the SHA.
+  works for an external caller (livingproof PR 308). With ``--resolve-tags`` the GitHub API
+  must resolve the tag to that SHA (annotated tags are peeled).
 - anything else: the SHA must be listed in ``UNRELEASED_PINS`` with exactly that comment,
   and the job must carry the ``UNRELEASED PIN`` re-pin note.
 
@@ -35,15 +34,6 @@ FLOOR = (4, 8, 3)
 # Unreleased livingproof commits allowed as a pin, with the comment that must follow them.
 # Each is reviewed against livingproof history; drop the entry once a release replaces it.
 UNRELEASED_PINS: dict[str, str] = {}
-# livingproof release tags and the commit each was checked to point at. Add the new tag
-# here when re-pinning; CI's --resolve-tags confirms it against GitHub.
-RELEASED_PINS = {
-    "v4.8.3": "eeba94c8e942e598d8068298e3e3aa099e013594",
-    "v7.0.0": "8c33a7974d6ddfff5117b1efe127df5ee7bbac42",
-    "v12.1.0": "66dee0105b8c3771986cff7756ff4edf3713a8ee",
-    "v13.0.0": "a92f3af2d40b98b1242aec4799b561e0cd83a4d2",
-    "v15.1.0": "30bd1c0a8a7ef37f4bbb1ea77050750fc31d4057",
-}
 
 Resolver = Callable[[str], str]
 
@@ -85,11 +75,6 @@ def _pin_problems(sha: str, comment: str, job: str, resolve: Resolver | None) ->
         problems = []
         if tuple(map(int, release.groups())) < FLOOR:
             problems.append(f"{comment} is older than v{'.'.join(map(str, FLOOR))}")
-        recorded = RELEASED_PINS.get(comment)
-        if recorded is None:
-            problems.append(f"{comment} is not a recorded release in RELEASED_PINS")
-        elif recorded != sha:
-            problems.append(f"{comment} is recorded as {recorded}, not {sha}")
         if resolve is not None:
             try:
                 tagged = resolve(comment)

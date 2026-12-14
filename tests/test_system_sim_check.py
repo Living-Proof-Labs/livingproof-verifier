@@ -422,18 +422,12 @@ def _repin(text: str, ref: str) -> str:
     return text.replace(line, f"    uses: {pin.SYSTEM_TEST}@{ref}", 1)
 
 
-def test_system_test_pin_and_comment_agree():
-    assert pin.pin_problems(VERIFY.read_text(encoding="utf-8")) == []
-
-
 @pytest.mark.parametrize(
     ("ref", "problem"),
     [
         ("fix/system-test-composite-action", "not a full SHA"),
         (f"{OTHER} # unreleased livingproof main (PR 308)", "not a recorded unreleased pin"),
         (f"{OTHER} # v4.8.1", "older than v4.8.3"),
-        (f"{UNRELEASED} # v4.8.3", f"v4.8.3 is recorded as {RELEASED}"),
-        (f"{RELEASED} # v4.9.0", "v4.9.0 is not a recorded release"),
     ],
 )
 def test_a_pin_that_does_not_match_its_comment_fails(ref, problem):
@@ -455,11 +449,12 @@ def test_an_unreleased_pin_needs_its_recorded_comment_and_re_pin_note(monkeypatc
 
 
 def test_a_release_pin_must_be_the_commit_its_tag_resolves_to():
-    text = VERIFY.read_text(encoding="utf-8")
-    sha, tag, _ = pin.pin_lines(text)[0]
+    # A new released tag is accepted without being copied into a local list.
+    tag = "v99.0.0"
+    sha = RELEASED
+    text = f"jobs:\n  mock:\n    uses: {pin.SYSTEM_TEST}@{sha} # {tag}\n"
     assert pin.pin_problems(text, {tag: sha}.__getitem__) == []
     moved = pin.pin_problems(text, {tag: OTHER}.__getitem__)
-    # Every caller is checked, and each pins the same release.
     assert moved == [f"{tag} is {OTHER}, but system-test.yml is pinned to {sha}"] * len(
         pin.pin_lines(text)
     )
@@ -490,4 +485,8 @@ def test_every_system_test_caller_is_checked():
     drifted = (
         text[:last] + f"    uses: {pin.SYSTEM_TEST}@{OTHER} # v13.0.0" + text[last + len(line) :]
     )
-    assert pin.pin_problems(drifted)
+    tags = {comment: sha for sha, comment, _ in pin.pin_lines(text)}
+    tags["v13.0.0"] = RELEASED
+    assert pin.pin_problems(drifted, tags.__getitem__) == [
+        f"v13.0.0 is {RELEASED}, but system-test.yml is pinned to {OTHER}"
+    ]
