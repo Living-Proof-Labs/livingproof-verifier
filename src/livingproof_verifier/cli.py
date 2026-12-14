@@ -35,7 +35,7 @@ version are included only when the configuration names them, and then they must 
 the document's id and content_version; a mismatch is exit 1 and no run folder is
 written. The verifier does not look up or download a world. The same value is passed
 to every simulator, including mock. Observations are recorded as
-trials/<trial>/observation/sim-observations.mcap and the run.json gains
+observation/sim-observations.mcap and the run.json gains
 provenance.simulator (name, distribution, version, entry_point).
 
 \b
@@ -206,7 +206,7 @@ def verify():
     default=True,
     show_default=True,
     help="Ask the simulator for trial media, such as a screencast, and record what it "
-    "writes in the run (trials/<trial>/video/). On by default; --no-media turns it off. "
+    "writes in the run (video/). On by default; --no-media turns it off. "
     "The simulator gets trial.media_dir, or a fresh directory when none is configured.",
 )
 @click.option(

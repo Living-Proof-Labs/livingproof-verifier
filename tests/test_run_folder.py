@@ -24,6 +24,7 @@ parser.add_argument("--out", type=Path)
 parser.add_argument("--out-dir", type=Path)
 parser.add_argument("--verdict", default="PASS")
 parser.add_argument("--note", default="")
+parser.add_argument("--display-name")
 args = parser.parse_args()
 json.loads(args.manifest.read_text(encoding="utf-8"))
 payload = {
@@ -32,6 +33,8 @@ payload = {
     "conclusion": args.verdict,
     "note": args.note,
 }
+if args.display_name:
+    payload["evaluator"]["display_name"] = args.display_name
 if args.out:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(payload), encoding="utf-8")
@@ -55,7 +58,9 @@ def evaluator_env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _config(base: Path, *, mode: str = "result", verdict: str = "PASS") -> Path:
+def _config(
+    base: Path, *, mode: str = "result", verdict: str = "PASS", display_name: str | None = None
+) -> Path:
     base.mkdir(parents=True, exist_ok=True)
     target = "{result}" if mode == "result" else "{result_dir}"
     flag = "--out" if mode == "result" else "--out-dir"
@@ -68,7 +73,14 @@ def _config(base: Path, *, mode: str = "result", verdict: str = "PASS") -> Path:
                 "id": "rf",
                 "grading": "robot",
                 "entrypoint": {"module": "rf_eval"},
-                "arguments": ["{evidence_manifest}", flag, target, "--verdict", verdict],
+                "arguments": [
+                    "{evidence_manifest}",
+                    flag,
+                    target,
+                    "--verdict",
+                    verdict,
+                    *(["--display-name", display_name] if display_name else []),
+                ],
                 "exit_codes": {"0": "result"},
                 "result": "livingproof-evaluator-result/2.0.0",
             }
@@ -97,11 +109,46 @@ def test_run_is_written_as_a_verifiable_run_folder(evaluator_env):
     assert run.manifest["started_at"].endswith("Z")
     (evaluator,) = run.manifest["evaluators"]
     assert (evaluator["id"], evaluator["version"], evaluator["grading"]) == ("rf", "9.9.9", "robot")
-    (result,) = run.find(role="evaluator-result", evaluator="rf", trial="walk-hallway")
-    assert evaluator["artifacts"] == [result.id]
-    assert result.path == "evaluators/rf/walk-hallway.json"
+    (result,) = run.find(role="evaluator-result", producer="rf")
+    assert result.path == "evaluators/rf/result.json"
     assert result.media_type == "application/json"
     assert [e["id"] for e in results_store.list_runs(out)] == [outcome.run_id]
+
+
+def test_every_file_is_at_a_single_trial_path_with_a_title_and_description(evaluator_env):
+    out = evaluator_env / "out"
+    outcome = run_verification(_config(evaluator_env / "a", mode="dir"), out)
+    run = verify_run(out / "runs" / outcome.run_id)
+
+    assert sorted(a.path for a in run.artifacts) == [
+        "evaluators/rf/output/frames/0001.png",
+        "evaluators/rf/output/walk.mp4",
+        "evaluators/rf/thresholds/thresholds.json",
+        "evaluators/rf/trial-a.json",
+        "evaluators/rf/trial-b.json",
+        "evidence-manifest/manifest.json",
+    ]
+    for artifact in run.artifacts:
+        assert artifact.title.strip()
+        assert artifact.description.strip()
+        assert artifact.size_bytes == run.path(artifact).stat().st_size
+    assert {a.producer for a in run.artifacts} == {"verifier", "rf"}
+    assert {a.producer for a in run.find(role="evidence-manifest")} == {"verifier"}
+
+
+def test_an_evaluator_is_titled_by_its_own_display_name(evaluator_env):
+    out = evaluator_env / "out"
+    config = _config(evaluator_env / "a", display_name="Round-trip fixture")
+    outcome = run_verification(config, out)
+    (evaluator,) = verify_run(out / "runs" / outcome.run_id).manifest["evaluators"]
+    assert evaluator["title"] == "Round-trip fixture"
+
+
+def test_an_evaluator_that_gives_no_name_is_titled_by_its_id(evaluator_env):
+    out = evaluator_env / "out"
+    outcome = run_verification(_config(evaluator_env / "a"), out)
+    (evaluator,) = verify_run(out / "runs" / outcome.run_id).manifest["evaluators"]
+    assert evaluator["title"] == "rf"
 
 
 def test_evidence_manifest_is_registered_inside_the_run_folder(evaluator_env):
@@ -109,7 +156,8 @@ def test_evidence_manifest_is_registered_inside_the_run_folder(evaluator_env):
     outcome = run_verification(_config(evaluator_env / "a", verdict="PASS"), out)
     run = open_run(out / "runs" / outcome.run_id)
     (manifest,) = run.find(role="evidence-manifest")
-    assert manifest.trial == "walk-hallway"
+    assert manifest.path == "evidence-manifest/manifest.json"
+    assert manifest.producer == "verifier"
     assert run.path(manifest).is_relative_to(out / "runs" / outcome.run_id)
     assert json.loads(run.path(manifest).read_text(encoding="utf-8")) == {
         "format": "livingproof-hallway-evidence/2.0.0",
@@ -122,21 +170,18 @@ def test_result_dir_outputs_thresholds_and_media_are_registered(evaluator_env):
     outcome = run_verification(_config(evaluator_env / "a", mode="dir"), out)
     run = verify_run(out / "runs" / outcome.run_id)
 
-    results = run.find(role="evaluator-result", evaluator="rf")
+    results = run.find(role="evaluator-result", producer="rf")
     assert sorted(a.path for a in results) == [
         "evaluators/rf/trial-a.json",
         "evaluators/rf/trial-b.json",
     ]
-    assert sorted(a.trial for a in results) == ["trial-a", "trial-b"]
-    (thresholds,) = run.find(role="thresholds", evaluator="rf")
+    (thresholds,) = run.find(role="thresholds", producer="rf")
     assert json.loads(run.path(thresholds).read_text(encoding="utf-8")) == {"max_error": 0.5}
-    outputs = {a.path: a.media_type for a in run.find(role="evaluator-output", evaluator="rf")}
+    outputs = {a.path: a.media_type for a in run.find(role="evaluator-output", producer="rf")}
     assert outputs == {
         "evaluators/rf/output/walk.mp4": "video/mp4",
         "evaluators/rf/output/frames/0001.png": "image/png",
     }
-    (evaluator,) = run.manifest["evaluators"]
-    assert len(evaluator["artifacts"]) == 5
     assert not (out / "evaluator-results").exists()
 
 
@@ -148,7 +193,7 @@ def test_two_runs_in_the_same_output_keep_separate_intact_results(evaluator_env)
 
     for outcome, expected in ((first, "PASS"), (second, "FAIL")):
         run = verify_run(out / "runs" / outcome.run_id)
-        (result,) = run.find(role="evaluator-result", evaluator="rf")
+        (result,) = run.find(role="evaluator-result", producer="rf")
         assert json.loads(run.path(result).read_text(encoding="utf-8"))["conclusion"] == expected
         assert run.manifest["verdict"] == expected
     assert sorted(e["id"] for e in results_store.list_runs(out)) == sorted(

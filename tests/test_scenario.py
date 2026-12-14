@@ -184,7 +184,7 @@ def _events(workspace) -> dict[str, dict]:
 
 
 def _recorded_manifest(outcome) -> dict:
-    (path,) = outcome.result_path.parent.glob("trials/*/evidence-manifest/manifest.json")
+    (path,) = outcome.result_path.parent.glob("evidence-manifest/manifest.json")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -368,11 +368,11 @@ def test_the_scenario_spec_and_the_world_are_copied_into_the_run(workspace):
     world_source = workspace["dir"] / "hallway-open.json"
     expected = {
         "x-scenario-spec": (
-            f"trials/{TRIAL}/scenario/parameters.json",
+            "scenario/parameters.json",
             _catalog_spec_sha256(),
         ),
         "x-world": (
-            f"trials/{TRIAL}/world/world.json",
+            "world/world.json",
             hashlib.sha256(world_source.read_bytes()).hexdigest(),
         ),
     }
@@ -380,7 +380,7 @@ def test_the_scenario_spec_and_the_world_are_copied_into_the_run(workspace):
     for role, (path, digest) in expected.items():
         assert copies[role]["path"] == path
         assert copies[role]["sha256"] == digest
-        assert copies[role]["trial"] == TRIAL
+        assert copies[role]["producer"] == "verifier"
         assert hashlib.sha256((folder / path).read_bytes()).hexdigest() == digest
     assert (folder / expected["x-world"][0]).read_bytes() == world_source.read_bytes()
     verify_run(folder)

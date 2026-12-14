@@ -30,7 +30,7 @@ SYSTEM_TEST_JOBS = [
     "system-test-bounded-evidence",
 ]
 GATE_JOBS = ["verify", "manual", "release-candidate", *SYSTEM_TEST_JOBS]
-GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2"
+GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate"
 GATE_INPUTS = ["needs", "required-jobs", "allowed-skips"]
 ALLOWED_SKIPS = {
     "push": ["release-candidate"],
@@ -155,7 +155,9 @@ def workflow_gate_problems(text: str) -> list[str]:
         add("inline-gate")
         return problems
 
-    uses = re.findall(r"^        uses: (\S+)\s*$", body, re.MULTILINE)
+    uses = [
+        ref.partition("@")[0] for ref in re.findall(r"^        uses: (\S+).*$", body, re.MULTILINE)
+    ]
     has_run = re.search(r"^        run:", body, re.MULTILINE) is not None
     needs_json = _input(body, "needs")
     raw_skips = _input(body, "allowed-skips")

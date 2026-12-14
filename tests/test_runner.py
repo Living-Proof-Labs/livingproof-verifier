@@ -195,10 +195,9 @@ def test_supports_result_dir_and_conditional_args(monkeypatch, tmp_path):
     )
     outcome = run_verification(cfg, tmp_path / "out")
     assert outcome.verdict == "PASS"
-    (artifact_id,) = outcome.result["evaluators"][0]["artifacts"]
-    (artifact,) = [a for a in outcome.result["artifacts"] if a["id"] == artifact_id]
+    (artifact,) = [a for a in outcome.result["artifacts"] if a["role"] == "evaluator-result"]
     assert artifact["path"] == "evaluators/dir-eval/trial-01.json"
-    assert artifact["trial"] == "trial-01"
+    assert artifact["producer"] == "dir-eval"
     assert sys.executable
 
 
@@ -317,7 +316,9 @@ def test_the_generated_manifest_id_is_the_resolved_trial_name(monkeypatch, tmp_p
     assert outcome.result["trial"] == {"name": name}
     assert recorded["id"] == name
     assert recorded["format"] == "livingproof-hallway-evidence/2.0.0"
-    assert manifest_path.parent.parent.name == name
+    assert manifest_path.relative_to(outcome.result_path.parent).as_posix() == (
+        "evidence-manifest/manifest.json"
+    )
     # Nothing is configured, so nothing configured can be in it.
     assert "count" not in json.dumps(recorded)
 
@@ -382,7 +383,7 @@ def test_run_verification_records_the_simulator_through_the_api(monkeypatch, tmp
         "entry_point": info.entry_point,
     }
     paths = [a["path"] for a in outcome.result["artifacts"] if a["role"] == "observation"]
-    assert paths == ["trials/unit-trial/observation/sim-observations.mcap"]
+    assert paths == ["observation/sim-observations.mcap"]
     verify_run(outcome.result_path.parent)
 
 

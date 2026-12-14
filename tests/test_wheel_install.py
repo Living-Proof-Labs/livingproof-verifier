@@ -165,10 +165,9 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
         tmp_path,
     ).strip()
     assert simulator["version"] == sim_version
-    trial = sim_doc["trial"]["name"]
     assert sorted(a["path"] for a in sim_doc["artifacts"] if a["role"] == "observation") == [
-        f"trials/{trial}/observation/observations.mcap",
-        f"trials/{trial}/observation/sim-observations.mcap",
+        "observation/observations.mcap",
+        "observation/sim-observations.mcap",
     ]
     assert sim_doc["id"] in _run(
         [bin_dir / "livingproof-results", "verify", sim_json.parent], tmp_path
