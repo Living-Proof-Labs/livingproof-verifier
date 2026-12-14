@@ -666,7 +666,8 @@ def test_robot_mock_lists_one_observation_artifact(workspace, via_env):
     assert len(runs) == 1
     run_dir, document = _one_run(workspace["out"])
     (artifact,) = _observation_artifacts(document)
-    assert artifact["trial"] == _trial_name(workspace)
+    assert artifact["path"] == "observation/observations.mcap"
+    assert artifact["producer"] == "verifier"
     assert artifact["media_type"] == "application/x-mcap"
     path = run_dir / artifact["path"]
     assert path.is_file()
@@ -946,7 +947,6 @@ def test_robot_mock_with_sim_mock_records_simulator_and_both_mcaps(workspace):
     result = _run(*_drive_args(workspace), "--robot", "mock", "--sim", "mock")
     assert result.exit_code == 0, result.stderr
     run_dir, document = _one_run(workspace["out"])
-    trial = _trial_name(workspace)
     info = describe_sim("mock")
     assert document["provenance"]["simulator"] == {
         "name": "mock",
@@ -955,12 +955,12 @@ def test_robot_mock_with_sim_mock_records_simulator_and_both_mcaps(workspace):
         "entry_point": info.entry_point,
     }
     (sim_artifact,) = _sim_artifacts(document)
-    assert sim_artifact["path"] == f"trials/{trial}/observation/sim-observations.mcap"
-    assert sim_artifact["trial"] == trial
+    assert sim_artifact["path"] == "observation/sim-observations.mcap"
+    assert sim_artifact["producer"] == "verifier"
     assert sim_artifact["media_type"] == "application/x-mcap"
     assert sim_artifact["sha256"] == _sha256(run_dir / sim_artifact["path"])
     (robot_artifact,) = _robot_artifacts(document)
-    assert robot_artifact["path"] == f"trials/{trial}/observation/observations.mcap"
+    assert robot_artifact["path"] == "observation/observations.mcap"
     assert len(_observation_artifacts(document)) == 2
     verify_run(run_dir)
     assert_conforms(workspace["out"])
@@ -1165,9 +1165,9 @@ def test_media_is_on_by_default_and_what_the_sim_writes_is_recorded(
     run_dir, document = _one_run(workspace["out"])
     trial = _trial_name(workspace)
     assert _media_artifacts(document) == {
-        f"trials/{trial}/video/clip.webm": ("video", hashlib.sha256(b"spy-video").hexdigest()),
+        "video/clip.webm": ("video", hashlib.sha256(b"spy-video").hexdigest()),
     }
-    assert (run_dir / f"trials/{trial}/video/clip.webm").read_bytes() == b"spy-video"
+    assert (run_dir / "video/clip.webm").read_bytes() == b"spy-video"
     notices = [line for line in result.stderr.splitlines() if "media not recorded" in line]
     assert notices == [
         f"livingproof-verifier: trial {trial!r} media not recorded (not video/*): notes.txt"
@@ -1175,7 +1175,7 @@ def test_media_is_on_by_default_and_what_the_sim_writes_is_recorded(
     # The path is livingproof-results' own default layout for a trial video.
     from livingproof_results.run import default_layout
 
-    assert default_layout("clip.webm", "video", trial=trial) == f"trials/{trial}/video/clip.webm"
+    assert default_layout("clip.webm", "video") == "video/clip.webm"
     verify_run(run_dir)
 
 
@@ -1222,9 +1222,8 @@ def test_configured_media_dir_reaches_sim_setup_and_only_new_files_are_recorded(
         }
     ]
     _run_dir, document = _one_run(workspace["out"])
-    trial = _trial_name(workspace)
     assert sorted(_media_artifacts(document)) == [
-        f"trials/{trial}/video/clip.webm",
+        "video/clip.webm",
     ]
     assert (media / "clip.webm").read_bytes() == b"spy-video"
 
@@ -1631,35 +1630,19 @@ def _with_trial_name(workspace: dict, name: str) -> dict:
     return workspace
 
 
-def _writer_refusal(tmp_path: Path, name: str) -> str:
-    """The message the run writer itself gives for recording the manifest under ``name``."""
-    from livingproof_results import RunWriter
-
-    manifest = tmp_path / "writer-probe" / "manifest.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text("{}", encoding="utf-8")
-    with pytest.raises(ValueError) as refused:
-        RunWriter(tmp_path / "writer-probe" / "run").add_file(
-            manifest, "evidence-manifest", trial=name
-        )
-    return f"Cannot record 'manifest.json' as 'evidence-manifest': {refused.value}"
-
-
 @pytest.mark.parametrize("name", INVALID_TRIAL_NAMES)
 def test_invalid_trial_name_never_reaches_the_simulator(workspace, tmp_path, monkeypatch, name):
     spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
     _with_trial_name(workspace, name)
     result = _run(*_drive_args(workspace), "--sim", "spy")
-    _assert_execution_failure(result, "Cannot record 'manifest.json'", repr(name))
+    _assert_execution_failure(result)
     assert spy.EVENTS == []
     assert spy.SETUP == []
     assert not workspace["out"].exists()
 
 
 @pytest.mark.parametrize("name", INVALID_TRIAL_NAMES)
-def test_invalid_trial_name_exits_1_like_the_writer_before_the_robot_runs(
-    workspace, tmp_path, monkeypatch, name
-):
+def test_invalid_trial_name_exits_1_before_the_robot_runs(workspace, tmp_path, monkeypatch, name):
     _register_spy(tmp_path / "spy", monkeypatch)
     monkeypatch.delenv("SPY_MODE", raising=False)
     import spy_robot
@@ -1669,7 +1652,6 @@ def test_invalid_trial_name_exits_1_like_the_writer_before_the_robot_runs(
     result_file.write_text("verdict=PASS\n", encoding="utf-8")
     result = _run(*_drive_args(workspace), "--robot", "spy", "--result-file", str(result_file))
     _assert_execution_failure(result)
-    assert result.stderr == f"Error: {_writer_refusal(tmp_path, name)}\n"
     assert [n for n in spy_robot.CALLS if n != "__class__"] == []
     assert not workspace["out"].exists()
     assert not result_file.exists()
@@ -1686,7 +1668,7 @@ def test_valid_trial_name_still_reaches_setup_and_runs(workspace, tmp_path, monk
     run_dir, document = _one_run(workspace["out"])
     assert document["trial"]["name"] == name
     (artifact,) = _sim_artifacts(document)
-    assert artifact["path"] == f"trials/{name}/observation/sim-observations.mcap"
+    assert artifact["path"] == "observation/sim-observations.mcap"
     verify_run(run_dir)
 
 

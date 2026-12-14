@@ -99,7 +99,7 @@ def test_another_end_than_the_expected_one_fails(tmp_path, monkeypatch):
 
 def test_a_trial_file_that_does_not_match_its_listed_sha256_fails(tmp_path, monkeypatch):
     run_json = _run(tmp_path, monkeypatch)
-    (trial,) = run_json.parent.glob("trials/*/evidence-manifest/trials/*/trial.json")
+    (trial,) = run_json.parent.glob("evidence-manifest/trials/*/trial.json")
     record = json.loads(trial.read_text(encoding="utf-8"))
     record["end"] = "mission-done"
     trial.write_text(json.dumps(record), encoding="utf-8")

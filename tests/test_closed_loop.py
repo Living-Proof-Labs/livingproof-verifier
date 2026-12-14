@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TRIAL = "closed-loop"
 WORLD = {"id": "hallway-open", "version": "0.1.0"}
 WALK = {"velocity_command": [0.5, 0.0, 0.0]}  # walk-hallway's command
-SIM_PATH = f"trials/{TRIAL}/observation/sim-observations.mcap"
-ROBOT_PATH = f"trials/{TRIAL}/observation/observations.mcap"
+SIM_PATH = "observation/sim-observations.mcap"
+ROBOT_PATH = "observation/observations.mcap"
 
 EVALUATOR = """
 import argparse, json
@@ -826,7 +826,7 @@ def test_no_simulator_gives_the_evaluator_the_generated_manifest(workspace):
     (artifact,) = [
         item for item in outcome.result["artifacts"] if item["role"] == "evidence-manifest"
     ]
-    assert Path(artifact["path"]).as_posix() == f"trials/{TRIAL}/evidence-manifest/manifest.json"
+    assert Path(artifact["path"]).as_posix() == "evidence-manifest/manifest.json"
     assert document == {"format": "livingproof-hallway-evidence/2.0.0", "id": TRIAL}
     assert (
         json.loads((outcome.result_path.parent / artifact["path"]).read_text("utf-8")) == document
