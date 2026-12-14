@@ -72,7 +72,7 @@ jobs:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     permissions:
       contents: read
-    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.3.2
+    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.5.0
   package-candidate:
     needs: [release-candidate]
     if: ${{ !cancelled() && (needs.release-candidate.result == 'success' || needs.release-candidate.result == 'skipped') }}
@@ -93,7 +93,7 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Build candidate wheel, source archive, and checksums
         id: package
-        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@0b04d5f1df5ba15dd58831a35e4004f4e1dfe796 # v1.2.1
+        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@308f1e5f4990069a4646dcc663a07b7f84f59241 # v1.3.0
         with:
           version: ${{ needs.release-candidate.outputs.pep440-version }}
           out-dir: dist
@@ -109,7 +109,7 @@ jobs:
     name: system-test (verifier candidate)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@30bd1c0a8a7ef37f4bbb1ea77050750fc31d4057 # v15.1.0
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@af1e94e0140a470ac0e0ea6f6b72bbcfe7b2b5a9 # v16.1.1
     permissions:
       contents: read
       actions: read
@@ -175,7 +175,7 @@ jobs:
     name: system-test (verifier candidate, bounded closed-loop world)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@30bd1c0a8a7ef37f4bbb1ea77050750fc31d4057 # v15.1.0
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@af1e94e0140a470ac0e0ea6f6b72bbcfe7b2b5a9 # v16.1.1
     permissions:
       contents: read
       actions: read
@@ -227,7 +227,7 @@ jobs:
     permissions: {}
     steps:
       - name: Require complete verification evidence
-        uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.4.2
+        uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.0
         with:
           needs: ${{ toJSON(needs) }}
           required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence,system-test-bounded,system-test-bounded-evidence
