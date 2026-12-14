@@ -1854,6 +1854,9 @@ def run_verification(
             ),
             "robot": robot_name,
         }
+        if resolved_scenario is not None and resolved_scenario.start is not None:
+            # The simulator starts the robot where the scenario says it starts, not at the origin.
+            setup_config["start"] = resolved_scenario.start
     # The world document this trial read, if any: the scenario's, or the simulator's.
     run_world = setup_config.get("world") if sim_name is not None else scenario_world
     world_source: Path | None = None

@@ -715,3 +715,21 @@ def test_the_recorded_scenario_fields_meet_the_run_manifest_schema(workspace):
             {"$ref": f"{schemas[0]['$id']}#/properties/{field}"}, registry=registry
         )
         assert list(validator.iter_errors(recorded[field])) == [], field
+
+
+# --- the scenario's start place ---------------------------------------------------------------
+
+
+def test_the_scenarios_start_place_is_given_to_the_simulator_setup(workspace):
+    _run(workspace)
+    assert _events(workspace)["setup"]["start"] == "spawn-entrance"
+
+
+def test_a_trial_without_a_scenario_gives_the_simulator_no_start_place(workspace):
+    _run(workspace, scenario=None, duration_s=1, command=WALK)
+    assert "start" not in _events(workspace)["setup"]
+
+
+def test_the_start_place_passes_livingproof_sims_setup_check_with_its_mock(workspace):
+    outcome = _run(workspace, sim="mock")
+    assert outcome.result_path.is_file()

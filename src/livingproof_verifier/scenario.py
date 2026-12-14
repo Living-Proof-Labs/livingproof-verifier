@@ -45,6 +45,7 @@ class ResolvedScenario:
     time_limit_s: float | None
     world: dict[str, str]
     exit: str | None = None
+    start: str | None = None
 
     def record(self) -> dict[str, Any]:
         """The fields the run's evidence manifest gains: ``scenario``, ``parameters``, ``world``.
@@ -188,7 +189,15 @@ def resolve_scenario(
             "sha256": world["sha256"],
         },
         exit=_exit_place(spec),
+        start=_start_place(spec),
     )
+
+
+def _start_place(spec: dict[str, Any]) -> str | None:
+    """The spec's ``places.start``: the world pose place the robot starts the trial at."""
+    places = spec.get("places")
+    start = places.get("start") if isinstance(places, dict) else None
+    return start if isinstance(start, str) and start else None
 
 
 def _exit_place(spec: dict[str, Any]) -> str | None:
