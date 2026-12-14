@@ -33,7 +33,7 @@ PIN_SPEC.loader.exec_module(pin)
 
 WORLD = {"id": "hallway-open", "version": "0.1.0"}
 TRIAL = "livingproof-integration-fixture"
-SIM_PATH = f"trials/{TRIAL}/observation/sim-observations.mcap"
+SIM_PATH = "observation/sim-observations.mcap"
 VERIFY = ROOT / ".github/workflows/verify.yml"
 RELEASE = ROOT / ".github/workflows/release.yml"
 PREFIX = "verifier-candidate-results"
@@ -161,7 +161,7 @@ def test_sim_observation_with_a_different_sha256_fails(sim_run):
 
 def test_sim_observation_without_sim_messages_fails(sim_run):
     # Swap in the robot's MCAP (only /robot/observation messages) and relist its sha256.
-    robot = sim_run.parent / f"trials/{TRIAL}/observation/observations.mcap"
+    robot = sim_run.parent / "observation/observations.mcap"
     shutil.copyfile(robot, sim_run.parent / SIM_PATH)
     digest = hashlib.sha256(robot.read_bytes()).hexdigest()
 

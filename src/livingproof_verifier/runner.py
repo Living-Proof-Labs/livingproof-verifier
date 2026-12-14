@@ -91,7 +91,7 @@ CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
 # evaluators read today; the verifier writes the document and nothing configures it.
 EVIDENCE_MANIFEST_FORMAT = "livingproof-hallway-evidence/2.0.0"
 
-# The file name of the generated manifest under the trial's ``evidence-manifest`` folder.
+# The file name of the generated manifest under the run's ``evidence-manifest`` folder.
 EVIDENCE_MANIFEST_FILE = "manifest.json"
 STOP_RECORD_FILE = "stop.json"
 BOUNDARY_CHECK_FILE = "boundary-check.json"
@@ -179,9 +179,11 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _add(writer: RunWriter, source: Path, role: str, **kwargs: Any) -> Artifact:
+def _add(
+    writer: RunWriter, source: Path, role: str, *, title: str, description: str, **kwargs: Any
+) -> Artifact:
     try:
-        return writer.add_file(source, role, **kwargs)
+        return writer.add_file(source, role, title=title, description=description, **kwargs)
     except (OSError, ValueError) as exc:
         raise VerificationExecutionError(
             f"Cannot record {source.name!r} as {role!r}: {exc}"
@@ -417,6 +419,23 @@ def _extract_evaluator_version(payload: dict[str, Any]) -> str:
     return "unknown"
 
 
+def _extract_evaluator_title(payload: dict[str, Any]) -> str | None:
+    """The evaluator's own name for itself: its ``display_name``, else its descriptor's ``title``.
+
+    livingproof-results 4.0.0 requires a title on every evaluator in ``run.json`` and defines it
+    as supplied by the evaluator. A result that gives neither name has none; the caller then
+    uses the evaluator's id.
+    """
+    evaluator = payload.get("evaluator")
+    descriptor = payload.get("descriptor")
+    for holder, key in ((evaluator, "display_name"), (descriptor, "title")):
+        if isinstance(holder, dict):
+            value = holder.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return None
+
+
 def _aggregate_verdict(verdicts: list[str]) -> str:
     if not verdicts:
         return "INCONCLUSIVE"
@@ -430,18 +449,17 @@ def _aggregate_verdict(verdicts: list[str]) -> str:
 
 
 def _check_trial_name(trial_name: str) -> None:
-    """Refuse a trial name the run writer would refuse, before any robot or simulator runs.
+    """Refuse a trial name that is not one safe path segment, before any robot or simulator runs.
 
-    The first file a run records is the evidence manifest under the trial, so this asks
-    livingproof-results' own ``default_layout`` for that path, the same check ``RunWriter``
-    makes, and fails with the message recording it would give.
+    The name is a folder in the evidence manifest's relative path to the trial file
+    (``trials/<name>/trial.json``) and in scratch paths. livingproof-results 4.0.0 no longer puts
+    it in a run path, so ``RunWriter`` does not check it. This asks results' own
+    ``default_layout`` whether the name is a single path segment, the rule it applies to a file name.
     """
     try:
-        default_layout(EVIDENCE_MANIFEST_FILE, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+        default_layout(trial_name, ROLE_FILE)
     except ValueError as exc:
-        raise VerificationExecutionError(
-            f"Cannot record {EVIDENCE_MANIFEST_FILE!r} as {ROLE_EVIDENCE_MANIFEST!r}: {exc}"
-        ) from exc
+        raise VerificationExecutionError(f"Cannot record trial {trial_name!r}: {exc}") from exc
 
 
 def _resolve_robot(name: str) -> Robot:
@@ -1459,19 +1477,24 @@ def _record_driven_trial(
     if outcome is not None:
         evidence["outcome"] = outcome
     recorded = _manifest_for_named_trial(generated, trial_name, evidence)
-    manifest = _record_manifest(writer, scratch, recorded, trial_name)
+    manifest = _record_manifest(writer, scratch, recorded)
     manifest_dir = PurePosixPath(manifest.path).parent.as_posix()
-    _add(writer, evidence_src, ROLE_FILE, trial=trial_name, dest=f"{manifest_dir}/{relative}")
+    _add(
+        writer,
+        evidence_src,
+        ROLE_FILE,
+        title="Simulator trial record",
+        description=(
+            "The simulator's observations for the trial, as JSON, which the evidence manifest "
+            "points to."
+        ),
+        dest=f"{manifest_dir}/{relative}",
+    )
     return writer.folder / manifest.path
 
 
-def _record_manifest(
-    writer: RunWriter,
-    scratch: Path,
-    recorded: dict[str, Any],
-    trial_name: str,
-) -> Artifact:
-    """Write ``recorded`` as the trial's evidence manifest and list it in the run."""
+def _record_manifest(writer: RunWriter, scratch: Path, recorded: dict[str, Any]) -> Artifact:
+    """Write ``recorded`` as the run's evidence manifest and list it in the run."""
     rewritten = scratch / "evidence-manifest" / EVIDENCE_MANIFEST_FILE
     rewritten.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1481,7 +1504,16 @@ def _record_manifest(
         )
     except (TypeError, ValueError) as exc:
         raise VerificationExecutionError(f"Cannot record the evidence manifest: {exc}") from exc
-    return _add(writer, rewritten, ROLE_EVIDENCE_MANIFEST, trial=trial_name)
+    return _add(
+        writer,
+        rewritten,
+        ROLE_EVIDENCE_MANIFEST,
+        title="Evidence manifest",
+        description=(
+            "The manifest the evaluators were given, as JSON: the trial, and the scenario and "
+            "world it resolved. Deprecated: run.json carries the same facts."
+        ),
+    )
 
 
 def _manifest_with_scenario(
@@ -1535,7 +1567,7 @@ def _record_media(
     """Record each video the simulator added or rewrote in ``root`` during the trial.
 
     The path is livingproof-results' default layout for role ``video``,
-    ``trials/<trial>/video/<name>``. Other new files are not recorded; one line on stderr
+    ``video/<name>``. Other new files are not recorded; one line on stderr
     names them.
     """
     skipped = []
@@ -1550,8 +1582,9 @@ def _record_media(
             writer,
             source,
             ROLE_VIDEO,
-            trial=trial_name,
-            dest=f"trials/{trial_name}/video/{relative}",
+            title="Trial video",
+            description=f"Video of the trial recorded by the simulator, as {source.name}.",
+            dest=f"video/{relative}",
         )
     if skipped:
         click.echo(
@@ -1571,7 +1604,6 @@ def _check(schema: str, record: dict[str, Any]) -> None:
 def _record_scenario_inputs(
     writer: RunWriter,
     scratch: Path,
-    trial_name: str,
     resolved_scenario: ResolvedScenario | None,
     world_source: Path | None,
     world_sha256: str | None,
@@ -1580,8 +1612,8 @@ def _record_scenario_inputs(
     """Copy the scenario spec and the world document the trial used into the run.
 
     Each copy is listed in ``run.json`` with its sha256: the spec as
-    ``trials/<name>/scenario/parameters.json`` (role ``x-scenario-spec``), the world as
-    ``trials/<name>/world/world.json`` (role ``x-world``). A run can then be read without
+    ``scenario/parameters.json`` (role ``x-scenario-spec``), the world as
+    ``world/world.json`` (role ``x-world``). A run can then be read without
     trusting the catalog to still hold those versions. The world copy must hold the bytes
     the run read; a file that changed since it was read is an execution error.
 
@@ -1599,8 +1631,12 @@ def _record_scenario_inputs(
             writer,
             spec,
             ROLE_SCENARIO_SPEC,
-            trial=trial_name,
-            dest=f"trials/{trial_name}/scenario/{SCENARIO_SPEC_FILE}",
+            title="Scenario spec",
+            description=(
+                "The scenario spec the run resolved, as JSON, copied byte for byte from the "
+                "installed scenario catalog."
+            ),
+            dest=f"scenario/{SCENARIO_SPEC_FILE}",
         )
         scenario_id, scenario_version = scenario_ref.split("@", 1)
         named["scenario"] = {
@@ -1625,8 +1661,9 @@ def _record_scenario_inputs(
             writer,
             world,
             ROLE_WORLD,
-            trial=trial_name,
-            dest=f"trials/{trial_name}/world/{WORLD_FILE}",
+            title="World document",
+            description="The world document the trial read, as JSON, copied byte for byte.",
+            dest=f"world/{WORLD_FILE}",
         )
         world_name = _world_name(resolved_scenario, world_document)
         if world_name is not None:
@@ -1660,7 +1697,16 @@ def _record_boundary_check(writer: RunWriter, scratch: Path, plan: BoundaryPlan)
     _check(BOUNDARY_CHECK_SCHEMA, record)
     path = scratch / BOUNDARY_CHECK_FILE
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    _add(writer, path, ROLE_BOUNDARY_CHECK, dest=BOUNDARY_CHECK_FILE)
+    _add(
+        writer,
+        path,
+        ROLE_BOUNDARY_CHECK,
+        title="Boundary check",
+        description=(
+            "How the world boundary check applied to the trial, as JSON: its status and the reason."
+        ),
+        dest=BOUNDARY_CHECK_FILE,
+    )
 
 
 def _record_stop(writer: RunWriter, scratch: Path, result: RunResult) -> None:
@@ -1682,7 +1728,14 @@ def _record_stop(writer: RunWriter, scratch: Path, result: RunResult) -> None:
     _check(STOP_RECORD_SCHEMA, record)
     path = scratch / STOP_RECORD_FILE
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    _add(writer, path, ROLE_STOP_RECORD, dest=STOP_RECORD_FILE)
+    _add(
+        writer,
+        path,
+        ROLE_STOP_RECORD,
+        title="Stop record",
+        description="Why the trial stopped and the execution error, as JSON.",
+        dest=STOP_RECORD_FILE,
+    )
 
 
 def run_verification(
@@ -1707,7 +1760,7 @@ def run_verification(
     ``media`` (on by default) asks the simulator for trial media such as a screencast:
     its setup config gets ``media_dir``, the configured ``trial.media_dir`` or else a fresh
     directory, and each ``video/*`` file the simulator adds there is recorded in the run
-    under ``trials/<trial>/video/`` (role ``video``). Other files are not recorded.
+    under ``video/`` (role ``video``). Other files are not recorded.
     With ``media=False`` there is no ``media_dir`` key and nothing is recorded.
 
     The run is written through ``livingproof-results`` as ``<output>/runs/<id>/run.json`` plus
@@ -1725,7 +1778,7 @@ def run_verification(
     of ``{"id", "version"}`` is passed unchanged. A ``trial.world`` with ``document`` is
     read from that path and passed as ``{"spec", "sha256"}`` of the file, plus ``id`` and
     ``version`` only when the configuration names them. Its observations are recorded as
-    ``trials/<trial>/observation/sim-observations.mcap`` and ``describe_sim`` fills
+    ``observation/sim-observations.mcap`` and ``describe_sim`` fills
     ``provenance.simulator``. The configured evidence manifest is the plan input. The copy
     recorded in the run keeps that document's other fields and replaces ``plan.trials.count``,
     ``trials.count`` and ``trials.results`` with top-level ``trial``: ``name`` (the trial
@@ -1905,7 +1958,7 @@ def run_verification(
         # also names the trial this run drove.
         generated = _manifest_with_scenario(manifest_doc, resolved_scenario)
         if sim_observations is None:
-            artifact = _record_manifest(writer, scratch, generated, trial_name)
+            artifact = _record_manifest(writer, scratch, generated)
             evidence_manifest = writer.folder / artifact.path
         else:
             evidence_manifest = _record_driven_trial(
@@ -1920,7 +1973,6 @@ def run_verification(
         named_inputs = _record_scenario_inputs(
             writer,
             scratch,
-            trial_name,
             resolved_scenario,
             world_source,
             world_sha256,
@@ -1934,7 +1986,16 @@ def run_verification(
                 raise VerificationExecutionError(
                     f"Cannot record robot {robot!r} observation for trial {trial_name!r}: {exc}"
                 ) from exc
-            _add(writer, recorded, ROLE_OBSERVATION, trial=trial_name)
+            _add(
+                writer,
+                recorded,
+                ROLE_OBSERVATION,
+                title="Robot observations",
+                description=(
+                    "Robot observations recorded during the trial, as an MCAP file readable with "
+                    "the mcap Python package."
+                ),
+            )
         if sim_observations is not None:
             sim_path = scratch / "sim-observations" / trial_name / SIM_OBSERVATION_FILE
             try:
@@ -1950,8 +2011,12 @@ def run_verification(
                 writer,
                 sim_recorded,
                 ROLE_OBSERVATION,
-                trial=trial_name,
-                dest=f"trials/{trial_name}/observation/{SIM_OBSERVATION_FILE}",
+                title="Simulator observations",
+                description=(
+                    "Simulator observations recorded during the trial, one message each, as an "
+                    "MCAP file readable with the mcap Python package."
+                ),
+                dest=f"observation/{SIM_OBSERVATION_FILE}",
             )
         if media_root is not None:
             _record_media(writer, media_root, media_before, trial_name)
@@ -2026,14 +2091,15 @@ def run_verification(
                     f"{names}"
                 )
 
-            # (file, trial) pairs: a single {result} file is the evaluator's result for this
-            # trial; JSON files in {result_dir} are one result per evaluator trial (file stem).
-            result_sources: list[tuple[Path, str]] = []
+            # (file, dest) pairs: a single {result} file is the evaluator's result, at the
+            # default layout path; each JSON file in {result_dir} is a result kept under its
+            # own name beside it, in the evaluator's folder.
+            result_sources: list[tuple[Path, str | None]] = []
             if result_file.is_file():
-                result_sources = [(result_file, trial_name)]
+                result_sources = [(result_file, None)]
             else:
                 result_sources = [
-                    (path, path.stem)
+                    (path, f"evaluators/{eval_id}/{path.name}")
                     for path in sorted(result_subdir.glob("*.json"))
                     if path.name != THRESHOLDS_FILE
                 ]
@@ -2045,8 +2111,8 @@ def run_verification(
             eval_verdicts: list[str] = []
             eval_version = "unknown"
             eval_format = spec.get("result", "unknown")
-            artifacts: list[Artifact] = []
-            for path, result_trial in result_sources:
+            eval_title: str | None = None
+            for path, result_dest in result_sources:
                 payload = _load_json(path, f"evaluator '{eval_id}' result")
                 if not isinstance(payload, dict):
                     raise VerificationExecutionError(
@@ -2057,14 +2123,19 @@ def run_verification(
                     eval_version = _extract_evaluator_version(payload)
                 if isinstance(payload.get("format"), str):
                     eval_format = payload["format"]
-                artifacts.append(
-                    _add(
-                        writer,
-                        path,
-                        ROLE_EVALUATOR_RESULT,
-                        evaluator=eval_id,
-                        trial=result_trial,
-                    )
+                if eval_title is None:
+                    eval_title = _extract_evaluator_title(payload)
+                _add(
+                    writer,
+                    path,
+                    ROLE_EVALUATOR_RESULT,
+                    title="Evaluator result",
+                    description=(
+                        f"The result of evaluator {eval_id!r}, as JSON: its verdict and the checks "
+                        "behind it."
+                    ),
+                    producer=eval_id,
+                    dest=result_dest,
                 )
 
             recorded = {path for path, _ in result_sources}
@@ -2073,16 +2144,23 @@ def run_verification(
                     continue
                 relative = extra.relative_to(result_subdir).as_posix()
                 if relative == THRESHOLDS_FILE:
-                    artifacts.append(_add(writer, extra, ROLE_THRESHOLDS, evaluator=eval_id))
+                    _add(
+                        writer,
+                        extra,
+                        ROLE_THRESHOLDS,
+                        title="Thresholds",
+                        description=f"The limits evaluator {eval_id!r} graded the trial against, as JSON.",
+                        producer=eval_id,
+                    )
                 else:
-                    artifacts.append(
-                        _add(
-                            writer,
-                            extra,
-                            ROLE_EVALUATOR_OUTPUT,
-                            evaluator=eval_id,
-                            dest=f"evaluators/{eval_id}/output/{relative}",
-                        )
+                    _add(
+                        writer,
+                        extra,
+                        ROLE_EVALUATOR_OUTPUT,
+                        title="Evaluator output",
+                        description=f"A file evaluator {eval_id!r} wrote while grading: {relative}.",
+                        producer=eval_id,
+                        dest=f"evaluators/{eval_id}/output/{relative}",
                     )
 
             combined_eval_verdict = _aggregate_verdict(eval_verdicts)
@@ -2090,11 +2168,11 @@ def run_verification(
             evaluator_records.append(
                 {
                     "id": eval_id,
+                    "title": eval_title or eval_id,
                     "version": eval_version,
                     "grading": spec.get("grading", "none"),
                     "verdict": combined_eval_verdict,
                     "result_format": eval_format,
-                    "artifacts": [artifact.id for artifact in artifacts],
                 }
             )
 
@@ -2115,11 +2193,11 @@ def run_verification(
         for record in evaluator_records:
             writer.add_evaluator(
                 record["id"],
+                title=record["title"],
                 version=record["version"],
                 grading=record["grading"],
                 verdict=record["verdict"],
                 result_format=record["result_format"],
-                artifacts=record["artifacts"],
             )
         provenance: dict[str, Any] = {
             "verifier_version": __version__,

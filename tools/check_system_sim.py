@@ -9,7 +9,7 @@ missing, unless each run shows the simulator was involved:
 
 - ``provenance.simulator.name`` is the expected simulator, with a non-empty ``version``
   and ``entry_point``;
-- an ``observation`` artifact sits at ``trials/<trial>/observation/sim-observations.mcap``,
+- an ``observation`` artifact sits at ``observation/sim-observations.mcap``,
   on disk, with the listed sha256;
 - that MCAP holds ``/sim/observation`` messages, and, with ``--world-id``, the first one
   carries that world id (the mock simulator echoes the world it was set up with);
@@ -101,7 +101,7 @@ def check_image(run_json: Path, provenance: Any, image_version: str) -> dict[str
 
 def check_end(run_json: Path, run: dict[str, Any], trial_name: Any, expected: str) -> str:
     """Return the trial file's ``end`` if it is ``expected``, or raise ``SimEvidenceError``."""
-    path = f"trials/{trial_name}/evidence-manifest/trials/{trial_name}/{TRIAL_FILE}"
+    path = f"evidence-manifest/trials/{trial_name}/{TRIAL_FILE}"
     artifacts = run.get("artifacts") if isinstance(run.get("artifacts"), list) else []
     listed = [item for item in artifacts if isinstance(item, dict) and item.get("path") == path]
     if len(listed) != 1:
@@ -179,7 +179,7 @@ def check_run(
 
     trial = run.get("trial")
     trial_name = trial.get("name") if isinstance(trial, dict) else None
-    expected_path = f"trials/{trial_name}/observation/{SIM_FILE}"
+    expected_path = f"observation/{SIM_FILE}"
     artifacts = run.get("artifacts") if isinstance(run.get("artifacts"), list) else []
     listed = [
         item
