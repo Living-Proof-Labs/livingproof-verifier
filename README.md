@@ -138,3 +138,23 @@ These were agreed in discussion on 2026-12-07. They are the intended design. Non
 - **CI wrappers will stay thin.** CI integrations will only call tested package code, because they will be rewritten for GitLab, CircleCI and others. Contracts will ship as versioned packages with JSON Schemas. The `livingproof` coordinator will refuse mismatched contract versions. (It has no version check today.)
 
 The standing org rule also applies: `>=` floors state true minimums, and only `uv.lock` moves.
+
+### Update a saved run with recorded evaluator files
+
+```sh
+livingproof verifier update-evaluator --run results/runs/<uuid> \
+  --bundle review/bundle.json --output successor/runs/<uuid>
+```
+
+The bundle index is a JSON list. Each entry has an `evaluator` object with
+`id`, `title`, `version` and `verdict`, and a `files` list with `path`, `role`,
+`title` and `description`. File paths are relative to the bundle index and
+match their destination in Results. Declare one `evaluator-result` at
+`evaluators/<id>/result.json` and any `evaluator-output` under
+`evaluators/<id>/output/`.
+
+The command verifies the predecessor, keeps the run ID and recorded grade,
+and writes the next revision to a new folder. It does not execute the trial
+or evaluator, decide approval, or publish. To append another evaluation, pass
+the successor as `--run`. Use Results to rebuild the store index after staging
+the selected snapshot.
