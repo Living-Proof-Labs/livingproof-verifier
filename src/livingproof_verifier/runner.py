@@ -31,10 +31,11 @@ from livingproof_results import (
     ROLE_THRESHOLDS,
     ROLE_VIDEO,
     Artifact,
+    Run,
     RunWriter,
     save_run,
 )
-from livingproof_results.run import default_layout, media_type_for
+from livingproof_results.run import default_layout, media_type_for, write_json_atomic
 from livingproof_robot import (
     ControllableRobot,
     Robot,
@@ -2245,3 +2246,42 @@ def run_verification(
     return RunOutcome(
         run_id=run_id, verdict=overall_verdict, result_path=result_path, result=run_result
     )
+
+
+def grade_run(run_dir: Path) -> str:
+    """Recompute and write the overall run verdict from recorded evaluators.
+
+    Reads ``run_dir / "run.json"``, aggregates the verdicts of all recorded
+    evaluators (preserving ``INCONCLUSIVE`` when ``trial.outcome`` is
+    ``ERROR`` or when the recorded run verdict was already ``INCONCLUSIVE``),
+    verifies the run folder, and atomically updates ``run.json``.
+    """
+    run_dir = Path(run_dir)
+    run_json = run_dir / "run.json"
+    manifest = _load_json(run_json, "run manifest")
+    if not isinstance(manifest, dict):
+        raise VerificationExecutionError(f"Run manifest at {run_json} must be a JSON object.")
+    evaluators = manifest.get("evaluators")
+    if not isinstance(evaluators, list):
+        raise VerificationExecutionError(f"Run manifest at {run_json} has invalid 'evaluators'.")
+
+    verdicts: list[str] = []
+    for entry in evaluators:
+        if not isinstance(entry, dict) or not isinstance(entry.get("verdict"), str):
+            raise VerificationExecutionError(
+                f"Evaluator entry in {run_json} is missing a string 'verdict'."
+            )
+        verdicts.append(entry["verdict"])
+
+    trial = manifest.get("trial")
+    if isinstance(trial, dict) and trial.get("outcome") == "ERROR":
+        overall_verdict = "INCONCLUSIVE"
+    else:
+        existing = manifest.get("verdict")
+        candidates = [*verdicts, existing] if isinstance(existing, str) else verdicts
+        overall_verdict = _aggregate_verdict(candidates)
+
+    manifest["verdict"] = overall_verdict
+    Run(run_dir, manifest).verify()
+    write_json_atomic(run_json, manifest)
+    return overall_verdict

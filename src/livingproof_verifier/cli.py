@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 
 import click
+from livingproof_results import RunVerificationError
 
 from . import __version__
 from .runner import (
     DEFAULT_ROBOT_CALL_TIMEOUT_S,
     MAX_ROBOT_CALL_TIMEOUT_S,
     VerificationExecutionError,
+    grade_run,
     provenance_value,
     run_verification,
 )
@@ -275,3 +277,20 @@ def run_command(
     if result_file is not None:
         _write_result_file(result_file, outcome.result_path, outcome.run_id, outcome.verdict)
     click.echo(f"Run {outcome.run_id}: {outcome.verdict} -> {outcome.result_path}")
+
+
+@verify.command("grade")
+@click.option(
+    "--run",
+    "run_dir",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Path to a run folder (containing run.json) whose overall verdict should be recomputed.",
+)
+def grade_command(run_dir: Path) -> None:
+    """Recompute the overall run verdict from all recorded evaluators."""
+    try:
+        verdict = grade_run(run_dir)
+    except (VerificationExecutionError, RunVerificationError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Run {run_dir.name}: {verdict}")
