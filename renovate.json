@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "github>Living-Proof-Labs/collaboration-guidelines:renovate-batching/consumers#v9.21.3"
+    "github>Living-Proof-Labs/collaboration-guidelines:renovate-batching/consumers#v10.0.24"
   ],
   "enabledManagers": [
     "renovate-config",
