@@ -275,3 +275,34 @@ def run_command(
     if result_file is not None:
         _write_result_file(result_file, outcome.result_path, outcome.run_id, outcome.verdict)
     click.echo(f"Run {outcome.run_id}: {outcome.verdict} -> {outcome.result_path}")
+
+
+@verify.command("update-evaluator")
+@click.option(
+    "--run",
+    "previous",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Verified predecessor run folder.",
+)
+@click.option(
+    "--bundle",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="JSON index of new evaluator results and their files.",
+)
+@click.option(
+    "--output",
+    required=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="New folder for the verified successor.",
+)
+def update_evaluator_command(previous: Path, bundle: Path, output: Path) -> None:
+    """Record evaluator results without running a trial or changing its grade."""
+    from .update_evaluator import update_evaluators
+
+    try:
+        run = update_evaluators(previous, bundle, output)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Run {run.id} revision {run.manifest['revision']} -> {output}")
