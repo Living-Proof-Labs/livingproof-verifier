@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import click
 from livingproof_results import (
@@ -2156,12 +2157,13 @@ def run_verification(
                         producer=eval_id,
                     )
                 else:
+                    out_title, out_desc = _evaluator_output_metadata(extra, eval_id, relative)
                     _add(
                         writer,
                         extra,
                         ROLE_EVALUATOR_OUTPUT,
-                        title="Evaluator output",
-                        description=f"A file evaluator {eval_id!r} wrote while grading: {relative}.",
+                        title=out_title,
+                        description=out_desc,
                         producer=eval_id,
                         dest=f"evaluators/{eval_id}/output/{relative}",
                     )
@@ -2245,3 +2247,42 @@ def run_verification(
     return RunOutcome(
         run_id=run_id, verdict=overall_verdict, result_path=result_path, result=run_result
     )
+
+
+_MAX_SVG_META_BYTES = 2 * 1024 * 1024
+_SVG_NS = "http://www.w3.org/2000/svg"
+_XML_DTD_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
+def _svg_child_text(root: ET.Element, name: str) -> str | None:
+    tags = (name, f"{{{_SVG_NS}}}{name}")
+    for child in root:
+        if child.tag in tags:
+            text = " ".join("".join(child.itertext()).split())
+            if text:
+                return text
+    return None
+
+
+def _evaluator_output_metadata(path: Path, eval_id: str, relative: str) -> tuple[str, str]:
+    default_title = "Evaluator output"
+    default_desc = f"A file evaluator {eval_id!r} wrote while grading: {relative}."
+    if path.suffix.lower() != ".svg":
+        return default_title, default_desc
+    try:
+        if path.stat().st_size > _MAX_SVG_META_BYTES:
+            return default_title, default_desc
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return default_title, default_desc
+    if _XML_DTD_RE.search(text):
+        return default_title, default_desc
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return default_title, default_desc
+    if root.tag not in ("svg", f"{{{_SVG_NS}}}svg"):
+        return default_title, default_desc
+    title = _svg_child_text(root, "title") or default_title
+    desc = _svg_child_text(root, "desc") or default_desc
+    return title, desc

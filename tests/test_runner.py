@@ -421,3 +421,70 @@ def test_unknown_sim_is_an_execution_error_naming_it(tmp_path):
     with pytest.raises(VerificationExecutionError, match=r"simulator 'nope'.*Available"):
         run_verification(cfg, tmp_path / "out", sim="nope")
     assert not (tmp_path / "out").exists()
+
+
+def test_svg_evaluator_output_uses_embedded_title_and_desc(monkeypatch, tmp_path):
+    mod_dir = _write_fake_evaluator(tmp_path)
+    (mod_dir / "svg_eval.py").write_text(
+        """
+import argparse, json
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("manifest", type=Path)
+parser.add_argument("--out-dir", type=Path, required=True)
+parser.add_argument("--steer", default="{}")
+args = parser.parse_args()
+
+out = args.out_dir
+out.mkdir(parents=True, exist_ok=True)
+(out / "result.json").write_text(json.dumps({
+    "format": "livingproof-evaluator-result/2.0.0",
+    "evaluator": {"id": "svg-eval", "version": "1.0.0"},
+    "conclusion": "PASS",
+}), encoding="utf-8")
+(out / "chart.svg").write_text(
+    '<svg xmlns="http://www.w3.org/2000/svg">'
+    "<title>Chart title</title>"
+    "<desc>Full text alternative for the chart.</desc>"
+    "<g><title>Nested</title></g>"
+    "</svg>\\n",
+    encoding="utf-8",
+)
+(out / "unsafe.svg").write_text(
+    '<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg">'
+    "<title>Ignored</title><desc>Ignored</desc></svg>\\n",
+    encoding="utf-8",
+)
+(out / "notes.txt").write_text("plain text\\n", encoding="utf-8")
+""".strip(),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(mod_dir))
+    evaluator = {
+        "id": "svg-eval",
+        "grading": "none",
+        "entrypoint": {"module": "svg_eval"},
+        "arguments": ["{evidence_manifest}", "--out-dir", "{result_dir}"],
+        "exit_codes": {"0": "result"},
+        "result": "livingproof-evaluator-result/2.0.0",
+    }
+    cfg = _write_config(tmp_path, {"verdict": "PASS"}, [evaluator])
+    outcome = run_verification(cfg, tmp_path / "out")
+    by_name = {
+        Path(a["path"]).name: a
+        for a in outcome.result["artifacts"]
+        if a["role"] == "evaluator-output"
+    }
+    assert by_name["chart.svg"]["title"] == "Chart title"
+    assert by_name["chart.svg"]["description"] == "Full text alternative for the chart."
+    assert by_name["unsafe.svg"]["title"] == "Evaluator output"
+    assert (
+        by_name["unsafe.svg"]["description"]
+        == "A file evaluator 'svg-eval' wrote while grading: unsafe.svg."
+    )
+    assert by_name["notes.txt"]["title"] == "Evaluator output"
+    from livingproof_results import assert_conforms, verify_run
+
+    verify_run(outcome.result_path.parent)
+    assert_conforms(outcome.result_path.parent)
