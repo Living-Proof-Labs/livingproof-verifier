@@ -12,14 +12,5 @@
     "pip-compile",
     "custom.regex",
     "pep621"
-  ],
-  "packageRules": [
-    {
-      "description": "Require review until this repository has a required CI gate.",
-      "matchPackageNames": [
-        "*"
-      ],
-      "automerge": false
-    }
   ]
 }
