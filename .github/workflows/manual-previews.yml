@@ -31,24 +31,3 @@ jobs:
       - name: Resolve latest released manual
         id: release
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
-        with:
-          release-workflow: release.yml
-          artifact-prefix: repository-manual-release-
-          output-dir: ${{ runner.temp }}/release-site
-
-      - name: Assemble open PR previews over latest release
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
-        with:
-          workflows: '["Verify"]'
-          preview-workflow: verify.yml
-          release-dir: ${{ steps.release.outputs.release-dir }}
-          output-dir: ${{ runner.temp }}/merged-site
-
-      - name: Upload merged Pages artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: ${{ runner.temp }}/merged-site
-
-      - name: Deploy Pages
-        id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

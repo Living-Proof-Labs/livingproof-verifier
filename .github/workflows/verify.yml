@@ -67,6 +67,7 @@ jobs:
   manual:
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/manual.yml
   release-candidate:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
