@@ -31,3 +31,17 @@ jobs:
       - name: Resolve latest released manual
         id: release
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
+
+      - name: Assemble open PR previews over latest release
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
+        with:
+          preview-workflow: verify.yml
+          release-workflow: release.yml
+          release-tag: ${{ steps.release.outputs.tag }}
+          release-commit: ${{ steps.release.outputs.commit }}
+          output-dir: ${{ runner.temp }}/combined-site
+
+
+      - name: Deploy Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
