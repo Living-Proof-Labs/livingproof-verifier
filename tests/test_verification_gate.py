@@ -31,6 +31,7 @@ SYSTEM_TEST_JOBS = [
     "system-test-config",
     "system-test-g1-profiles",
     "system-test-evaluator-packages",
+    "system-test-world-catalog",
 ]
 GATE_JOBS = ["verify", "manual", "release-candidate", *SYSTEM_TEST_JOBS]
 GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate"

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -1312,27 +1313,47 @@ def _sim_context(sim_name: str) -> str:
     return f"Cannot set up simulator {sim_name!r}"
 
 
+@dataclass(frozen=True)
+class _ResolvedWorld:
+    """The resolved ``trial.world`` value and where its exact document bytes came from."""
+
+    value: dict[str, Any] | None
+    source_path: Path | None = None
+    raw_bytes: bytes | None = None
+
+
 def _trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any] | None:
     """Return the ``world`` value for ``sim.setup``.
 
-    ``{"id", "version"}`` is checked and returned unchanged, for a simulator that only
-    needs the world's name. ``{"document": <path>}`` reads that file (relative to the
-    config file, like the other configured paths) and returns ``{"spec", "sha256"}``,
-    where ``sha256`` is the digest of the bytes that were read and ``spec`` is those
-    bytes parsed as a JSON object. ``id`` and ``version`` are included only when the
-    configuration names them, and then each must match the document (``id`` against
-    ``id``, ``version`` against ``content_version``). Nothing here looks up, downloads,
-    or substitutes a world. ``trial.worlds_root`` is not consulted.
+    ``{"document": <path>}`` reads that file (relative to the config file, like the other
+    configured paths) and returns ``{"spec", "sha256"}``, where ``sha256`` is the digest of the
+    bytes that were read and ``spec`` is those bytes parsed as a JSON object; ``id`` and
+    ``version`` are included when named and must match the document. ``{"id", "version"}``
+    without ``document`` reads the world document from the installed ``livingproof-worlds``
+    package when present and passes ``{"spec", "sha256", "id", "version"}``; an unknown id or
+    version exits 1 before any simulator method runs. When ``livingproof-worlds`` is not
+    installed, ``{"id", "version"}`` is returned unchanged. Nothing here downloads or substitutes
+    a world, and ``trial.worlds_root`` is not consulted.
     """
+    return _resolve_trial_world(trial, context, base_dir).value
+
+
+def _resolve_trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> _ResolvedWorld:
+    """Resolve ``trial.world`` and keep its source path or exact bytes for run recording."""
     if "world" not in trial or trial["world"] is None:
-        return None
+        return _ResolvedWorld(None)
     world = trial["world"]
     problem = _world_shape_problem(world)
     if problem is not None:
         raise _world_problem(context, problem)
     if "document" not in world:
-        return world
-    return _load_world_document(world, context, base_dir)
+        installed = _load_installed_world(world, context)
+        if installed is None:
+            return _ResolvedWorld(world)
+        raw, passed = installed
+        return _ResolvedWorld(passed, raw_bytes=raw)
+    path, raw, passed = _load_world_document_with_bytes(world, context, base_dir)
+    return _ResolvedWorld(passed, source_path=path, raw_bytes=raw)
 
 
 def _world_shape_problem(world: Any) -> str | None:
@@ -1355,38 +1376,33 @@ def _world_shape_problem(world: Any) -> str | None:
     return None
 
 
-def _load_world_document(world: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any]:
-    """Read the configured world file and return ``{spec, sha256}`` for ``sim.setup``.
-
-    ``id`` and ``version`` are copied from the configuration only. They are not filled
-    in from the document. A name that does not match the document is an execution error
-    before the simulator is set up.
-    """
-    path = _resolve_path(base_dir, world["document"], "trial.world.document")
-    if not path.is_file():
-        raise _world_problem(context, f"world document not found: {path}")
-    try:
-        raw = path.read_bytes()
-    except OSError as exc:
-        raise _world_problem(context, f"cannot read world document {path}: {exc}") from exc
+def _parse_world_bytes(
+    raw: bytes,
+    world: dict[str, Any],
+    context: str,
+    source: str,
+    *,
+    key: str,
+) -> dict[str, Any]:
+    """Parse and validate world document bytes and return ``{spec, sha256}`` for ``sim.setup``."""
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except UnicodeDecodeError as exc:
-        raise _world_problem(context, f"world document {path} is not UTF-8 text: {exc}") from exc
+        raise _world_problem(context, f"{source} is not UTF-8 text: {exc}") from exc
     except ValueError as exc:
-        raise _world_problem(context, f"invalid JSON in world document {path}: {exc}") from exc
+        raise _world_problem(context, f"invalid JSON in {source}: {exc}") from exc
     if not isinstance(parsed, dict):
         raise _world_problem(
             context,
-            f"world document {path} must be a JSON object, got {type(parsed).__name__}",
+            f"{source} must be a JSON object, got {type(parsed).__name__}",
         )
     for field in WORLD_NAME_FIELDS:
         value = parsed.get(field)
         if not isinstance(value, str) or not value:
             raise WorldDocumentError(
-                "trial.world.document",
+                key,
                 field,
-                f"{context}: configuration 'trial.world' world document {path} must have a "
+                f"{context}: configuration 'trial.world' {source} must have a "
                 f"non-empty string {field!r}, got {value!r}.",
             )
     mismatches: list[str] = []
@@ -1400,9 +1416,99 @@ def _load_world_document(world: dict[str, Any], context: str, base_dir: Path) ->
     if mismatches:
         raise _world_problem(context, "; ".join(mismatches))
     passed: dict[str, Any] = {"spec": parsed, "sha256": hashlib.sha256(raw).hexdigest()}
-    for key in ("id", "version"):
-        if key in world:
-            passed[key] = world[key]
+    for field in ("id", "version"):
+        if field in world:
+            passed[field] = world[field]
+    return passed
+
+
+def _load_installed_world(
+    world: dict[str, Any], context: str
+) -> tuple[bytes, dict[str, Any]] | None:
+    """Read ``world`` (``{id, version}``) from installed ``livingproof-worlds`` if available."""
+    try:
+        worlds_pkg = importlib.import_module("livingproof_worlds")
+    except ModuleNotFoundError as exc:
+        if exc.name == "livingproof_worlds":
+            return None
+        raise
+    world_bytes_fn = getattr(worlds_pkg, "world_bytes", None)
+    if not callable(world_bytes_fn):
+        raise _world_problem(
+            context, "installed livingproof-worlds package does not provide world_bytes"
+        )
+    world_id = world["id"]
+    world_version = world["version"]
+    try:
+        raw = world_bytes_fn(world_id, world_version)
+    except LookupError as exc:
+        detail = f"unknown world {world_id}@{world_version}: {exc}"
+        available_fn = getattr(worlds_pkg, "available_worlds", None)
+        if callable(available_fn):
+            try:
+                installed = sorted(available_fn())
+            except Exception:  # noqa: BLE001 - best-effort diagnostic hint only
+                installed = []
+            if installed:
+                names = ", ".join(
+                    f"{entry[0]}@{entry[1]}"
+                    if isinstance(entry, tuple) and len(entry) == 2
+                    else str(entry)
+                    for entry in installed
+                )
+                detail += f"; installed worlds: {names}"
+        raise _world_problem(context, detail) from exc
+    except OSError as exc:
+        raise _world_problem(
+            context,
+            f"cannot read world {world_id}@{world_version} from livingproof-worlds: {exc}",
+        ) from exc
+    if not isinstance(raw, (bytes, bytearray)):
+        raise _world_problem(
+            context,
+            f"livingproof-worlds returned {type(raw).__name__} instead of bytes for "
+            f"{world_id}@{world_version}",
+        )
+    raw_bytes = bytes(raw)
+    passed = _parse_world_bytes(
+        raw_bytes,
+        world,
+        context,
+        f"world {world_id}@{world_version} in livingproof-worlds",
+        key="trial.world",
+    )
+    return raw_bytes, passed
+
+
+def _load_world_document_with_bytes(
+    world: dict[str, Any], context: str, base_dir: Path
+) -> tuple[Path, bytes, dict[str, Any]]:
+    """Read the configured world file and return ``(path, raw_bytes, passed)``."""
+    path = _resolve_path(base_dir, world["document"], "trial.world.document")
+    if not path.is_file():
+        raise _world_problem(context, f"world document not found: {path}")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise _world_problem(context, f"cannot read world document {path}: {exc}") from exc
+    passed = _parse_world_bytes(
+        raw,
+        world,
+        context,
+        f"world document {path}",
+        key="trial.world.document",
+    )
+    return path, raw, passed
+
+
+def _load_world_document(world: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any]:
+    """Read the configured world file and return ``{spec, sha256}`` for ``sim.setup``.
+
+    ``id`` and ``version`` are copied from the configuration only. They are not filled
+    in from the document. A name that does not match the document is an execution error
+    before the simulator is set up.
+    """
+    _, _, passed = _load_world_document_with_bytes(world, context, base_dir)
     return passed
 
 
@@ -1502,20 +1608,24 @@ def _resolve_trial_scenario(
     *,
     robot_profile: dict[str, Any] | None = None,
     configuration_profile: dict[str, Any] | None = None,
-) -> tuple[ResolvedScenario, dict[str, Any] | None]:
+) -> tuple[ResolvedScenario, _ResolvedWorld]:
     """Resolve the scenario from the configured world document and robot and configuration profiles.
 
-    Returns the resolved scenario and the world value (``{spec, sha256}``) it was resolved
-    against, which is also what a simulator's ``setup`` is given.
+    Returns the resolved scenario and the resolved world (carrying ``{spec, sha256}`` and its
+    source path or bytes) it was resolved against, which is also what a simulator's ``setup`` is
+    given.
     """
     context = f"Cannot resolve scenario {reference!r}"
-    world = _trial_world(trial, context, base_dir)
-    if world is not None and "spec" not in world:
-        raise _world_problem(context, "must name a 'document': a scenario reads the world file")
+    resolved_world = _resolve_trial_world(trial, context, base_dir)
+    if resolved_world.value is not None and "spec" not in resolved_world.value:
+        raise _world_problem(
+            context,
+            "must name a 'document' (or install livingproof-worlds): a scenario reads the world file",
+        )
     try:
         resolved = resolve_scenario(
             reference,
-            world=world,
+            world=resolved_world.value,
             robot_profile=(
                 robot_profile
                 if robot_profile is not None
@@ -1529,7 +1639,7 @@ def _resolve_trial_scenario(
         )
     except ScenarioError as exc:
         raise VerificationExecutionError(f"Cannot resolve scenario {reference!r}: {exc}") from exc
-    return resolved, world
+    return resolved, resolved_world
 
 
 def _trial_loop(trial: dict[str, Any]) -> tuple[float | None, dict[str, Any]]:
@@ -2412,6 +2522,7 @@ def _record_scenario_inputs(
     world_source: Path | None,
     world_sha256: str | None,
     world_document: Any,
+    world_bytes: bytes | None = None,
 ) -> dict[str, dict[str, str]]:
     """Copy the scenario spec, optional description, and world document into the run.
 
@@ -2464,18 +2575,23 @@ def _record_scenario_inputs(
             "version": scenario_version,
             "sha256": spec_artifact.sha256,
         }
-    if world_source is not None:
+    if world_source is not None or world_bytes is not None:
         world = scratch / "world" / WORLD_FILE
         world.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            shutil.copyfile(world_source, world)
-        except OSError as exc:
-            raise VerificationExecutionError(
-                f"Cannot copy world document {world_source}: {exc}"
-            ) from exc
+        if world_source is not None:
+            try:
+                shutil.copyfile(world_source, world)
+            except OSError as exc:
+                raise VerificationExecutionError(
+                    f"Cannot copy world document {world_source}: {exc}"
+                ) from exc
+        else:
+            assert world_bytes is not None
+            world.write_bytes(world_bytes)
         if _sha256_file(world) != world_sha256:
+            label = world_source if world_source is not None else "installed world"
             raise VerificationExecutionError(
-                f"World document {world_source} changed while the run was starting."
+                f"World document {label} changed while the run was starting."
             )
         world_artifact = _add(
             writer,
@@ -2599,9 +2715,13 @@ def run_verification(
     through livingproof-sim's ``load_sim``, with the same version check when a version is given.
     The trial is then ``setup`` (with the trial name, the world value from ``trial.world``
     and the robot's name), robot drive, ``run`` and, always, ``stop``. A ``trial.world``
-    of ``{"id", "version"}`` is passed unchanged. A ``trial.world`` with ``document`` is
-    read from that path and passed as ``{"spec", "sha256"}`` of the file, plus ``id`` and
-    ``version`` only when the configuration names them. Its observations are recorded as
+    with ``document`` is read from that path and passed as ``{"spec", "sha256"}`` of the
+    file, plus ``id`` and ``version`` only when the configuration names them. A
+    ``trial.world`` of ``{"id", "version"}`` without ``document`` is resolved from the
+    installed ``livingproof-worlds`` package when present and passed as
+    ``{"spec", "sha256", "id", "version"}`` (an unknown id or version exits 1 before any
+    simulator method runs), or passed unchanged when ``livingproof-worlds`` is not
+    installed. Its observations are recorded as
     ``observation/sim-observations.mcap`` and ``describe_sim`` fills
     ``provenance.simulator``. The configured evidence manifest is the plan input. The copy
     recorded in the run keeps that document's other fields and replaces ``plan.trials.count``,
@@ -2618,7 +2738,8 @@ def run_verification(
 
     ``scenario`` (or the config's ``trial.scenario``), a reference such as
     ``walk-hallway@0.1.0``, is resolved from the installed scenario spec, the ``trial.world``
-    document and the robot and configuration profiles (either from explicit
+    document (from ``trial.world.document`` or installed ``livingproof-worlds``) and the
+    robot and configuration profiles (either from explicit
     ``trial.robot_profile`` / ``trial.configuration_profile`` paths or from the installed robot
     package named by ``trial.robot`` and ``trial.configuration``) before any robot or simulator
     is loaded. The recorded evidence manifest then gains ``scenario``,
@@ -2724,7 +2845,7 @@ def run_verification(
     )
 
     resolved_scenario: ResolvedScenario | None = None
-    scenario_world: dict[str, Any] | None = None
+    scenario_world = _ResolvedWorld(None)
     if scenario_ref is not None:
         resolved_scenario, scenario_world = _resolve_trial_scenario(
             scenario_ref,
@@ -2758,31 +2879,34 @@ def run_verification(
     sim_info: SimInfo | None = None
     sim_name: str | None = None
     setup_config: dict[str, Any] = {}
+    sim_world = _ResolvedWorld(None)
     if sim_ref is not None:
         resolved_sim, sim_info, sim_name = _resolve_sim_ref(
             sim_ref,
             source="Configuration 'trial.sim'" if sim_from_config else "Simulator",
             require_version=sim_from_config,
         )
+        sim_world = (
+            scenario_world
+            if resolved_scenario is not None
+            else _resolve_trial_world(trial, _sim_context(sim_name), base_dir)
+        )
         setup_config = {
             "trial": trial_name,
-            "world": (
-                scenario_world
-                if resolved_scenario is not None
-                else _trial_world(trial, _sim_context(sim_name), base_dir)
-            ),
+            "world": sim_world.value,
             "robot": robot_name,
         }
         if resolved_scenario is not None and resolved_scenario.start is not None:
             # The simulator starts the robot where the scenario says it starts, not at the origin.
             setup_config["start"] = resolved_scenario.start
     # The world document this trial read, if any: the scenario's, or the simulator's.
-    run_world = setup_config.get("world") if sim_name is not None else scenario_world
-    world_source: Path | None = None
-    world_sha256: str | None = None
-    if isinstance(run_world, dict) and "spec" in run_world:
-        world_source = _resolve_path(base_dir, trial["world"]["document"], "trial.world.document")
-        world_sha256 = run_world["sha256"]
+    resolved_run_world = sim_world if sim_name is not None else scenario_world
+    run_world = resolved_run_world.value
+    world_source = resolved_run_world.source_path
+    world_bytes = resolved_run_world.raw_bytes
+    world_sha256: str | None = (
+        run_world["sha256"] if isinstance(run_world, dict) and "spec" in run_world else None
+    )
     media_root, media_before, media_scratch = _media_request(
         media and sim_name is not None, optional_paths["media_dir"]
     )
@@ -2846,6 +2970,7 @@ def run_verification(
             world_source,
             world_sha256,
             run_world.get("spec") if isinstance(run_world, dict) else None,
+            world_bytes=world_bytes,
         )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"
