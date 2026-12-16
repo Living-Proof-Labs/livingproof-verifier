@@ -5,9 +5,10 @@ A scenario reference is ``<id>@<revision>``, such as ``walk-hallway@0.1.0``. Its
 scenario parameter file that robot-capability-specs publishes and that the
 ``livingproof-scenario-parameters`` package ships (``scenarios/<id>/parameters.json``). The spec
 names the inputs it needs, each from the world document, the robot profile or the configuration
-profile, and the rule that turns them into limits. This module reads those documents, hands them
-to the package's own resolver and returns what the run records. It does not look anything up,
-download anything or substitute a document, and it holds no formula of its own.
+profile (either from explicit paths or from the installed robot package named by ``trial.robot``
+and ``trial.configuration``), and the rule that turns them into limits. This module reads those
+documents, hands them to the package's own resolver and returns what the run records. It does not
+look anything up, download anything or substitute a document, and it holds no formula of its own.
 """
 
 from __future__ import annotations
@@ -24,8 +25,10 @@ SCENARIO_REF = re.compile(r"[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+")
 # The document each input source is read from, as the trial configuration names it.
 SOURCE_KEYS = {
     "world": "trial.world.document",
-    "robot-profile": "trial.robot_profile",
-    "configuration-profile": "trial.configuration_profile",
+    "robot-profile": "trial.robot_profile (or trial.robot with a robot package)",
+    "configuration-profile": (
+        "trial.configuration_profile (or trial.configuration with a robot package)"
+    ),
 }
 # The robot's interface for a constant velocity command: [forward, sideways, turn rate].
 VELOCITY_COMMAND = "velocity_command"

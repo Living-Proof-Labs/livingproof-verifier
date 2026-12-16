@@ -493,8 +493,9 @@ def _parse_provider_ref(raw: str, *, source: str, require_version: bool) -> tupl
     return raw, None
 
 
-def _robot_profile_id(dist: Distribution) -> str | None:
-    """Read a robot package's bundled ``robot.json`` id without importing its modules."""
+def _robot_json_candidates(dist: Distribution) -> list[Path]:
+    """Return candidate ``robot.json`` file paths in ``dist`` without importing its modules."""
+    found: list[Path] = []
     files = dist.files or ()
     candidates = sorted(
         (f for f in files if f.name == "robot.json"),
@@ -503,12 +504,10 @@ def _robot_profile_id(dist: Distribution) -> str | None:
     for rel in candidates:
         try:
             path = Path(str(dist.locate_file(rel)))
-            if path.is_file():
-                doc = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(doc, dict) and isinstance(doc.get("id"), str) and doc["id"]:
-                    return doc["id"]
-        except (OSError, ValueError):
+        except OSError:
             continue
+        if path.is_file():
+            found.append(path)
     try:
         direct_raw = dist.read_text("direct_url.json")
     except OSError:
@@ -520,13 +519,111 @@ def _robot_profile_id(dist: Distribution) -> str | None:
             if isinstance(url, str) and url.startswith("file://"):
                 root = Path(unquote(urlsplit(url).path))
                 candidate = root / "robot.json"
-                if candidate.is_file():
-                    doc = json.loads(candidate.read_text(encoding="utf-8"))
-                    if isinstance(doc, dict) and isinstance(doc.get("id"), str) and doc["id"]:
-                        return doc["id"]
+                if candidate.is_file() and candidate not in found:
+                    found.append(candidate)
         except (OSError, ValueError):
             pass
+    return found
+
+
+def _find_dist_robot_profile(dist: Distribution) -> tuple[dict[str, Any], Path] | None:
+    """Locate and parse a robot package's bundled ``robot.json`` without importing its modules."""
+    for path in _robot_json_candidates(dist):
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and isinstance(doc.get("id"), str) and doc["id"]:
+            return doc, path
     return None
+
+
+def _robot_profile_id(dist: Distribution) -> str | None:
+    """Read a robot package's bundled ``robot.json`` id without importing its modules."""
+    loaded = _find_dist_robot_profile(dist)
+    return loaded[0]["id"] if loaded is not None else None
+
+
+def _read_dist_robot_profile(dist: Distribution, robot_ref: str) -> tuple[dict[str, Any], Path]:
+    """Load the selected robot package's bundled ``robot.json`` or raise a clear error."""
+    loaded = _find_dist_robot_profile(dist)
+    if loaded is not None:
+        return loaded
+    if _robot_json_candidates(dist):
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) has an invalid 'robot.json' profile."
+        )
+    raise VerificationExecutionError(
+        f"Robot {robot_ref!r} ({dist.name}) does not bundle a robot profile ('robot.json'); "
+        "set 'trial.robot_profile' and 'trial.configuration_profile'."
+    )
+
+
+def _load_dist_configuration_profile(
+    dist: Distribution,
+    robot_ref: str,
+    robot_doc: dict[str, Any],
+    robot_json_path: Path,
+    config_name: str,
+) -> dict[str, Any]:
+    """Load ``config_name`` from ``robot_doc`` relative to the package's ``robot.json``."""
+    configs = robot_doc.get("configurations")
+    if not isinstance(configs, list):
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) profile {robot_json_path.name!r} has invalid "
+            "'configurations'."
+        )
+    by_name: dict[str, str] = {}
+    for entry in configs:
+        if not isinstance(entry, dict):
+            raise VerificationExecutionError(
+                f"Robot {robot_ref!r} ({dist.name}) profile {robot_json_path.name!r} has an "
+                "invalid configuration entry."
+            )
+        name = entry.get("name")
+        rel_path = entry.get("path")
+        if not isinstance(name, str) or not name or not isinstance(rel_path, str) or not rel_path:
+            raise VerificationExecutionError(
+                f"Robot {robot_ref!r} ({dist.name}) profile {robot_json_path.name!r} has a "
+                "configuration entry missing 'name' or 'path'."
+            )
+        if name in by_name:
+            raise VerificationExecutionError(
+                f"Robot {robot_ref!r} ({dist.name}) profile {robot_json_path.name!r} defines "
+                f"configuration {name!r} more than once."
+            )
+        by_name[name] = rel_path
+    if config_name not in by_name:
+        available = ", ".join(sorted(by_name)) or "none"
+        raise VerificationExecutionError(
+            f"Unknown configuration {config_name!r} for robot {robot_ref!r} ({dist.name}); "
+            f"available configurations: {available}."
+        )
+    rel_raw = by_name[config_name]
+    rel = PurePosixPath(rel_raw)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) configuration {config_name!r} has unsafe path "
+            f"{rel_raw!r}."
+        )
+    bundle_root = robot_json_path.parent.resolve()
+    cfg_path = (robot_json_path.parent / rel_raw).resolve()
+    if not cfg_path.is_relative_to(bundle_root):
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) configuration {config_name!r} path {rel_raw!r} "
+            "escapes the robot profile directory."
+        )
+    if not cfg_path.is_file():
+        raise VerificationExecutionError(
+            f"Configuration {config_name!r} profile not found in robot {robot_ref!r} "
+            f"({dist.name}): {rel_raw}."
+        )
+    doc = _load_json(cfg_path, f"robot {robot_ref!r} configuration {config_name!r}")
+    if not isinstance(doc, dict):
+        raise VerificationExecutionError(
+            f"Configuration {config_name!r} profile {cfg_path} must be a JSON object."
+        )
+    return doc
 
 
 def _robot_entry_point(robot_id: str) -> EntryPoint | None:
@@ -581,8 +678,10 @@ def _resolve_robot(name: str) -> Robot:
         raise VerificationExecutionError(f"Cannot resolve robot {name!r}: {exc}") from exc
 
 
-def _resolve_robot_ref(ref: str, *, source: str, require_version: bool) -> tuple[Robot, str]:
-    """Resolve a robot reference (``<id>@<version>`` or ``<id>``) and verify installed version."""
+def _inspect_robot_ref(
+    ref: str, *, source: str, require_version: bool
+) -> tuple[str, Distribution | None]:
+    """Resolve robot entry-point name and distribution metadata without importing the provider."""
     robot_id, expected_version = _parse_provider_ref(
         ref, source=source, require_version=require_version
     )
@@ -606,6 +705,12 @@ def _resolve_robot_ref(ref: str, *, source: str, require_version: bool) -> tuple
                 f"Robot {robot_id!r} ({dist.name}) is installed at version {installed}, "
                 f"not {expected_version}."
             )
+    return load_name, entry.dist if entry is not None else None
+
+
+def _resolve_robot_ref(ref: str, *, source: str, require_version: bool) -> tuple[Robot, str]:
+    """Resolve a robot reference (``<id>@<version>`` or ``<id>``) and verify installed version."""
+    load_name, _ = _inspect_robot_ref(ref, source=source, require_version=require_version)
     return _resolve_robot(load_name), load_name
 
 
@@ -865,8 +970,76 @@ def _trial_profile(trial: dict[str, Any], key: str, base_dir: Path) -> dict[str,
     return document
 
 
+def _resolve_trial_profiles(
+    trial: dict[str, Any],
+    base_dir: Path,
+    *,
+    robot_ref: str | None,
+    robot_from_config: bool,
+    need_robot_profile: bool,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Load robot and configuration profiles from explicit paths or the installed robot package."""
+    config_name = trial.get("configuration")
+    if config_name is not None:
+        if not isinstance(config_name, str):
+            raise VerificationExecutionError(
+                "Configuration 'trial.configuration' must be a string."
+            )
+        config_name = config_name.strip()
+        if not config_name:
+            raise VerificationExecutionError(
+                "Configuration 'trial.configuration' must be a non-empty string."
+            )
+        if trial.get("configuration_profile") is not None:
+            raise VerificationExecutionError(
+                "Configuration must not set both 'trial.configuration' and "
+                "'trial.configuration_profile'."
+            )
+
+    robot_profile = _trial_profile(trial, "robot_profile", base_dir)
+    configuration_profile = _trial_profile(trial, "configuration_profile", base_dir)
+
+    if config_name is not None:
+        if robot_ref is None:
+            raise VerificationExecutionError(
+                "Configuration 'trial.configuration' requires 'trial.robot' (or --robot)."
+            )
+        source = "Configuration 'trial.robot'" if robot_from_config else "Robot"
+        load_name, dist = _inspect_robot_ref(
+            robot_ref, source=source, require_version=robot_from_config
+        )
+        if dist is None:
+            _resolve_robot(load_name)
+            raise VerificationExecutionError(
+                f"Cannot resolve robot {robot_ref!r}: no distribution metadata."
+            )
+        robot_doc, robot_json_path = _read_dist_robot_profile(dist, robot_ref)
+        configuration_profile = _load_dist_configuration_profile(
+            dist, robot_ref, robot_doc, robot_json_path, config_name
+        )
+        if robot_profile is None:
+            robot_profile = robot_doc
+    elif need_robot_profile and robot_profile is None and robot_ref is not None:
+        source = "Configuration 'trial.robot'" if robot_from_config else "Robot"
+        load_name, dist = _inspect_robot_ref(
+            robot_ref, source=source, require_version=robot_from_config
+        )
+        if dist is None:
+            _resolve_robot(load_name)
+        else:
+            loaded = _find_dist_robot_profile(dist)
+            if loaded is not None:
+                robot_profile = loaded[0]
+    return robot_profile, configuration_profile
+
+
 def _resolve_trial_scenario(
-    reference: str, trial: dict[str, Any], base_dir: Path
+    reference: str,
+    trial: dict[str, Any],
+    base_dir: Path,
+    *,
+    robot_profile: dict[str, Any] | None = None,
+    configuration_profile: dict[str, Any] | None = None,
 ) -> tuple[ResolvedScenario, dict[str, Any] | None]:
     """Resolve the scenario from the configured world document and robot and configuration profiles.
 
@@ -881,8 +1054,16 @@ def _resolve_trial_scenario(
         resolved = resolve_scenario(
             reference,
             world=world,
-            robot_profile=_trial_profile(trial, "robot_profile", base_dir),
-            configuration_profile=_trial_profile(trial, "configuration_profile", base_dir),
+            robot_profile=(
+                robot_profile
+                if robot_profile is not None
+                else _trial_profile(trial, "robot_profile", base_dir)
+            ),
+            configuration_profile=(
+                configuration_profile
+                if configuration_profile is not None
+                else _trial_profile(trial, "configuration_profile", base_dir)
+            ),
         )
     except ScenarioError as exc:
         raise VerificationExecutionError(f"Cannot resolve scenario {reference!r}: {exc}") from exc
@@ -1959,12 +2140,14 @@ def run_verification(
 
     ``scenario`` (or the config's ``trial.scenario``), a reference such as
     ``walk-hallway@0.1.0``, is resolved from the installed scenario spec, the ``trial.world``
-    document and the ``trial.robot_profile`` and ``trial.configuration_profile`` files before
-    any robot or simulator is resolved. The recorded evidence manifest then gains ``scenario``,
+    document and the robot and configuration profiles (either from explicit
+    ``trial.robot_profile`` / ``trial.configuration_profile`` paths or from the installed robot
+    package named by ``trial.robot`` and ``trial.configuration``) before any robot or simulator
+    is loaded. The recorded evidence manifest then gains ``scenario``,
     ``parameters`` (the resolved inputs, limits and preconditions) and the world's id, version
     and sha256, with or without a simulator. ``trial.duration_s`` and ``trial.command`` default to
-    the spec's time limit and command; the configuration's own values win. A scenario that
-    cannot be resolved is exit 1 and nothing is written.
+    the spec's time limit and command; the configuration's own values win. A scenario or profile
+    that cannot be resolved is exit 1 and nothing is written.
 
     With ``trial.duration_s`` set, a simulator that has ``run_with_robot`` and a robot that
     has ``model`` and ``control``, the loop is closed: ``robot.model().to_config()`` is added
@@ -2036,12 +2219,36 @@ def run_verification(
     specs = [_load_evaluator_spec(entry, base_dir) for entry in raw_evaluators]
     duration_s, loop_command = _trial_loop(trial)
     scenario_ref = scenario if scenario else trial.get("scenario")
+    if scenario_ref is not None and not isinstance(scenario_ref, str):
+        raise VerificationExecutionError("Configuration 'trial.scenario' must be a string.")
+
+    # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT and _SIM,
+    # often as "", so an empty override lets trial.robot / trial.sim from the config apply.
+    robot_override = robot.strip() if isinstance(robot, str) else robot
+    sim_override = sim.strip() if isinstance(sim, str) else sim
+    robot_ref = robot_override if robot_override else trial.get("robot")
+    robot_from_config = not robot_override and trial.get("robot") is not None
+    sim_ref = sim_override if sim_override else trial.get("sim")
+    sim_from_config = not sim_override and trial.get("sim") is not None
+
+    robot_profile, configuration_profile = _resolve_trial_profiles(
+        trial,
+        base_dir,
+        robot_ref=robot_ref,
+        robot_from_config=robot_from_config,
+        need_robot_profile=scenario_ref is not None,
+    )
+
     resolved_scenario: ResolvedScenario | None = None
     scenario_world: dict[str, Any] | None = None
     if scenario_ref is not None:
-        if not isinstance(scenario_ref, str):
-            raise VerificationExecutionError("Configuration 'trial.scenario' must be a string.")
-        resolved_scenario, scenario_world = _resolve_trial_scenario(scenario_ref, trial, base_dir)
+        resolved_scenario, scenario_world = _resolve_trial_scenario(
+            scenario_ref,
+            trial,
+            base_dir,
+            robot_profile=robot_profile,
+            configuration_profile=configuration_profile,
+        )
         # The spec supplies the trial's command and time limit unless the configuration sets them.
         if trial.get("duration_s") is None and resolved_scenario.time_limit_s is not None:
             duration_s = resolved_scenario.time_limit_s
@@ -2054,15 +2261,6 @@ def run_verification(
         raise VerificationExecutionError(
             "At most one evaluator may grade the robot; found: " + ", ".join(robot_graders)
         )
-
-    # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT and _SIM,
-    # often as "", so an empty override lets trial.robot / trial.sim from the config apply.
-    robot_override = robot.strip() if isinstance(robot, str) else robot
-    sim_override = sim.strip() if isinstance(sim, str) else sim
-    robot_ref = robot_override if robot_override else trial.get("robot")
-    robot_from_config = not robot_override and trial.get("robot") is not None
-    sim_ref = sim_override if sim_override else trial.get("sim")
-    sim_from_config = not sim_override and trial.get("sim") is not None
 
     resolved_robot: Robot | None = None
     robot_name: str | None = None

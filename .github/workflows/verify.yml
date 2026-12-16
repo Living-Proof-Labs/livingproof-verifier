@@ -334,10 +334,298 @@ jobs:
           assert "not 0.0.0" in mismatch.stderr
           assert not Path("mismatch-results").exists()
           PYTHON
+  system-test-g1-profiles:
+    name: system-test (verify-action G1 walk-hallway with packaged profiles)
+    needs: [package-candidate]
+    if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Download candidate distribution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: verifier-candidate-dist-${{ github.sha }}
+          path: ${{ runner.temp }}/candidate-dist
+      - name: Pull pinned Living Proof image
+        id: load-image
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@e6e9828f367b44a14d95d9250f7fd4e8e145e204 # v17.0.15
+        with:
+          step: load-image
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
+      - name: Install candidate verifier into Living Proof image
+        id: candidate-image
+        env:
+          BASE_IMAGE: ${{ steps.load-image.outputs.image }}
+          CANDIDATE_IMAGE: livingproof-verifier-g1-profiles:${{ github.run_id }}-${{ github.run_attempt }}
+          CANDIDATE_DIR: ${{ runner.temp }}/candidate-dist
+        run: |
+          set -euo pipefail
+          (cd "$CANDIDATE_DIR" && sha256sum -c SHA256SUMS)
+          wheel="$(echo "$CANDIDATE_DIR"/livingproof_verifier-*.whl)"
+          test -f "$wheel"
+          version="$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).name.split("-")[1])' "$wheel")"
+          orig_user="$(docker image inspect "$BASE_IMAGE" --format '{{.Config.User}}')"
+          orig_ep="$(docker image inspect "$BASE_IMAGE" --format '{{json .Config.Entrypoint}}')"
+          uv_bin="$(command -v uv)"
+          docker rm -f g1-profiles-cand >/dev/null 2>&1 || true
+          docker create --name g1-profiles-cand \
+            --user root \
+            --entrypoint /bin/sh \
+            -v "$uv_bin:/tmp/uv:ro" \
+            -v "$CANDIDATE_DIR:/mnt/dist:ro" \
+            "$BASE_IMAGE" \
+            -c 'set -eu; /tmp/uv pip install --offline --no-cache --python /opt/livingproof/bin/python --no-deps --force-reinstall /mnt/dist/livingproof_verifier-*.whl && chmod -R a+rX /opt/livingproof'
+          docker start -a g1-profiles-cand
+          changes=()
+          if [ -n "$orig_user" ]; then
+            changes+=(--change "USER $orig_user")
+          fi
+          if [ "$orig_ep" != "null" ] && [ -n "$orig_ep" ]; then
+            changes+=(--change "ENTRYPOINT $orig_ep")
+          fi
+          docker commit "${changes[@]}" g1-profiles-cand "$CANDIDATE_IMAGE" >/dev/null
+          docker rm -f g1-profiles-cand >/dev/null
+          actual_version="$(docker run --rm --entrypoint /opt/livingproof/bin/python "$CANDIDATE_IMAGE" -c "import importlib.metadata; print(importlib.metadata.version('livingproof-verifier'))")"
+          test "$actual_version" = "$version"
+          {
+            echo "image=$CANDIDATE_IMAGE"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+      - name: Put the tested image command first on PATH
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@e6e9828f367b44a14d95d9250f7fd4e8e145e204 # v17.0.15
+        with:
+          step: setup-shim
+          image: ${{ steps.candidate-image.outputs.image }}
+      - name: Stage G1 walk-hallway and refusal configs
+        id: stage
+        env:
+          CANDIDATE_IMAGE: ${{ steps.candidate-image.outputs.image }}
+          WORK_DIR: ${{ runner.temp }}/g1-profiles
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK_DIR/catalog/specs/scenarios/walk-hallway" "$WORK_DIR/catalog/worlds/hallway-open/0.2.0"
+          cp tests/fixtures/scenario/hallway-open.json "$WORK_DIR/hallway-open.json"
+          cp tests/fixtures/scenario/hallway-open.json "$WORK_DIR/catalog/worlds/hallway-open/0.2.0/world.json"
+          docker run --rm --entrypoint /opt/livingproof/bin/python "$CANDIDATE_IMAGE" -c '
+          import importlib.resources, livingproof_scenario_parameters as p
+          src = importlib.resources.files(p).joinpath("scenarios/walk-hallway/parameters.json")
+          with importlib.resources.as_file(src) as path:
+              print(path.read_text(encoding="utf-8"), end="")
+          ' > "$WORK_DIR/catalog/specs/scenarios/walk-hallway/parameters.json"
+          g1_ver="$(docker run --rm --entrypoint /opt/livingproof/bin/python "$CANDIDATE_IMAGE" -c 'from importlib.metadata import version; print(version("livingproof-unitree-g1"))')"
+          mujoco_ver="$(docker run --rm --entrypoint /opt/livingproof/bin/python "$CANDIDATE_IMAGE" -c 'from importlib.metadata import version; print(version("livingproof-sim-mujoco"))')"
+          export G1_VER="$g1_ver" MUJOCO_VER="$mujoco_ver"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          work = Path(os.environ["WORK_DIR"])
+          catalog = str(work / "catalog")
+          robot_ref = f"unitree-g1@{os.environ['G1_VER']}"
+          sim_ref = f"mujoco@{os.environ['MUJOCO_VER']}"
+
+          (work / "scenario-evaluator.json").write_text(
+              json.dumps(
+                  {
+                      "format": "livingproof-evaluator-implementation/1",
+                      "id": "livingproof-scenario",
+                      "kind": "scenario",
+                      "grading": "robot",
+                      "package": {"name": "livingproof-evaluator-scenario"},
+                      "runtime": {"python": "3.12"},
+                      "entrypoint": {"module": "livingproof_evaluator_scenario"},
+                      "arguments": [
+                          "{evidence_manifest}",
+                          "--out",
+                          "{result_dir}",
+                          "--specs-root",
+                          catalog,
+                          "--worlds-root",
+                          catalog,
+                      ],
+                      "exit_codes": {"0": "result", "1": "refused"},
+                      "result": "livingproof-evaluator-result/1.1.0",
+                  },
+                  indent=2,
+              ),
+              encoding="utf-8",
+          )
+
+          def write_cfg(filename: str, trial: dict) -> None:
+              (work / filename).write_text(
+                  json.dumps(
+                      {
+                          "format": "livingproof-verifier-config/2.0.0",
+                          "trial": trial,
+                          "evaluators": [{"descriptor": "scenario-evaluator.json"}],
+                      },
+                      indent=2,
+                  ),
+                  encoding="utf-8",
+              )
+
+          base_world = {"document": "hallway-open.json", "id": "hallway-open", "version": "0.2.0"}
+          write_cfg(
+              "g1-config.json",
+              {
+                  "name": "g1-walk-hallway-profiles",
+                  "scenario": "walk-hallway@0.2.0",
+                  "robot": robot_ref,
+                  "configuration": "playground",
+                  "sim": sim_ref,
+                  "duration_s": 1.0,
+                  "world": base_world,
+              },
+          )
+          write_cfg(
+              "missing-config-name.json",
+              {
+                  "name": "g1-missing-configuration",
+                  "scenario": "walk-hallway@0.2.0",
+                  "robot": robot_ref,
+                  "sim": sim_ref,
+                  "duration_s": 1.0,
+                  "world": base_world,
+              },
+          )
+          write_cfg(
+              "unknown-config-name.json",
+              {
+                  "name": "g1-unknown-configuration",
+                  "scenario": "walk-hallway@0.2.0",
+                  "robot": robot_ref,
+                  "configuration": "no-such-configuration",
+                  "sim": sim_ref,
+                  "duration_s": 1.0,
+                  "world": base_world,
+              },
+          )
+          write_cfg(
+              "missing-robot-pkg.json",
+              {
+                  "name": "g1-missing-robot-pkg",
+                  "scenario": "walk-hallway@0.2.0",
+                  "robot": "no-such-robot@1.0.0",
+                  "configuration": "playground",
+                  "sim": sim_ref,
+                  "duration_s": 1.0,
+                  "world": base_world,
+              },
+          )
+          PY
+          {
+            echo "g1_ver=$g1_ver"
+            echo "mujoco_ver=$mujoco_ver"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run verify-action on G1 walk-hallway with packaged profiles
+        id: verify
+        uses: Living-Proof-Labs/verify-action@050d955361b878045b23816facc35c4747674a2d # v1.7.0
+        with:
+          config: ${{ runner.temp }}/g1-profiles/g1-config.json
+          output: ${{ runner.temp }}/g1-profiles-out
+      - name: Verify resolved G1 profiles, scenario limits, and refusals
+        env:
+          CANDIDATE_IMAGE: ${{ steps.candidate-image.outputs.image }}
+          EXPECTED_VERSION: ${{ steps.candidate-image.outputs.version }}
+          MUJOCO_VER: ${{ steps.stage.outputs.mujoco_ver }}
+          WORK_DIR: ${{ runner.temp }}/g1-profiles
+          VERDICT: ${{ steps.verify.outputs.verdict }}
+          RUN_ID: ${{ steps.verify.outputs.run_id }}
+          RUN_JSON: ${{ steps.verify.outputs.run_json }}
+        run: |
+          set -euo pipefail
+          test -n "$RUN_ID"
+          test -f "$RUN_JSON"
+          if [ "$VERDICT" != "PASS" ] && [ "$VERDICT" != "FAIL" ]; then
+            echo "Unexpected verdict $VERDICT" >&2
+            exit 1
+          fi
+          run_dir="$(dirname "$RUN_JSON")"
+          docker run --rm \
+            --entrypoint /opt/livingproof/bin/livingproof-results \
+            -v "${{ runner.temp }}:${{ runner.temp }}:ro" \
+            "$CANDIDATE_IMAGE" \
+            verify "$run_dir"
+          docker run --rm \
+            --entrypoint /opt/livingproof/bin/python \
+            -e RUN_JSON="$RUN_JSON" \
+            -e EXPECTED_VERSION="$EXPECTED_VERSION" \
+            -e MUJOCO_VER="$MUJOCO_VER" \
+            -e FIXTURES="$GITHUB_WORKSPACE/tests/fixtures/scenario" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
+            -v "${{ runner.temp }}:${{ runner.temp }}:ro" \
+            "$CANDIDATE_IMAGE" -c '
+          import json, os
+          from pathlib import Path
+          from livingproof_verifier.scenario import resolve_scenario
+
+          run_json = Path(os.environ["RUN_JSON"])
+          run_doc = json.loads(run_json.read_text(encoding="utf-8"))
+          assert run_doc["provenance"]["verifier_version"] == os.environ["EXPECTED_VERSION"], run_doc["provenance"]
+          assert run_doc["provenance"]["robot"] == {"name": "g1"}, run_doc["provenance"]
+          assert run_doc["provenance"]["simulator"]["name"] == "mujoco", run_doc["provenance"]
+          assert run_doc["provenance"]["simulator"]["version"] == os.environ["MUJOCO_VER"], run_doc["provenance"]
+
+          (manifest_path,) = run_json.parent.glob("evidence-manifest/manifest.json")
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          assert manifest["scenario"] == "walk-hallway@0.2.0", manifest["scenario"]
+
+          (trial_path,) = run_json.parent.glob("evidence-manifest/trials/*/trial.json")
+          trial_doc = json.loads(trial_path.read_text(encoding="utf-8"))
+          assert trial_doc["outcome"] == "PASS", trial_doc
+
+          fixtures = Path(os.environ["FIXTURES"])
+          expected = resolve_scenario(
+              "walk-hallway@0.2.0",
+              world={
+                  "spec": json.loads((fixtures / "hallway-open.json").read_text(encoding="utf-8")),
+                  "sha256": run_doc["world"]["sha256"],
+              },
+              robot_profile=json.loads((fixtures / "robot-profile.json").read_text(encoding="utf-8")),
+              configuration_profile=json.loads((fixtures / "configuration-profile.json").read_text(encoding="utf-8")),
+          )
+          assert manifest["parameters"] == expected.parameters, (manifest["parameters"], expected.parameters)
+          assert manifest["world"] == expected.world, (manifest["world"], expected.world)
+          '
+
+          check_refusal() {
+            local cfg="$1"
+            local out="$2"
+            local needle="$3"
+            local log="$WORK_DIR/$(basename "$cfg" .json).stderr"
+            rc=0
+            livingproof verifier run --config "$WORK_DIR/$cfg" --output "$out" > /dev/null 2> "$log" || rc=$?
+            if [ "$rc" -ne 1 ]; then
+              echo "$cfg exited $rc, expected 1" >&2
+              cat "$log" >&2
+              exit 1
+            fi
+            if [ -e "$out" ]; then
+              echo "$cfg created output $out on refusal" >&2
+              exit 1
+            fi
+            if ! grep -q "$needle" "$log"; then
+              echo "$cfg stderr missing $needle" >&2
+              cat "$log" >&2
+              exit 1
+            fi
+          }
+
+          check_refusal "missing-config-name.json" "${{ runner.temp }}/refusal-missing-cfg" "trial.configuration"
+          check_refusal "unknown-config-name.json" "${{ runner.temp }}/refusal-unknown-cfg" "Unknown configuration"
+          check_refusal "missing-robot-pkg.json" "${{ runner.temp }}/refusal-missing-pkg" "no-such-robot"
+
   verification-gate:
     name: Repository verification gate
     if: always()
-    needs: [verify, manual, release-candidate, system-test-mock, system-test-sim-evidence, system-test-bounded, system-test-bounded-evidence, system-test-config]
+    needs: [verify, manual, release-candidate, system-test-mock, system-test-sim-evidence, system-test-bounded, system-test-bounded-evidence, system-test-config, system-test-g1-profiles]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -346,5 +634,5 @@ jobs:
         uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.15
         with:
           needs: ${{ toJSON(needs) }}
-          required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence,system-test-bounded,system-test-bounded-evidence,system-test-config
+          required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence,system-test-bounded,system-test-bounded-evidence,system-test-config,system-test-g1-profiles
           allowed-skips: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'

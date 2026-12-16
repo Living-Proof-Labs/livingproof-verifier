@@ -77,14 +77,17 @@ folder is still written: verdict INCONCLUSIVE, trial.outcome ERROR, and stop.jso
 With a scenario (--scenario, or trial.scenario in the config), the verifier resolves its
 limits before any robot or simulator starts, from the installed spec for that scenario
 revision, the trial.world document (trial.world.document is required) and the robot and
-configuration profile files named by trial.robot_profile and trial.configuration_profile.
+configuration profiles (from the installed robot package named by trial.robot and
+trial.configuration, or from explicit trial.robot_profile and trial.configuration_profile
+files).
 The recorded evidence manifest gains scenario, parameters (every resolved input, limit and
 precondition) and the world's id, version and sha256. trial.duration_s defaults to the
 spec's time limit and trial.command to its command (for a constant velocity,
 {"velocity_command": [forward, sideways, turn rate]}); a value in the config wins. An
-unknown scenario or revision, a missing or mismatched document, or an input the spec
-cannot resolve is exit 1 and nothing is written. The verifier does not look up or download
-a spec, world or profile.
+unknown scenario or revision, a missing or mismatched document, a missing configuration name
+or robot package, or an input the spec cannot resolve is exit 1 and nothing is written.
+Explicit profile paths continue to work; the verifier does not download a spec, world or
+profile.
 
 \b
 --robot-timeout SECONDS bounds each robot call: capabilities(), observe(), and, when
@@ -101,7 +104,8 @@ Exit codes:
      recorded as ERROR, see above). This
      includes an unknown --robot or --sim name (the message lists the installed
      ones), a malformed, unknown, or version-mismatched robot or simulator
-     reference (from trial.robot, trial.sim, --robot, or --sim), an invalid
+     reference (from trial.robot, trial.sim, --robot, or --sim), a missing or
+     unknown trial.configuration or missing bundled robot profiles, an invalid
      trial.world (including a missing world document, or an id or version that
      does not match that document), an invalid trial.duration_s
      or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a robot call that raises
@@ -167,8 +171,9 @@ def verify():
     show_envvar=True,
     metavar="ID@REVISION",
     help="Scenario to run, such as walk-hallway@0.1.0 (or the config's trial.scenario). Its "
-    "limits are resolved from the installed scenario spec, the trial.world document and the "
-    "trial.robot_profile and trial.configuration_profile files, and recorded in the run's "
+    "limits are resolved from the installed scenario spec, the trial.world document, and the "
+    "robot and configuration profiles (from trial.robot and trial.configuration, or explicit "
+    "trial.robot_profile and trial.configuration_profile files), and recorded in the run's "
     "evidence manifest. They also give trial.duration_s (the time limit) and trial.command "
     "unless the config sets them.",
 )
