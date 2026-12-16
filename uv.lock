@@ -137,11 +137,11 @@ wheels = [
 
 [[package]]
 name = "livingproof-scenario-parameters"
-version = "5.0.7"
+version = "5.0.8"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1a/c4/0931a7281c110e57b6f7d662a69afa01f04080631e9c4dc2abed9cb33ff7/livingproof_scenario_parameters-5.0.7.tar.gz", hash = "sha256:dcba579af0958887b89cc2c1f26df6fb5cde26b1292459e7e8717168d0b9084f", size = 29438, upload-time = "2026-12-16T02:36:47.319Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4f/55/8aa6cf015fba0c0f04c8d65a27f04a4a81b1d08d63cfd2ff8a316c37b952/livingproof_scenario_parameters-5.0.8.tar.gz", hash = "sha256:85b32a305d271481f42db18135f0b0daf96cbaaf920ac9800810d9bb7b99fb83", size = 29427, upload-time = "2026-12-16T04:15:51.416Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c9/60/78e143b1064c445993ef2d386fa1325c188c477780a7f99bee00d7521b91/livingproof_scenario_parameters-5.0.7-py3-none-any.whl", hash = "sha256:f4eb2f71c5a8d2aeae788a3c58430a2209565ea86b7eb0549494793c8422cacc", size = 45533, upload-time = "2026-12-16T02:36:46.145Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/a8/85c0a90233b556fbb78f46b7b7f8e9ea77328c6e509c753f16ce9e8e82f6/livingproof_scenario_parameters-5.0.8-py3-none-any.whl", hash = "sha256:884acc7fc9e19c5576d836f5fa326210512365ce2a4223f43893924700081bac", size = 45534, upload-time = "2026-12-16T04:15:50.132Z" },
 ]
 
 [[package]]
