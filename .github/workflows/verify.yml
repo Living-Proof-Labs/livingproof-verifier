@@ -238,12 +238,19 @@ jobs:
           name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
           path: candidate-dist
       - name: Install candidate verifier with livingproof and fixture evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           uv venv --python 3.12 .venv-system-config
+          gh release download v17.0.15 --repo Living-Proof-Labs/livingproof \
+            --pattern livingproof-17.0.15-py3-none-any.whl \
+            --pattern SHA256SUMS \
+            --dir livingproof-dist
+          (cd livingproof-dist && sha256sum -c --ignore-missing SHA256SUMS)
           wheel=(candidate-dist/livingproof_verifier-*.whl)
           test -f "${wheel[0]}"
           uv pip install --python .venv-system-config/bin/python \
-            livingproof==17.0.15 "${wheel[0]}" ./tests/fixtures/evaluator
+            livingproof-dist/livingproof-17.0.15-py3-none-any.whl "${wheel[0]}" ./tests/fixtures/evaluator
           echo "$PWD/.venv-system-config/bin" >> "$GITHUB_PATH"
       - name: Write minimal mock config and mismatch config
         run: |
