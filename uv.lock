@@ -168,6 +168,7 @@ dependencies = [
     { name = "livingproof-robot" },
     { name = "livingproof-scenario-parameters" },
     { name = "livingproof-sim" },
+    { name = "livingproof-worlds" },
     { name = "mcap" },
 ]
 
@@ -188,6 +189,7 @@ requires-dist = [
     { name = "livingproof-robot", specifier = ">=4.0.0" },
     { name = "livingproof-scenario-parameters", specifier = ">=3.4.0" },
     { name = "livingproof-sim", specifier = ">=5.1.0" },
+    { name = "livingproof-worlds", specifier = ">=2.2.0" },
     { name = "mcap", specifier = ">=0.0.15" },
 ]
 
@@ -198,6 +200,15 @@ dev = [
     { name = "hatchling", specifier = ">=1.27.0" },
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "ruff", specifier = ">=0.14.2" },
+]
+
+[[package]]
+name = "livingproof-worlds"
+version = "2.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/67/a9/60166c2a74ee85336ba5d21e06177662c54d308942028c1d00262faee0a3/livingproof_worlds-2.2.0.tar.gz", hash = "sha256:23628ecc63b23018ce4c51fbed738b42b5dc700736fe547f0a195dca27e1c0b1", size = 27159, upload-time = "2026-12-16T21:35:15.941Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/aa/81/ef592634267f9750a784a71dcb20c116ea4090dd985c7975454df3784206/livingproof_worlds-2.2.0-py3-none-any.whl", hash = "sha256:05bde70fcabc1e190dc4f80baeaa54bf911deca849c93e13d5d2b00fa15b8a06", size = 79427, upload-time = "2026-12-16T21:35:14.676Z" },
 ]
 
 [[package]]

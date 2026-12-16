@@ -1322,22 +1322,6 @@ class _ResolvedWorld:
     raw_bytes: bytes | None = None
 
 
-def _trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any] | None:
-    """Return the ``world`` value for ``sim.setup``.
-
-    ``{"document": <path>}`` reads that file (relative to the config file, like the other
-    configured paths) and returns ``{"spec", "sha256"}``, where ``sha256`` is the digest of the
-    bytes that were read and ``spec`` is those bytes parsed as a JSON object; ``id`` and
-    ``version`` are included when named and must match the document. ``{"id", "version"}``
-    without ``document`` reads the world document from the installed ``livingproof-worlds``
-    package when present and passes ``{"spec", "sha256", "id", "version"}``; an unknown id or
-    version exits 1 before any simulator method runs. When ``livingproof-worlds`` is not
-    installed, ``{"id", "version"}`` is returned unchanged. Nothing here downloads or substitutes
-    a world, and ``trial.worlds_root`` is not consulted.
-    """
-    return _resolve_trial_world(trial, context, base_dir).value
-
-
 def _resolve_trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> _ResolvedWorld:
     """Resolve ``trial.world`` and keep its source path or exact bytes for run recording."""
     if "world" not in trial or trial["world"] is None:
@@ -1347,10 +1331,7 @@ def _resolve_trial_world(trial: dict[str, Any], context: str, base_dir: Path) ->
     if problem is not None:
         raise _world_problem(context, problem)
     if "document" not in world:
-        installed = _load_installed_world(world, context)
-        if installed is None:
-            return _ResolvedWorld(world)
-        raw, passed = installed
+        raw, passed = _load_installed_world(world, context)
         return _ResolvedWorld(passed, raw_bytes=raw)
     path, raw, passed = _load_world_document_with_bytes(world, context, base_dir)
     return _ResolvedWorld(passed, source_path=path, raw_bytes=raw)
@@ -1422,15 +1403,16 @@ def _parse_world_bytes(
     return passed
 
 
-def _load_installed_world(
-    world: dict[str, Any], context: str
-) -> tuple[bytes, dict[str, Any]] | None:
-    """Read ``world`` (``{id, version}``) from installed ``livingproof-worlds`` if available."""
+def _load_installed_world(world: dict[str, Any], context: str) -> tuple[bytes, dict[str, Any]]:
+    """Read ``world`` (``{id, version}``) from the installed ``livingproof-worlds`` catalog."""
     try:
         worlds_pkg = importlib.import_module("livingproof_worlds")
     except ModuleNotFoundError as exc:
         if exc.name == "livingproof_worlds":
-            return None
+            raise _world_problem(
+                context,
+                f"cannot import livingproof-worlds ({exc}); install livingproof-worlds or provide 'document'",
+            ) from exc
         raise
     world_bytes_fn = getattr(worlds_pkg, "world_bytes", None)
     if not callable(world_bytes_fn):
@@ -1499,17 +1481,6 @@ def _load_world_document_with_bytes(
         key="trial.world.document",
     )
     return path, raw, passed
-
-
-def _load_world_document(world: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any]:
-    """Read the configured world file and return ``{spec, sha256}`` for ``sim.setup``.
-
-    ``id`` and ``version`` are copied from the configuration only. They are not filled
-    in from the document. A name that does not match the document is an execution error
-    before the simulator is set up.
-    """
-    _, _, passed = _load_world_document_with_bytes(world, context, base_dir)
-    return passed
 
 
 def _check_duration(duration: Any, what: str) -> None:
@@ -1617,11 +1588,6 @@ def _resolve_trial_scenario(
     """
     context = f"Cannot resolve scenario {reference!r}"
     resolved_world = _resolve_trial_world(trial, context, base_dir)
-    if resolved_world.value is not None and "spec" not in resolved_world.value:
-        raise _world_problem(
-            context,
-            "must name a 'document' (or install livingproof-worlds): a scenario reads the world file",
-        )
     try:
         resolved = resolve_scenario(
             reference,
@@ -2718,10 +2684,9 @@ def run_verification(
     with ``document`` is read from that path and passed as ``{"spec", "sha256"}`` of the
     file, plus ``id`` and ``version`` only when the configuration names them. A
     ``trial.world`` of ``{"id", "version"}`` without ``document`` is resolved from the
-    installed ``livingproof-worlds`` package when present and passed as
+    installed ``livingproof-worlds`` package and passed as
     ``{"spec", "sha256", "id", "version"}`` (an unknown id or version exits 1 before any
-    simulator method runs), or passed unchanged when ``livingproof-worlds`` is not
-    installed. Its observations are recorded as
+    simulator method runs). Its observations are recorded as
     ``observation/sim-observations.mcap`` and ``describe_sim`` fills
     ``provenance.simulator``. The configured evidence manifest is the plan input. The copy
     recorded in the run keeps that document's other fields and replaces ``plan.trials.count``,

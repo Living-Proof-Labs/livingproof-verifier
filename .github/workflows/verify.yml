@@ -1099,27 +1099,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check out livingproof-worlds v2.1.0
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: Living-Proof-Labs/livingproof-worlds
-          ref: v2.1.0
-          fetch-depth: 0
-          fetch-tags: true
-          path: livingproof-worlds-src
-          persist-credentials: false
-
-      - name: Verify livingproof-worlds v2.1.0 commit
-        run: |
-          resolved=$(git -C livingproof-worlds-src rev-parse 'v2.1.0^{commit}')
-          expected="ea150e86d8b6cdf0e9a5a649fe3eff6263cb0681"
-          test "$resolved" = "$expected"
-
       - name: Set up uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-
-      - name: Build livingproof-worlds v2.1.0 wheel
-        run: uv build --wheel --out-dir "${{ runner.temp }}/worlds-dist" livingproof-worlds-src
 
       - name: Download candidate verifier wheel
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1150,15 +1131,16 @@ jobs:
             -euo pipefail -c '
               /tmp/uv pip install --offline --no-cache --python /opt/livingproof/bin/python \
                 --no-deps --force-reinstall \
-                /tmp/candidate/livingproof_verifier-*.whl \
-                /tmp/worlds/livingproof_worlds-2.1.0-*.whl
-              /opt/livingproof/bin/python -c "import os; from importlib.metadata import version; from livingproof_worlds import world_sha256; assert version(\"livingproof-worlds\") == \"2.1.0\"; sha = world_sha256(\"hallway-open\", \"0.2.0\"); assert sha == os.environ[\"EXPECTED_SHA\"], sha; print(\"verifier:\", version(\"livingproof-verifier\"), \"worlds:\", version(\"livingproof-worlds\"), \"sha256:\", sha)"
+                /tmp/candidate/livingproof_verifier-*.whl
+              /tmp/uv pip install --no-cache --python /opt/livingproof/bin/python \
+                "livingproof-worlds>=2.2.0"
+              /tmp/uv pip check --python /opt/livingproof/bin/python
+              /opt/livingproof/bin/python -c "import os, re; from importlib.metadata import version; from livingproof_worlds import world_sha256; worlds_ver = version(\"livingproof-worlds\"); m = re.match(r\"^(\\d+)\\.(\\d+)\\.(\\d+)\", worlds_ver); assert m and tuple(int(g) for g in m.groups()) >= (2, 2, 0), worlds_ver; sha = world_sha256(\"hallway-open\", \"0.2.0\"); assert sha == os.environ[\"EXPECTED_SHA\"], sha; print(\"verifier:\", version(\"livingproof-verifier\"), \"worlds:\", worlds_ver, \"sha256:\", sha)"
               chmod -R a+rX /opt/livingproof
-              rm -rf /tmp/uv /tmp/candidate /tmp/worlds
+              rm -rf /tmp/uv /tmp/candidate
             '
           docker cp "$(command -v uv)" "$cid:/tmp/uv"
           docker cp "${{ runner.temp }}/candidate-dist" "$cid:/tmp/candidate"
-          docker cp "${{ runner.temp }}/worlds-dist" "$cid:/tmp/worlds"
           docker start -a "$cid"
           image="verifier-world-catalog:${{ github.run_id }}-${{ github.run_attempt }}"
           docker commit \

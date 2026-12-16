@@ -42,9 +42,8 @@ always stopped. trial.robot and trial.sim in the config name "<id>@<version>" (f
 example "mock@4.0.9" or "unitree-g1@5.0.10"), checked against the installed package
 version; a mismatch or missing version is exit 1 and writes no run folder. trial.world
 {"id", "version"} without "document" is resolved from the installed livingproof-worlds
-package when present and passed as {"spec", "sha256", "id", "version"} (an unknown id or
-version is exit 1 before any simulator method runs); when livingproof-worlds is absent it
-passes unchanged. trial.world {"document": path} is read (the path is relative to the
+package and passed as {"spec", "sha256", "id", "version"} (an unknown id or version is
+exit 1 before any simulator method runs). trial.world {"document": path} is read (the path is relative to the
 config file, like the other configured paths) and passed as {"spec", "sha256"} of that
 file's bytes. id and version are included only when the configuration names them, and then
 they must match the document's id and content_version; a mismatch is exit 1 and no run
@@ -74,8 +73,8 @@ A world document that declares boundaries locks the closed loop to that region: 
 base_pose.position is no longer strictly inside it, the verifier ends the trial with
 EndTrial and the trial file's end is mission-done (the scenario's exit edge) or
 left-world (any other edge), instead of time_limit. boundary-check.json (role
-x-boundary-check) records checked, undeclared (a world without a resolved document when
-livingproof-worlds is absent, or a document that declares no boundaries: the verdict is
+x-boundary-check) records checked, undeclared (a world without a resolved document,
+or a document that declares no boundaries: the verdict is
 INCONCLUSIVE unless an evaluator fails) or not-applicable (no world at all, or an open
 loop).
 The recorded manifest's trial.outcome is PASS for a completed or ended loop and ERROR
@@ -188,7 +187,8 @@ def verify():
     show_envvar=True,
     metavar="ID@REVISION",
     help="Scenario to run, such as walk-hallway@0.1.0 (or the config's trial.scenario). Its "
-    "limits are resolved from the installed scenario spec, the trial.world document, and the "
+    "limits are resolved from the installed scenario spec, the trial.world document (from "
+    "trial.world.document or installed livingproof-worlds), and the "
     "robot and configuration profiles (from trial.robot and trial.configuration, or explicit "
     "trial.robot_profile and trial.configuration_profile files), and recorded in the run's "
     "evidence manifest. They also give trial.duration_s (the time limit) and trial.command "
