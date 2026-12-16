@@ -85,7 +85,13 @@ from .boundaries import (
     plan_boundary,
 )
 from .records import BOUNDARY_CHECK_SCHEMA, STOP_RECORD_SCHEMA, RecordSchemaError, check_record
-from .scenario import ResolvedScenario, ScenarioError, resolve_scenario, spec_bytes
+from .scenario import (
+    ResolvedScenario,
+    ScenarioError,
+    description_bytes,
+    resolve_scenario,
+    spec_bytes,
+)
 from .uuidv7 import uuid7
 
 CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
@@ -101,8 +107,10 @@ BOUNDARY_CHECK_FILE = "boundary-check.json"
 ROLE_BOUNDARY_CHECK = "x-boundary-check"
 # The scenario spec and the world document a trial used, copied into the run (verifier#89).
 ROLE_SCENARIO_SPEC = "x-scenario-spec"
+ROLE_SCENARIO_DESCRIPTION = "x-scenario-description"
 ROLE_WORLD = "x-world"
 SCENARIO_SPEC_FILE = "parameters.json"
+SCENARIO_DESCRIPTION_FILE = "description.json"
 WORLD_FILE = "world.json"
 THRESHOLDS_FILE = "thresholds.json"
 SIM_OBSERVATION_FILE = "sim-observations.mcap"
@@ -1770,11 +1778,12 @@ def _record_scenario_inputs(
     world_sha256: str | None,
     world_document: Any,
 ) -> dict[str, dict[str, str]]:
-    """Copy the scenario spec and the world document the trial used into the run.
+    """Copy the scenario spec, optional description, and world document into the run.
 
     Each copy is listed in ``run.json`` with its sha256: the spec as
-    ``scenario/parameters.json`` (role ``x-scenario-spec``), the world as
-    ``world/world.json`` (role ``x-world``). A run can then be read without
+    ``scenario/parameters.json`` (role ``x-scenario-spec``), the description (when
+    present) as ``scenario/description.json`` (role ``x-scenario-description``), and the
+    world as ``world/world.json`` (role ``x-world``). A run can then be read without
     trusting the catalog to still hold those versions. The world copy must hold the bytes
     the run read; a file that changed since it was read is an execution error.
 
@@ -1799,6 +1808,21 @@ def _record_scenario_inputs(
             ),
             dest=f"scenario/{SCENARIO_SPEC_FILE}",
         )
+        raw_description = description_bytes(scenario_ref)
+        if raw_description is not None:
+            desc = scratch / "scenario-spec" / SCENARIO_DESCRIPTION_FILE
+            desc.write_bytes(raw_description)
+            _add(
+                writer,
+                desc,
+                ROLE_SCENARIO_DESCRIPTION,
+                title="Scenario description",
+                description=(
+                    "The human-readable mission and world description for the scenario, as JSON, "
+                    "copied byte for byte from the installed scenario catalog."
+                ),
+                dest=f"scenario/{SCENARIO_DESCRIPTION_FILE}",
+            )
         scenario_id, scenario_version = scenario_ref.split("@", 1)
         named["scenario"] = {
             "id": scenario_id,

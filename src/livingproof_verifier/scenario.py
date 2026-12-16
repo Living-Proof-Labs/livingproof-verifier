@@ -69,23 +69,36 @@ def _installed() -> list[str]:
     return sorted(found)
 
 
-def _spec_path(ref: str):
-    """The installed scenario parameter file for ``ref``, once the reference is well formed."""
+def _scenario_dir(ref: str):
+    """The installed scenario directory for ``ref``, once validated to hold ``parameters.json``."""
     if not isinstance(ref, str) or SCENARIO_REF.fullmatch(ref) is None:
         raise ScenarioError(
             f"scenario {ref!r} must look like <id>@<major.minor.patch>, such as walk-hallway@0.1.0"
         )
     name = ref.split("@", 1)[0]
-    path = files("livingproof_scenario_parameters").joinpath("scenarios", name, "parameters.json")
-    if not path.is_file():
+    directory = files("livingproof_scenario_parameters").joinpath("scenarios", name)
+    if not directory.joinpath("parameters.json").is_file():
         installed = ", ".join(_installed()) or "none"
         raise ScenarioError(f"unknown scenario {name!r}; installed scenarios: {installed}")
-    return path
+    return directory
+
+
+def _spec_path(ref: str):
+    """The installed scenario parameter file for ``ref``, once the reference is well formed."""
+    return _scenario_dir(ref).joinpath("parameters.json")
 
 
 def spec_bytes(ref: str) -> bytes:
     """The bytes of the scenario parameter file for ``ref``, as the installed package ships it."""
     return _spec_path(ref).read_bytes()
+
+
+def description_bytes(ref: str) -> bytes | None:
+    """The bytes of the scenario description file for ``ref``, or ``None`` if absent."""
+    path = _scenario_dir(ref).joinpath("description.json")
+    if not path.is_file():
+        return None
+    return path.read_bytes()
 
 
 def load_spec(ref: str) -> dict[str, Any]:
