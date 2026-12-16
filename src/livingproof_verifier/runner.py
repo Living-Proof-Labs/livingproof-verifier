@@ -2057,10 +2057,12 @@ def run_verification(
 
     # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT and _SIM,
     # often as "", so an empty override lets trial.robot / trial.sim from the config apply.
-    robot_ref = robot if robot else trial.get("robot")
-    robot_from_config = not robot and trial.get("robot") is not None
-    sim_ref = sim if sim else trial.get("sim")
-    sim_from_config = not sim and trial.get("sim") is not None
+    robot_override = robot.strip() if isinstance(robot, str) else robot
+    sim_override = sim.strip() if isinstance(sim, str) else sim
+    robot_ref = robot_override if robot_override else trial.get("robot")
+    robot_from_config = not robot_override and trial.get("robot") is not None
+    sim_ref = sim_override if sim_override else trial.get("sim")
+    sim_from_config = not sim_override and trial.get("sim") is not None
 
     resolved_robot: Robot | None = None
     robot_name: str | None = None

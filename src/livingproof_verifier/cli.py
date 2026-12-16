@@ -100,8 +100,10 @@ Exit codes:
      either, except for a simulator trial that started and failed (its trial is
      recorded as ERROR, see above). This
      includes an unknown --robot or --sim name (the message lists the installed
-     ones), a malformed or version-mismatched trial.robot or trial.sim reference, an invalid trial.world (including a missing world document, or an id
-     or version that does not match that document), an invalid trial.duration_s
+     ones), a malformed, unknown, or version-mismatched robot or simulator
+     reference (from trial.robot, trial.sim, --robot, or --sim), an invalid
+     trial.world (including a missing world document, or an id or version that
+     does not match that document), an invalid trial.duration_s
      or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a robot call that raises
      SystemExit or exceeds --robot-timeout, a robot whose control() raises (the
      message names the robot and the tick), and a simulator whose setup, run or
@@ -176,8 +178,9 @@ def verify():
     show_envvar=True,
     metavar="NAME",
     help="Robot to drive, by installed name or id@version (overrides trial.robot). Resolved "
-    "through livingproof-robot's load_robot; mock is built in. An empty value is unset, so "
-    "trial.robot applies. When a robot runs, run.json records its name in provenance.robot.",
+    "through livingproof-robot's load_robot; mock is built in. Stripped; an empty or "
+    "whitespace-only value is unset, so the environment variable, then trial.robot, applies. "
+    "When a robot runs, run.json records its name in provenance.robot.",
 )
 @click.option(
     "--robot-timeout",
@@ -199,7 +202,8 @@ def verify():
     metavar="NAME",
     help="Simulator to run the trial in, by installed name or id@version (overrides trial.sim). "
     "Resolved through livingproof-sim's load_sim; mock is built in. Optional with no default; "
-    "an empty value is unset, so trial.sim applies.",
+    "stripped; an empty or whitespace-only value is unset, so the environment variable, then "
+    "trial.sim, applies.",
 )
 @click.option(
     "--media/--no-media",
@@ -263,8 +267,8 @@ def run_command(
             config_path,
             output_dir,
             evaluators=list(evaluators) or None,
-            robot=robot,
-            sim=sim,
+            robot=provenance_value(robot, os.environ.get(ENV_PREFIX + "ROBOT")),
+            sim=provenance_value(sim, os.environ.get(ENV_PREFIX + "SIM")),
             robot_timeout_s=robot_timeout_s,
             media=media,
             scenario=scenario,

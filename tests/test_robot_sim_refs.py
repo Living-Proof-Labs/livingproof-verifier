@@ -452,3 +452,134 @@ def test_unknown_provider_in_config_fails_with_exit_1(tmp_path, monkeypatch):
     assert res_sim.exit_code == 1
     assert "Unknown simulator 'nope'" in res_sim.stderr
     assert not ws_sim["out"].exists()
+
+
+def test_robot_dist_fallback_and_robot_exclusion(tmp_path, monkeypatch):
+    pkg = tmp_path / "g1-no-json"
+    dist = pkg / "livingproof_unitree_g1-5.0.2.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: livingproof-unitree-g1\nVersion: 5.0.2\n",
+        encoding="utf-8",
+    )
+    (dist / "entry_points.txt").write_text(
+        "[livingproof.robots]\ng1 = lpl_fake_fallback:make_robot\n",
+        encoding="utf-8",
+    )
+    (pkg / "lpl_fake_fallback.py").write_text(
+        textwrap.dedent(
+            """\
+            from livingproof_robot import RobotCapability, RobotObservation
+
+            class FallbackRobot:
+                def capabilities(self):
+                    return [RobotCapability(name="g1", version="1.0")]
+                def apply(self, inputs):
+                    pass
+                def observe(self):
+                    return RobotObservation(time_s=0.0, values={})
+
+            def make_robot():
+                return FallbackRobot()
+            """
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(pkg))
+
+    ws = _setup_workspace(tmp_path / "ok", monkeypatch, robot="unitree-g1@5.0.2")
+    outcome = run_verification(ws["config"], ws["out"])
+    assert outcome.verdict == "PASS"
+    assert outcome.result["provenance"]["robot"] == {"name": "g1"}
+
+    # "robot" must not fall back to the core "livingproof-robot" contract distribution.
+    core_ws = _setup_workspace(tmp_path / "core", monkeypatch, robot="robot@1.0.0")
+    with pytest.raises(VerificationExecutionError, match="Unknown robot 'robot'"):
+        run_verification(core_ws["config"], core_ws["out"])
+
+
+def test_duplicate_robot_profile_id_fails_with_ambiguity(tmp_path, monkeypatch):
+    _register_fake_g1(tmp_path / "g1-a", monkeypatch, version="5.0.1")
+    pkg_b = tmp_path / "g1-b"
+    dist_b = pkg_b / "other_unitree_g1-5.0.1.dist-info"
+    dist_b.mkdir(parents=True)
+    (dist_b / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: other-unitree-g1\nVersion: 5.0.1\n",
+        encoding="utf-8",
+    )
+    (dist_b / "entry_points.txt").write_text(
+        "[livingproof.robots]\ng1-alt = lpl_g1_alt:make_robot\n",
+        encoding="utf-8",
+    )
+    data_dir = pkg_b / "other_unitree_g1-5.0.1.data" / "data"
+    data_dir.mkdir(parents=True)
+    (data_dir / "robot.json").write_text(json.dumps({"id": "unitree-g1"}), encoding="utf-8")
+    (dist_b / "RECORD").write_text(
+        "other_unitree_g1-5.0.1.data/data/robot.json,sha256=dummy,1\n",
+        encoding="utf-8",
+    )
+    (pkg_b / "lpl_g1_alt.py").write_text("def make_robot():\n    raise AssertionError\n")
+    monkeypatch.syspath_prepend(str(pkg_b))
+    monkeypatch.setenv("FAIL_ON_IMPORT", "1")
+
+    ws = _setup_workspace(tmp_path / "dup", monkeypatch, robot="unitree-g1@5.0.1")
+    with pytest.raises(VerificationExecutionError, match="multiple distributions provide robot"):
+        run_verification(ws["config"], ws["out"])
+    assert not ws["out"].exists()
+
+
+def test_cli_sim_mismatch_bare_profile_and_empty_flag_env_fallback(tmp_path, monkeypatch):
+    _register_spy_providers(tmp_path / "spy", monkeypatch)
+    _register_fake_g1(tmp_path / "g1-pkg", monkeypatch, version="5.0.1")
+
+    ws = _setup_workspace(tmp_path / "ws", monkeypatch)
+    bad_sim = _runner().invoke(
+        verify,
+        [
+            "run",
+            "--config",
+            str(ws["config"]),
+            "--output",
+            str(tmp_path / "bad-sim-out"),
+            "--sim",
+            "mock@0.0.0",
+        ],
+    )
+    assert bad_sim.exit_code == 1
+    assert "not 0.0.0" in bad_sim.stderr
+    assert not (tmp_path / "bad-sim-out").exists()
+
+    bare_g1_out = tmp_path / "g1-out"
+    bare_g1 = _runner().invoke(
+        verify,
+        [
+            "run",
+            "--config",
+            str(ws["config"]),
+            "--output",
+            str(bare_g1_out),
+            "--robot",
+            "unitree-g1",
+        ],
+    )
+    assert bare_g1.exit_code == 0, bare_g1.output + bare_g1.stderr
+    (g1_run,) = bare_g1_out.glob("runs/*/run.json")
+    assert json.loads(g1_run.read_text(encoding="utf-8"))["provenance"]["robot"] == {"name": "g1"}
+
+    fallback_out = tmp_path / "fallback-out"
+    fallback = _runner().invoke(
+        verify,
+        [
+            "run",
+            "--config",
+            str(ws["config"]),
+            "--output",
+            str(fallback_out),
+            "--robot",
+            "",
+        ],
+        env={"LIVINGPROOF_VERIFIER_ROBOT": "spy"},
+    )
+    assert fallback.exit_code == 0, fallback.output + fallback.stderr
+    (spy_run,) = fallback_out.glob("runs/*/run.json")
+    assert json.loads(spy_run.read_text(encoding="utf-8"))["provenance"]["robot"] == {"name": "spy"}
