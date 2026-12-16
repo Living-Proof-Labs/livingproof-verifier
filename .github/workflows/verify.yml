@@ -285,7 +285,7 @@ jobs:
           PYTHON
       - name: Run verify-action on minimal mock config
         id: verify
-        uses: Living-Proof-Labs/verify-action@ef5aa28034e168c8ef4370121ab2873b8a65995c # v1.6.0
+        uses: Living-Proof-Labs/verify-action@050d955361b878045b23816facc35c4747674a2d # v1.7.0
         with:
           config: minimal-config.json
           output: config-results
