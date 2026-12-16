@@ -3,8 +3,8 @@
   "trial": {
     "name": "local-fixture-trial",
     "world": {
-      "id": "local-fixture-world",
-      "version": "1.0.0"
+      "id": "hallway-open",
+      "version": "0.2.0"
     }
   },
   "provenance": {
