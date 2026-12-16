@@ -598,11 +598,11 @@ jobs:
           assert manifest["world"] == expected.world, (manifest["world"], expected.world)
 
           eval_dir = run_json.parent / "evaluators" / "livingproof-scenario"
-          thresholds_path = eval_dir / "output" / "thresholds.json"
-          if not thresholds_path.is_file():
-              thresholds_path = eval_dir / "thresholds.json"
-          assert thresholds_path.is_file(), list(eval_dir.rglob("*"))
+          assert (eval_dir / "g1-walk-hallway-profiles.json").is_file(), list(eval_dir.rglob("*"))
+          thresholds_path = next(eval_dir.rglob("thresholds.json"), None)
+          assert thresholds_path is not None and thresholds_path.is_file(), list(eval_dir.rglob("*"))
           thresholds_doc = json.loads(thresholds_path.read_text(encoding="utf-8"))
+          assert not thresholds_doc.get("missing"), thresholds_doc
           for key in ("time_limit", "lateral_limit", "fall_height"):
               entry = thresholds_doc["limits"][key]
               val = entry["value"] if isinstance(entry, dict) else entry
