@@ -25,10 +25,12 @@ variable (shown next to it). A flag beats its environment variable.
 LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
-With --sim NAME the simulator is set up with the trial name, the config's optional
+With --sim NAME (or trial.sim "<id>@<version>" in the config) the simulator is set up with the trial name, the config's optional
 trial.world, the robot name and, unless --no-media, media_dir (trial.media_dir or a
 fresh directory, whose new video files are recorded in the run); the robot is driven; the simulator runs; and it is
-always stopped. trial.world {"id", "version"} is passed unchanged. trial.world
+always stopped. trial.robot and trial.sim in the config name "<id>@<version>" (for
+example "mock@4.0.9" or "unitree-g1@5.0.10"), checked against the installed package
+version; a mismatch or missing version is exit 1 and writes no run folder. trial.world {"id", "version"} is passed unchanged. trial.world
 {"document": path} is read (the path is relative to the config file, like the other
 configured paths) and passed as {"spec", "sha256"} of that file's bytes. id and
 version are included only when the configuration names them, and then they must match
@@ -51,7 +53,7 @@ config's provenance block, or else are null. Values are stripped, and an empty o
 whitespace-only value at any level is unset, so the next level applies.
 
 \b
-With --robot and --sim, trial.duration_s (a number, 0 < s <= 600) and the optional
+With a robot and a simulator (--robot/--sim or trial.robot/trial.sim), trial.duration_s (a number, 0 < s <= 600) and the optional
 trial.command (a JSON object) close the control loop when the simulator has
 run_with_robot and the robot has model() and control(): the simulator is given the
 robot and calls its control() every control period. Otherwise nothing changes.
@@ -98,8 +100,10 @@ Exit codes:
      either, except for a simulator trial that started and failed (its trial is
      recorded as ERROR, see above). This
      includes an unknown --robot or --sim name (the message lists the installed
-     ones), an invalid trial.world (including a missing world document, or an id
-     or version that does not match that document), an invalid trial.duration_s
+     ones), a malformed, unknown, or version-mismatched robot or simulator
+     reference (from trial.robot, trial.sim, --robot, or --sim), an invalid
+     trial.world (including a missing world document, or an id or version that
+     does not match that document), an invalid trial.duration_s
      or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a robot call that raises
      SystemExit or exceeds --robot-timeout, a robot whose control() raises (the
      message names the robot and the tick), and a simulator whose setup, run or
@@ -173,9 +177,10 @@ def verify():
     envvar=ENV_PREFIX + "ROBOT",
     show_envvar=True,
     metavar="NAME",
-    help="Robot to drive, by installed name. Resolved through livingproof-robot's "
-    "load_robot; mock is built in. An empty value drives no robot. When a robot runs, "
-    "run.json records its name in provenance.robot.",
+    help="Robot to drive, by installed name or id@version (overrides trial.robot). Resolved "
+    "through livingproof-robot's load_robot; mock is built in. Stripped; an empty or "
+    "whitespace-only value is unset, so the environment variable, then trial.robot, applies. "
+    "When a robot runs, run.json records its name in provenance.robot.",
 )
 @click.option(
     "--robot-timeout",
@@ -195,9 +200,10 @@ def verify():
     envvar=ENV_PREFIX + "SIM",
     show_envvar=True,
     metavar="NAME",
-    help="Simulator to run the trial in, by installed name. Resolved through "
-    "livingproof-sim's load_sim; mock is built in. Optional with no default; an empty "
-    "value runs no simulator.",
+    help="Simulator to run the trial in, by installed name or id@version (overrides trial.sim). "
+    "Resolved through livingproof-sim's load_sim; mock is built in. Optional with no default; "
+    "stripped; an empty or whitespace-only value is unset, so the environment variable, then "
+    "trial.sim, applies.",
 )
 @click.option(
     "--media/--no-media",
@@ -261,8 +267,8 @@ def run_command(
             config_path,
             output_dir,
             evaluators=list(evaluators) or None,
-            robot=robot,
-            sim=sim,
+            robot=provenance_value(robot, os.environ.get(ENV_PREFIX + "ROBOT")),
+            sim=provenance_value(sim, os.environ.get(ENV_PREFIX + "SIM")),
             robot_timeout_s=robot_timeout_s,
             media=media,
             scenario=scenario,

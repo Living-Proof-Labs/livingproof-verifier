@@ -218,10 +218,125 @@ jobs:
             --artifact-prefix verifier-bounded-results \
             --case pass=PASS \
             --summary "$GITHUB_STEP_SUMMARY" system-test-results
+  system-test-config:
+    name: system-test (verify-action with config robot and sim)
+    needs: [package-candidate]
+    if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Download candidate distribution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate-dist
+      - name: Install candidate verifier with livingproof and fixture evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv venv --python 3.12 .venv-system-config
+          gh release download v17.0.15 --repo Living-Proof-Labs/livingproof \
+            --pattern livingproof-17.0.15-py3-none-any.whl \
+            --pattern SHA256SUMS \
+            --dir livingproof-dist
+          (cd livingproof-dist && sha256sum -c --ignore-missing SHA256SUMS)
+          wheel=(candidate-dist/livingproof_verifier-*.whl)
+          test -f "${wheel[0]}"
+          uv pip install --python .venv-system-config/bin/python \
+            livingproof-dist/livingproof-17.0.15-py3-none-any.whl "${wheel[0]}" ./tests/fixtures/evaluator
+          echo "$PWD/.venv-system-config/bin" >> "$GITHUB_PATH"
+      - name: Write minimal mock config and mismatch config
+        run: |
+          .venv-system-config/bin/python - <<'PYTHON'
+          import json
+          from importlib.metadata import version
+          from pathlib import Path
+
+          robot_ver = version("livingproof-robot")
+          sim_ver = version("livingproof-sim")
+          minimal = {
+              "format": "livingproof-verifier-config/2.0.0",
+              "trial": {
+                  "name": "minimal-mock-config",
+                  "robot": f"mock@{robot_ver}",
+                  "sim": f"mock@{sim_ver}",
+              },
+              "evaluators": [
+                  {"descriptor": "fixtures/local/evaluator.json"},
+              ],
+          }
+          Path("minimal-config.json").write_text(
+              json.dumps(minimal, indent=2) + "\n", encoding="utf-8"
+          )
+          mismatch = {
+              **minimal,
+              "trial": {**minimal["trial"], "robot": "mock@0.0.0"},
+          }
+          Path("mismatch-config.json").write_text(
+              json.dumps(mismatch, indent=2) + "\n", encoding="utf-8"
+          )
+          PYTHON
+      - name: Run verify-action on minimal mock config
+        id: verify
+        uses: Living-Proof-Labs/verify-action@ef5aa28034e168c8ef4370121ab2873b8a65995c # v1.6.0
+        with:
+          config: minimal-config.json
+          output: config-results
+      - name: Verify recorded provenance, observations, and mismatch refusal
+        env:
+          VERDICT: ${{ steps.verify.outputs.verdict }}
+          RUN_JSON: ${{ steps.verify.outputs.run_json }}
+        run: |
+          test "$VERDICT" = "PASS"
+          .venv-system-config/bin/python tools/check_system_sim.py \
+            --simulator mock --summary "$GITHUB_STEP_SUMMARY" config-results
+          .venv-system-config/bin/python - <<'PYTHON'
+          import json
+          import os
+          import subprocess
+          from importlib.metadata import version
+          from pathlib import Path
+
+          run_json = Path(os.environ["RUN_JSON"])
+          doc = json.loads(run_json.read_text(encoding="utf-8"))
+          assert doc["verdict"] == "PASS"
+          assert doc["provenance"]["robot"] == {"name": "mock"}
+          assert doc["provenance"]["simulator"]["name"] == "mock"
+          assert doc["provenance"]["simulator"]["version"] == version("livingproof-sim")
+          assert "world" not in doc
+          subprocess.run(
+              [".venv-system-config/bin/livingproof-results", "verify", str(run_json.parent)],
+              check=True,
+          )
+          mismatch = subprocess.run(
+              [
+                  ".venv-system-config/bin/livingproof",
+                  "verifier",
+                  "run",
+                  "--config",
+                  "mismatch-config.json",
+                  "--output",
+                  "mismatch-results",
+              ],
+              capture_output=True,
+              text=True,
+              check=False,
+          )
+          assert mismatch.returncode == 1, mismatch.stdout + mismatch.stderr
+          assert "not 0.0.0" in mismatch.stderr
+          assert not Path("mismatch-results").exists()
+          PYTHON
   verification-gate:
     name: Repository verification gate
     if: always()
-    needs: [verify, manual, release-candidate, system-test-mock, system-test-sim-evidence, system-test-bounded, system-test-bounded-evidence]
+    needs: [verify, manual, release-candidate, system-test-mock, system-test-sim-evidence, system-test-bounded, system-test-bounded-evidence, system-test-config]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
@@ -230,5 +345,5 @@ jobs:
         uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.15
         with:
           needs: ${{ toJSON(needs) }}
-          required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence,system-test-bounded,system-test-bounded-evidence
+          required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence,system-test-bounded,system-test-bounded-evidence,system-test-config
           allowed-skips: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'

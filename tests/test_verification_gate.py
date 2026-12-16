@@ -28,6 +28,7 @@ SYSTEM_TEST_JOBS = [
     "system-test-sim-evidence",
     "system-test-bounded",
     "system-test-bounded-evidence",
+    "system-test-config",
 ]
 GATE_JOBS = ["verify", "manual", "release-candidate", *SYSTEM_TEST_JOBS]
 GATE_ACTION = "Living-Proof-Labs/release-action/.github/actions/verification-gate"
