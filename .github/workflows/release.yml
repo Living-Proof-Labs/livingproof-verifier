@@ -79,7 +79,7 @@ jobs:
         working-directory: dist
         run: sha256sum --strict -c SHA256SUMS
       - name: Attach assets and publish draft release
-        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@8084b8c67004b020e63d3912f620c45c87e88d69 # v10.0.28
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@885b9b43bc5653c63bf11eece7ec910a35680ed8 # v10.0.31
         with:
           asset-policy: strict
           tag: ${{ needs.release.outputs.git-tag }}
@@ -129,7 +129,7 @@ jobs:
           ref: ${{ needs.release.outputs.git-tag }}
           persist-credentials: false
       - id: build
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@28e3b26caf4690e05a90e909455437ac64a7778e # v2.4.2
         with:
           mode: release
           version: ${{ needs.release.outputs.version }}
@@ -213,7 +213,7 @@ jobs:
           tar -xf "${{ steps.pages-id-first.outcome == 'success' && steps.pages-id-first.outputs.download-path || steps.pages-id-retry.outputs.download-path }}/${{ needs.build-manual.outputs.artifact-name }}/artifact.tar" -C "${{ runner.temp }}/release-manual"
           test -f "${{ runner.temp }}/release-manual/index.html"
       - name: Assemble open PR previews
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@28e3b26caf4690e05a90e909455437ac64a7778e # v2.4.2
         with:
           main-dir: ${{ runner.temp }}/release-manual
           preview-workflow: verify.yml
