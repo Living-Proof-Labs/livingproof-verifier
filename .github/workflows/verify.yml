@@ -1087,6 +1087,7 @@ jobs:
   system-test-world-catalog:
     name: System test — installed world catalog
     needs: [package-candidate]
+    if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -1125,6 +1126,9 @@ jobs:
         with:
           name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/candidate-dist
+
+      - name: Verify candidate wheel checksums
+        run: cd "${{ runner.temp }}/candidate-dist" && sha256sum -c SHA256SUMS
 
       - name: Load pinned runtime image
         id: load
@@ -1177,18 +1181,13 @@ jobs:
           mkdir -p "$inputs"
           python3 tools/stage_system_test_inputs.py \
             --world tests/fixtures/scenario/hallway-open.json \
-            --output "$inputs" || true
+            "$inputs"
           cp tests/fixtures/scenario/hallway-open.json "$inputs/hallway-open.json"
           python3 - "$inputs" <<'PY'
-          import importlib.util, json, sys
+          import json, sys
           from pathlib import Path
 
           inputs = Path(sys.argv[1])
-          if not (inputs / "mock-evaluator-pass.json").is_file():
-              spec = importlib.util.spec_from_file_location("stage", "tools/stage_system_test_inputs.py")
-              mod = importlib.util.module_from_spec(spec)
-              spec.loader.exec_module(mod)
-              mod.stage(Path("tests/fixtures/scenario/hallway-open.json"), inputs)
 
           def write_cfg(name: str, trial: dict) -> None:
               (inputs / name).write_text(
@@ -1221,7 +1220,7 @@ jobs:
           write_cfg(
               "pkg-config.json",
               {
-                  "name": "hallway-g1-doc",
+                  "name": "hallway-g1-pkg",
                   "configuration": "playground",
                   "scenario": "walk-hallway@0.2.0",
                   "duration_s": 1.0,
@@ -1336,7 +1335,8 @@ jobs:
 
           check_refusal() {
             local cfg="$1" needle="$2"
-            local out="${{ runner.temp }}/refusal-${RANDOM}"
+            local out="${{ runner.temp }}/refusal-$(basename "$cfg" .json)"
+            rm -rf "$out"
             set +e
             output=$(livingproof verifier run --config "$cfg" --output "$out" --robot mock --sim mock 2>&1)
             rc=$?

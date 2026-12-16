@@ -152,10 +152,10 @@ class RemovedConfigKeyError(VerificationExecutionError):
 class WorldDocumentError(VerificationExecutionError):
     """Raised when the configured world document does not name itself.
 
-    ``key`` is the configuration key that names the document (``trial.world.document``), and
-    ``field`` is the document field that is missing, not a string or empty: ``id`` or
-    ``content_version``. ``run.json`` names the world from these two, so a document without
-    both is refused before anything runs or is written.
+    ``key`` is the configuration key that names the world (``trial.world`` or
+    ``trial.world.document``), and ``field`` is the document field that is missing, not a
+    string or empty: ``id`` or ``content_version``. ``run.json`` names the world from these
+    two, so a document without both is refused before anything runs or is written.
     """
 
     def __init__(self, key: str, field: str, message: str) -> None:

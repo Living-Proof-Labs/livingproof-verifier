@@ -23,6 +23,7 @@ from livingproof_verifier.cli import verify
 from livingproof_verifier.runner import (
     CONFIG_FORMAT,
     VerificationExecutionError,
+    WorldDocumentError,
     run_verification,
 )
 
@@ -70,9 +71,7 @@ def _install_synthetic_worlds(
     """Install a synthetic ``livingproof_worlds`` package under ``tmp_path``."""
     pkg = tmp_path / f"worlds_pkg_{abs(hash(str(entries)))}"
     pkg.mkdir(parents=True, exist_ok=True)
-    serialized: dict[str, Any] = {f"{wid}\0{ver}": val for (wid, ver), val in entries.items()}
     avail = sorted(entries) if available is None else available
-    data_file = pkg / "_catalog.json"
     # Store bytes via base64/latin1-free repr so arbitrary invalid-UTF-8 bytes also work.
     lines = [
         "import base64",
@@ -121,7 +120,6 @@ def _install_synthetic_worlds(
             ]
         )
     (pkg / "livingproof_worlds.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    del serialized, data_file
     monkeypatch.syspath_prepend(str(pkg))
     monkeypatch.delitem(sys.modules, "livingproof_worlds", raising=False)
     importlib.invalidate_caches()
@@ -351,14 +349,14 @@ def test_closed_loop_boundary_check_runs_without_world_document(tmp_path, monkey
 
 
 @pytest.mark.parametrize(
-    ("step", "exit_place", "expected_end"),
+    ("step", "expected_end"),
     [
-        ((1.0, 0.0), "exit", "mission-done"),
-        ((0.0, 0.25), "exit", "left-world"),
+        ((1.0, 0.0), "mission-done"),
+        ((0.0, 0.25), "left-world"),
     ],
 )
 def test_closed_loop_crossing_from_catalog_world_ends_trial(
-    tmp_path, monkeypatch, step, exit_place, expected_end
+    tmp_path, monkeypatch, step, expected_end
 ):
     _install_synthetic_worlds(tmp_path, monkeypatch, {("hallway-open", "0.2.0"): HALLWAY_BYTES})
     work = tmp_path / f"work_{expected_end}"
@@ -440,7 +438,6 @@ def test_closed_loop_crossing_from_catalog_world_ends_trial(
     run_dir, run_doc = _one_run(work / "out")
     assert _boundary_check_for(run_dir, run_doc) == {"status": "checked", "reason": None}
     assert _recorded_trial_for(run_dir, run_doc)["end"] == expected_end
-    assert exit_place == "exit"
 
 
 def test_unbounded_catalog_world_stays_undeclared_no_boundaries(tmp_path, monkeypatch):
@@ -721,6 +718,41 @@ def test_corrupt_or_mismatched_catalog_bytes_fail_before_sim(
     assert "trial.world" in str(exc_info.value)
     assert match in str(exc_info.value)
     assert sim_calls == []
+    assert not out_dir.exists()
+
+
+@pytest.mark.parametrize("field", ["id", "content_version"])
+@pytest.mark.parametrize("bad_value", [None, ""])
+def test_catalog_world_missing_self_identity_raises_world_document_error(
+    tmp_path, monkeypatch, field, bad_value
+):
+    doc = copy.deepcopy(HALLWAY_DOC)
+    if bad_value is None:
+        doc.pop(field, None)
+    else:
+        doc[field] = bad_value
+    _install_synthetic_worlds(
+        tmp_path,
+        monkeypatch,
+        {("hallway-open", "0.2.0"): json.dumps(doc).encode("utf-8")},
+    )
+    work = tmp_path / f"work_{field}_{bad_value}"
+    work.mkdir()
+    desc = _write_evaluator(work, monkeypatch)
+    cfg = _write_config(
+        work,
+        desc,
+        {
+            "name": "missing-identity",
+            "duration_s": 0.2,
+            "world": {"id": "hallway-open", "version": "0.2.0"},
+        },
+    )
+    out_dir = work / "out"
+    with pytest.raises(WorldDocumentError) as exc_info:
+        run_verification(cfg, out_dir, robot="mock", sim="mock")
+    assert exc_info.value.key == "trial.world"
+    assert exc_info.value.field == field
     assert not out_dir.exists()
 
 

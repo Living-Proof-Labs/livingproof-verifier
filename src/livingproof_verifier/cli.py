@@ -123,8 +123,8 @@ Exit codes:
      ones), a malformed, unknown, or version-mismatched robot or simulator
      reference (from trial.robot, trial.sim, --robot, or --sim), a missing or
      unknown trial.configuration or missing bundled robot profiles, an invalid
-     trial.world (including a missing world document, or an id or version that
-     does not match that document), an invalid trial.duration_s
+     trial.world (including a missing world document, an unknown world id or version,
+     or an id or version that does not match that document), an invalid trial.duration_s
      or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a robot call that raises
      SystemExit or exceeds --robot-timeout, a robot whose control() raises (the
      message names the robot and the tick), and a simulator whose setup, run or
