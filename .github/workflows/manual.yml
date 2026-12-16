@@ -3,10 +3,13 @@ name: Repository manual
 # Called by verify.yml, so the manual builds on every pull request and merge-queue run.
 on:
   workflow_call:
+  pull_request:
+    types: [closed]
 permissions:
   contents: read
 jobs:
   manual:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -14,6 +17,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@c7b79cc828e2a4745c448ab765589e02f8d8a821 # v2.1.1
+      - uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@359a132a85c9d55ecf8941f030a35988b206d665 # v2.3.0
         with:
           mode: preview
