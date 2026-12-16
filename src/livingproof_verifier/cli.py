@@ -40,12 +40,15 @@ trial.world, the robot name and, unless --no-media, media_dir (trial.media_dir o
 fresh directory, whose new video files are recorded in the run); the robot is driven; the simulator runs; and it is
 always stopped. trial.robot and trial.sim in the config name "<id>@<version>" (for
 example "mock@4.0.9" or "unitree-g1@5.0.10"), checked against the installed package
-version; a mismatch or missing version is exit 1 and writes no run folder. trial.world {"id", "version"} is passed unchanged. trial.world
-{"document": path} is read (the path is relative to the config file, like the other
-configured paths) and passed as {"spec", "sha256"} of that file's bytes. id and
-version are included only when the configuration names them, and then they must match
-the document's id and content_version; a mismatch is exit 1 and no run folder is
-written. The verifier does not look up or download a world. The same value is passed
+version; a mismatch or missing version is exit 1 and writes no run folder. trial.world
+{"id", "version"} without "document" is resolved from the installed livingproof-worlds
+package when present and passed as {"spec", "sha256", "id", "version"} (an unknown id or
+version is exit 1 before any simulator method runs); when livingproof-worlds is absent it
+passes unchanged. trial.world {"document": path} is read (the path is relative to the
+config file, like the other configured paths) and passed as {"spec", "sha256"} of that
+file's bytes. id and version are included only when the configuration names them, and then
+they must match the document's id and content_version; a mismatch is exit 1 and no run
+folder is written. The verifier does not download a world. The same value is passed
 to every simulator, including mock. Observations are recorded as
 observation/sim-observations.mcap and the run.json gains
 provenance.simulator (name, distribution, version, entry_point).
@@ -71,9 +74,10 @@ A world document that declares boundaries locks the closed loop to that region: 
 base_pose.position is no longer strictly inside it, the verifier ends the trial with
 EndTrial and the trial file's end is mission-done (the scenario's exit edge) or
 left-world (any other edge), instead of time_limit. boundary-check.json (role
-x-boundary-check) records checked, undeclared (a world given only by id and version, or
-a document that declares no boundaries: the verdict is INCONCLUSIVE unless an evaluator
-fails) or not-applicable (no world at all, or an open loop).
+x-boundary-check) records checked, undeclared (a world without a resolved document when
+livingproof-worlds is absent, or a document that declares no boundaries: the verdict is
+INCONCLUSIVE unless an evaluator fails) or not-applicable (no world at all, or an open
+loop).
 The recorded manifest's trial.outcome is PASS for a completed or ended loop and ERROR
 for an execution error. An open-loop simulator trial (no closed loop) is PASS when run()
 returns. trial.outcome is how the trial executed, not the grade: the run.json verdict
@@ -86,16 +90,17 @@ folder is still written: verdict INCONCLUSIVE, trial.outcome ERROR, and stop.jso
 \b
 With a scenario (--scenario, or trial.scenario in the config), the verifier resolves its
 limits before any robot or simulator starts, from the installed spec for that scenario
-revision, the trial.world document (trial.world.document is required) and the robot and
-configuration profiles (from the installed robot package named by trial.robot and
-trial.configuration, or from explicit trial.robot_profile and trial.configuration_profile
-files).
+revision, the trial.world document (from trial.world.document or installed
+livingproof-worlds) and the robot and configuration profiles (from the installed robot
+package named by trial.robot and trial.configuration, or from explicit trial.robot_profile
+and trial.configuration_profile files).
 The recorded evidence manifest gains scenario, parameters (every resolved input, limit and
 precondition) and the world's id, version and sha256. trial.duration_s defaults to the
 spec's time limit and trial.command to its command (for a constant velocity,
 {"velocity_command": [forward, sideways, turn rate]}); a value in the config wins. An
-unknown scenario or revision, a missing or mismatched document, a missing configuration name
-or robot package, or an input the spec cannot resolve is exit 1 and nothing is written.
+unknown scenario or revision, a missing or mismatched document, an unknown world id or
+version, a missing configuration name or robot package, or an input the spec cannot
+resolve is exit 1 and nothing is written.
 Explicit profile paths continue to work; the verifier does not download a spec, world or
 profile.
 
@@ -118,8 +123,8 @@ Exit codes:
      ones), a malformed, unknown, or version-mismatched robot or simulator
      reference (from trial.robot, trial.sim, --robot, or --sim), a missing or
      unknown trial.configuration or missing bundled robot profiles, an invalid
-     trial.world (including a missing world document, or an id or version that
-     does not match that document), an invalid trial.duration_s
+     trial.world (including a missing world document, an unknown world id or version,
+     or an id or version that does not match that document), an invalid trial.duration_s
      or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a robot call that raises
      SystemExit or exceeds --robot-timeout, a robot whose control() raises (the
      message names the robot and the tick), and a simulator whose setup, run or
