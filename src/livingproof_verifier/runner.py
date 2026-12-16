@@ -17,8 +17,10 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.metadata import Distribution, EntryPoint, entry_points
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
 import click
@@ -463,11 +465,148 @@ def _check_trial_name(trial_name: str) -> None:
         raise VerificationExecutionError(f"Cannot record trial {trial_name!r}: {exc}") from exc
 
 
+_PROVIDER_NAME = re.compile(r"[a-z][a-z0-9-]*")
+_PROVIDER_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+ROBOT_ENTRY_POINT_GROUP = "livingproof.robots"
+
+
+def _canonical_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _parse_provider_ref(raw: str, *, source: str, require_version: bool) -> tuple[str, str | None]:
+    """Split ``raw`` into ``(id, expected_version)``; config refs require ``<id>@<version>``."""
+    if "@" in raw:
+        provider_id, version = raw.split("@", 1)
+        if (
+            _PROVIDER_NAME.fullmatch(provider_id) is None
+            or _PROVIDER_VERSION.fullmatch(version) is None
+        ):
+            raise VerificationExecutionError(
+                f"{source} {raw!r} must look like <id>@<version>, such as mock@1.0.0."
+            )
+        return provider_id, version
+    if require_version:
+        raise VerificationExecutionError(
+            f"{source} {raw!r} must look like <id>@<version>, such as mock@1.0.0."
+        )
+    return raw, None
+
+
+def _robot_profile_id(dist: Distribution) -> str | None:
+    """Read a robot package's bundled ``robot.json`` id without importing its modules."""
+    files = dist.files or ()
+    candidates = sorted(
+        (f for f in files if f.name == "robot.json"),
+        key=lambda f: (len(f.parts), f.as_posix()),
+    )
+    for rel in candidates:
+        try:
+            path = Path(str(dist.locate_file(rel)))
+            if path.is_file():
+                doc = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(doc, dict) and isinstance(doc.get("id"), str) and doc["id"]:
+                    return doc["id"]
+        except (OSError, ValueError):
+            continue
+    try:
+        direct_raw = dist.read_text("direct_url.json")
+    except OSError:
+        direct_raw = None
+    if direct_raw:
+        try:
+            direct = json.loads(direct_raw)
+            url = direct.get("url") if isinstance(direct, dict) else None
+            if isinstance(url, str) and url.startswith("file://"):
+                root = Path(unquote(urlsplit(url).path))
+                candidate = root / "robot.json"
+                if candidate.is_file():
+                    doc = json.loads(candidate.read_text(encoding="utf-8"))
+                    if isinstance(doc, dict) and isinstance(doc.get("id"), str) and doc["id"]:
+                        return doc["id"]
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _robot_entry_point(robot_id: str) -> EntryPoint | None:
+    """Find the installed ``livingproof.robots`` entry point for ``robot_id`` without importing."""
+    entries = [
+        entry
+        for entry in entry_points(group=ROBOT_ENTRY_POINT_GROUP)
+        if _PROVIDER_NAME.fullmatch(entry.name) is not None
+    ]
+    exact = [entry for entry in entries if entry.name == robot_id]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return None
+    by_profile = [
+        entry
+        for entry in entries
+        if entry.dist is not None and _robot_profile_id(entry.dist) == robot_id
+    ]
+    if len(by_profile) == 1:
+        return by_profile[0]
+    if len(by_profile) > 1:
+        details = ", ".join(
+            sorted(
+                f"{entry.dist.name} ({entry.value})"
+                for entry in by_profile
+                if entry.dist is not None
+            )
+        )
+        raise VerificationExecutionError(
+            f"Cannot resolve robot {robot_id!r}: multiple distributions provide robot "
+            f"{robot_id!r}: {details}."
+        )
+    if robot_id != "robot":
+        target_dist = f"livingproof-{robot_id}"
+        by_dist = [
+            entry
+            for entry in entries
+            if entry.dist is not None
+            and _canonical_dist_name(entry.dist.name) == target_dist
+            and _robot_profile_id(entry.dist) is None
+        ]
+        if len(by_dist) == 1:
+            return by_dist[0]
+    return None
+
+
 def _resolve_robot(name: str) -> Robot:
     try:
         return load_robot(name)
     except RobotResolutionError as exc:
         raise VerificationExecutionError(f"Cannot resolve robot {name!r}: {exc}") from exc
+
+
+def _resolve_robot_ref(ref: str, *, source: str, require_version: bool) -> tuple[Robot, str]:
+    """Resolve a robot reference (``<id>@<version>`` or ``<id>``) and verify installed version."""
+    robot_id, expected_version = _parse_provider_ref(
+        ref, source=source, require_version=require_version
+    )
+    entry = _robot_entry_point(robot_id) if _PROVIDER_NAME.fullmatch(robot_id) else None
+    load_name = entry.name if entry is not None else robot_id
+    if expected_version is not None:
+        if entry is None:
+            _resolve_robot(load_name)
+            raise VerificationExecutionError(
+                f"Cannot resolve robot {robot_id!r}: no installed provider."
+            )
+        dist = entry.dist
+        installed = dist.version if dist is not None else None
+        if dist is None or not installed:
+            raise VerificationExecutionError(
+                f"Cannot resolve robot {robot_id!r}: provider {entry.value!r} has no "
+                "distribution metadata."
+            )
+        if installed != expected_version:
+            raise VerificationExecutionError(
+                f"Robot {robot_id!r} ({dist.name}) is installed at version {installed}, "
+                f"not {expected_version}."
+            )
+    return _resolve_robot(load_name), load_name
 
 
 class _RobotCallFailure(Exception):
@@ -571,6 +710,27 @@ def _resolve_sim(name: str) -> tuple[Simulator, SimInfo]:
         return load_sim(name), describe_sim(name)
     except SimResolutionError as exc:
         raise VerificationExecutionError(f"Cannot resolve simulator {name!r}: {exc}") from exc
+
+
+def _resolve_sim_ref(
+    ref: str, *, source: str, require_version: bool
+) -> tuple[Simulator, SimInfo, str]:
+    """Resolve a simulator reference (``<id>@<version>`` or ``<id>``) and verify version."""
+    sim_id, expected_version = _parse_provider_ref(
+        ref, source=source, require_version=require_version
+    )
+    if expected_version is not None:
+        try:
+            info = describe_sim(sim_id)
+        except SimResolutionError as exc:
+            raise VerificationExecutionError(f"Cannot resolve simulator {sim_id!r}: {exc}") from exc
+        if info.version != expected_version:
+            raise VerificationExecutionError(
+                f"Simulator {sim_id!r} ({info.distribution}) is installed at version "
+                f"{info.version}, not {expected_version}."
+            )
+    resolved_sim, sim_info = _resolve_sim(sim_id)
+    return resolved_sim, sim_info, sim_id
 
 
 # The world document fields that name it: run.json ``world.id`` and ``world.version``.
@@ -1768,12 +1928,16 @@ def run_verification(
     its files, and ``<output>/index.json`` is updated.
 
     ``evaluators``, when given, are descriptor paths that replace the config's evaluators.
-    ``robot``, when a non-empty name, is resolved and driven before anything is written,
-    and what ``observe()`` returns is recorded as one MCAP observation for the trial.
-    The resolved name is recorded as ``provenance.robot``. livingproof-robot has no public
-    helper for the providing distribution, so only the name is written.
-    An empty string selects no robot and records nothing.
-    ``sim``, when a non-empty name, is resolved through livingproof-sim's ``load_sim``.
+    ``robot`` (or the config's ``trial.robot`` as ``<id>@<version>``), when non-empty, is
+    resolved and driven before anything is written, and what ``observe()`` returns is recorded
+    as one MCAP observation for the trial. An empty flag or environment variable is unset, so
+    ``trial.robot`` applies; when neither sets one, no robot runs and nothing is recorded. When
+    a version is given (always required in the config), it must match the installed provider's
+    distribution version; a mismatch is exit 1 before anything runs. The resolved name is
+    recorded as ``provenance.robot``. livingproof-robot has no public helper for the providing
+    distribution, so only the name is written.
+    ``sim`` (or the config's ``trial.sim`` as ``<id>@<version>``), when non-empty, is resolved
+    through livingproof-sim's ``load_sim``, with the same version check when a version is given.
     The trial is then ``setup`` (with the trial name, the world value from ``trial.world``
     and the robot's name), robot drive, ``run`` and, always, ``stop``. A ``trial.world``
     of ``{"id", "version"}`` is passed unchanged. A ``trial.world`` with ``document`` is
@@ -1790,8 +1954,8 @@ def run_verification(
     open-loop ``run`` that returned) and ERROR for an execution error. A completed loop also records ``end`` ``time_limit`` in the trial
     file, because the trial ran for its planned ``duration_s``. Evaluators receive
     the recorded manifest. The configured file is left unchanged.
-    An empty string selects no simulator: the configured manifest is recorded unchanged,
-    and nothing else is.
+    Without ``sim`` or ``trial.sim``, no simulator runs: the configured manifest is recorded
+    unchanged, and nothing else is.
 
     ``scenario`` (or the config's ``trial.scenario``), a reference such as
     ``walk-hallway@0.1.0``, is resolved from the installed scenario spec, the ``trial.world``
@@ -1835,6 +1999,9 @@ def run_verification(
     trial_name = trial.get("name")
     if not isinstance(trial_name, str) or not trial_name:
         raise VerificationExecutionError("Configuration 'trial.name' must be a non-empty string.")
+    for key in ("robot", "sim"):
+        if key in trial and trial[key] is not None and not isinstance(trial[key], str):
+            raise VerificationExecutionError(f"Configuration 'trial.{key}' must be a string.")
 
     if "evidence_manifest" in trial:
         raise RemovedConfigKeyError(
@@ -1888,17 +2055,31 @@ def run_verification(
             "At most one evaluator may grade the robot; found: " + ", ".join(robot_graders)
         )
 
-    # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT, often
-    # as "", and Click does not promise one handling of that value. Drive before
-    # any write; record the observation with the trial once the writer exists.
-    robot_name = robot if robot else None
-    sim_name = sim if sim else None
-    resolved_robot = _resolve_robot(robot_name) if robot_name is not None else None
+    # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT and _SIM,
+    # often as "", so an empty override lets trial.robot / trial.sim from the config apply.
+    robot_ref = robot if robot else trial.get("robot")
+    robot_from_config = not robot and trial.get("robot") is not None
+    sim_ref = sim if sim else trial.get("sim")
+    sim_from_config = not sim and trial.get("sim") is not None
+
+    resolved_robot: Robot | None = None
+    robot_name: str | None = None
+    if robot_ref is not None:
+        resolved_robot, robot_name = _resolve_robot_ref(
+            robot_ref,
+            source="Configuration 'trial.robot'" if robot_from_config else "Robot",
+            require_version=robot_from_config,
+        )
     resolved_sim: Simulator | None = None
     sim_info: SimInfo | None = None
+    sim_name: str | None = None
     setup_config: dict[str, Any] = {}
-    if sim_name is not None:
-        resolved_sim, sim_info = _resolve_sim(sim_name)
+    if sim_ref is not None:
+        resolved_sim, sim_info, sim_name = _resolve_sim_ref(
+            sim_ref,
+            source="Configuration 'trial.sim'" if sim_from_config else "Simulator",
+            require_version=sim_from_config,
+        )
         setup_config = {
             "trial": trial_name,
             "world": (
@@ -1988,7 +2169,8 @@ def run_verification(
                 recorded = _write_observation_mcap(robot_observations, mcap_path)
             except (OSError, ValueError, TypeError) as exc:
                 raise VerificationExecutionError(
-                    f"Cannot record robot {robot!r} observation for trial {trial_name!r}: {exc}"
+                    f"Cannot record robot {robot_name!r} observation for trial {trial_name!r}: "
+                    f"{exc}"
                 ) from exc
             _add(
                 writer,
