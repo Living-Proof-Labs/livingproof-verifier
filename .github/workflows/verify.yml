@@ -110,7 +110,7 @@ jobs:
     name: system-test (verifier candidate)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
     permissions:
       contents: read
       actions: read
@@ -176,7 +176,7 @@ jobs:
     name: system-test (verifier candidate, bounded closed-loop world)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
     permissions:
       contents: read
       actions: read
@@ -355,7 +355,7 @@ jobs:
           path: ${{ runner.temp }}/candidate-dist
       - name: Pull pinned Living Proof image
         id: load-image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
@@ -399,7 +399,7 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
       - name: Put the tested image command first on PATH
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
         with:
           step: setup-shim
           image: ${{ steps.candidate-image.outputs.image }}
@@ -656,7 +656,7 @@ jobs:
           path: ${{ runner.temp }}/candidate-dist
       - name: Pull pinned Living Proof image
         id: load-image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
@@ -700,7 +700,7 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
       - name: Put the tested image command first on PATH
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
         with:
           step: setup-shim
           image: ${{ steps.candidate-image.outputs.image }}
@@ -1009,7 +1009,7 @@ jobs:
           docker rm -f eval-pkgs-parity >/dev/null
           echo "image=$PARITY_IMAGE" >> "$GITHUB_OUTPUT"
       - name: Switch shim to parity image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
         with:
           step: setup-shim
           image: ${{ steps.parity-image.outputs.image }}
