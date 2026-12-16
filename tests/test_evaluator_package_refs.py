@@ -85,7 +85,7 @@ def _descriptor(
 ) -> dict[str, Any]:
     arguments: list[Any] = [
         "--result-out",
-        "{result_file}",
+        "{result}",
         "--eval-id",
         eval_id,
     ]
@@ -530,12 +530,20 @@ def test_package_ref_parity_with_descriptor_path_multi_evaluator(
 
     t_desc = json.loads(
         (
-            out_desc.result_path.parent / "evaluators" / "scenario-checker" / "thresholds.json"
+            out_desc.result_path.parent
+            / "evaluators"
+            / "scenario-checker"
+            / "thresholds"
+            / "thresholds.json"
         ).read_text(encoding="utf-8")
     )
     t_pkg = json.loads(
         (
-            out_pkg.result_path.parent / "evaluators" / "scenario-checker" / "thresholds.json"
+            out_pkg.result_path.parent
+            / "evaluators"
+            / "scenario-checker"
+            / "thresholds"
+            / "thresholds.json"
         ).read_text(encoding="utf-8")
     )
     assert t_desc == t_pkg
