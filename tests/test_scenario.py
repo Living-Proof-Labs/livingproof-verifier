@@ -344,10 +344,10 @@ def test_the_spec_gives_the_trial_its_command_and_time_limit(workspace):
 
 
 def _copies(outcome) -> dict[str, dict]:
-    """The listed scenario spec and world copies, by role, with the run folder they sit in."""
+    """The listed scenario spec, description, and world copies, by role."""
     found = {}
     for item in outcome.result["artifacts"]:
-        if item["role"] in ("x-scenario-spec", "x-world"):
+        if item["role"] in ("x-scenario-spec", "x-scenario-description", "x-world"):
             found[item["role"]] = item
     return found
 
@@ -357,6 +357,15 @@ def _catalog_spec_sha256() -> str:
 
     path = files("livingproof_scenario_parameters").joinpath(
         "scenarios", "walk-hallway", "parameters.json"
+    )
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _catalog_description_sha256() -> str:
+    from importlib.resources import files
+
+    path = files("livingproof_scenario_parameters").joinpath(
+        "scenarios", "walk-hallway", "description.json"
     )
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -371,6 +380,10 @@ def test_the_scenario_spec_and_the_world_are_copied_into_the_run(workspace):
             "scenario/parameters.json",
             _catalog_spec_sha256(),
         ),
+        "x-scenario-description": (
+            "scenario/description.json",
+            _catalog_description_sha256(),
+        ),
         "x-world": (
             "world/world.json",
             hashlib.sha256(world_source.read_bytes()).hexdigest(),
@@ -382,6 +395,7 @@ def test_the_scenario_spec_and_the_world_are_copied_into_the_run(workspace):
         assert copies[role]["sha256"] == digest
         assert copies[role]["producer"] == "verifier"
         assert hashlib.sha256((folder / path).read_bytes()).hexdigest() == digest
+    assert copies["x-scenario-description"]["title"] == "Scenario description"
     assert (folder / expected["x-world"][0]).read_bytes() == world_source.read_bytes()
     verify_run(folder)
     assert_conforms(workspace["out"])
@@ -394,13 +408,24 @@ def test_a_run_without_a_scenario_has_no_scenario_spec_copy(workspace):
 
 def test_a_run_without_a_simulator_still_copies_what_its_scenario_read(workspace):
     outcome = _run(workspace, sim="")
-    assert set(_copies(outcome)) == {"x-scenario-spec", "x-world"}
+    assert set(_copies(outcome)) == {"x-scenario-spec", "x-scenario-description", "x-world"}
     verify_run(outcome.result_path.parent)
 
 
 def test_a_world_document_nothing_read_is_not_copied(workspace):
     outcome = _run(workspace, scenario=None, sim="")
     assert _copies(outcome) == {}
+
+
+def test_a_scenario_without_a_description_file_still_succeeds(workspace, monkeypatch):
+    monkeypatch.setattr("livingproof_verifier.runner.description_bytes", lambda _ref: None)
+    outcome = _run(workspace)
+    copies = _copies(outcome)
+    folder = outcome.result_path.parent
+    assert set(copies) == {"x-scenario-spec", "x-world"}
+    assert not (folder / "scenario" / "description.json").exists()
+    verify_run(folder)
+    assert_conforms(workspace["out"])
 
 
 # --- run.json names the scenario and the world (#89 item 2) ---------------------------------

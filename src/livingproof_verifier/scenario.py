@@ -88,6 +88,16 @@ def spec_bytes(ref: str) -> bytes:
     return _spec_path(ref).read_bytes()
 
 
+def description_bytes(ref: str) -> bytes | None:
+    """The bytes of the scenario description file for ``ref``, or ``None`` if absent."""
+    _spec_path(ref)
+    name = ref.split("@", 1)[0]
+    path = files("livingproof_scenario_parameters").joinpath("scenarios", name, "description.json")
+    if not path.is_file():
+        return None
+    return path.read_bytes()
+
+
 def load_spec(ref: str) -> dict[str, Any]:
     """The scenario parameter file for ``ref``, from the installed package."""
     spec = json.loads(_spec_path(ref).read_bytes())
