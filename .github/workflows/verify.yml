@@ -578,9 +578,11 @@ jobs:
           manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
           assert manifest["scenario"] == "walk-hallway@0.2.0", manifest["scenario"]
 
+          assert manifest["trial"]["outcome"] == "PASS", manifest["trial"]
           (trial_path,) = run_json.parent.glob("evidence-manifest/trials/*/trial.json")
           trial_doc = json.loads(trial_path.read_text(encoding="utf-8"))
-          assert trial_doc["outcome"] == "PASS", trial_doc
+          assert trial_doc["end"] == "time_limit", trial_doc.get("end")
+          assert len(trial_doc["observations"]) > 2, len(trial_doc["observations"])
 
           fixtures = Path(os.environ["FIXTURES"])
           expected = resolve_scenario(
