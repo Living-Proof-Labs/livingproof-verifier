@@ -1557,7 +1557,9 @@ def test_mock_receives_a_configured_world_document_as_spec_and_sha256(workspace,
     }
 
 
-def test_an_id_and_version_world_is_not_looked_up_or_fetched(workspace, tmp_path, monkeypatch):
+def test_an_id_and_version_world_resolves_without_local_or_network_fetch(
+    workspace, tmp_path, monkeypatch
+):
     from livingproof_worlds import load_world, world_sha256
 
     config_dir = Path(workspace["config"]).parent

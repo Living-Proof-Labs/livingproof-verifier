@@ -971,10 +971,11 @@ def test_real_installed_livingproof_worlds_resolves_hallway_open(tmp_path, monke
     )
     plain_out = work / "catalog_plain_out"
     outcome = run_verification(plain_cfg, plain_out, robot="mock", sim="mock")
-    assert outcome.verdict in {"PASS", "INCONCLUSIVE"}
+    assert outcome.verdict == "PASS"
     run_dir, run = _one_run(plain_out)
     assert (run_dir / "world/world.json").read_bytes() == hallway_bytes
     assert run["world"]["sha256"] == hallway_sha256
+    assert _boundary_check_for(run_dir, run) == {"status": "checked", "reason": None}
 
     unknown_cfg = _write_config(
         work,
@@ -1033,3 +1034,5 @@ def test_cli_help_readme_and_docs_mention_installed_world_catalog():
     for text in (help_result.output, readme, docs):
         assert "livingproof-worlds" in text
         assert "document" in text
+        assert "when livingproof-worlds is absent" not in text
+        assert "does not fetch released world documents" not in text

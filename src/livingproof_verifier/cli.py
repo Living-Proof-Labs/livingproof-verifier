@@ -187,7 +187,8 @@ def verify():
     show_envvar=True,
     metavar="ID@REVISION",
     help="Scenario to run, such as walk-hallway@0.1.0 (or the config's trial.scenario). Its "
-    "limits are resolved from the installed scenario spec, the trial.world document, and the "
+    "limits are resolved from the installed scenario spec, the trial.world document (from "
+    "trial.world.document or installed livingproof-worlds), and the "
     "robot and configuration profiles (from trial.robot and trial.configuration, or explicit "
     "trial.robot_profile and trial.configuration_profile files), and recorded in the run's "
     "evidence manifest. They also give trial.duration_s (the time limit) and trial.command "

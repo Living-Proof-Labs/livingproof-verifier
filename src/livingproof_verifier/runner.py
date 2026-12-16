@@ -1322,21 +1322,6 @@ class _ResolvedWorld:
     raw_bytes: bytes | None = None
 
 
-def _trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any] | None:
-    """Return the ``world`` value for ``sim.setup``.
-
-    ``{"document": <path>}`` reads that file (relative to the config file, like the other
-    configured paths) and returns ``{"spec", "sha256"}``, where ``sha256`` is the digest of the
-    bytes that were read and ``spec`` is those bytes parsed as a JSON object; ``id`` and
-    ``version`` are included when named and must match the document. ``{"id", "version"}``
-    without ``document`` reads the world document from the installed ``livingproof-worlds``
-    package and passes ``{"spec", "sha256", "id", "version"}``; an unknown id or version exits
-    1 before any simulator method runs. Nothing here downloads or substitutes a world, and
-    ``trial.worlds_root`` is not consulted.
-    """
-    return _resolve_trial_world(trial, context, base_dir).value
-
-
 def _resolve_trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> _ResolvedWorld:
     """Resolve ``trial.world`` and keep its source path or exact bytes for run recording."""
     if "world" not in trial or trial["world"] is None:
@@ -1496,17 +1481,6 @@ def _load_world_document_with_bytes(
         key="trial.world.document",
     )
     return path, raw, passed
-
-
-def _load_world_document(world: dict[str, Any], context: str, base_dir: Path) -> dict[str, Any]:
-    """Read the configured world file and return ``{spec, sha256}`` for ``sim.setup``.
-
-    ``id`` and ``version`` are copied from the configuration only. They are not filled
-    in from the document. A name that does not match the document is an execution error
-    before the simulator is set up.
-    """
-    _, _, passed = _load_world_document_with_bytes(world, context, base_dir)
-    return passed
 
 
 def _check_duration(duration: Any, what: str) -> None:
