@@ -25,6 +25,16 @@ variable (shown next to it). A flag beats its environment variable.
 LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
+Each entry in the config's evaluators list may reference an installed evaluator
+package as {"package": "<name>", "version": "<version>"} (with optional "id" when a
+package bundles more than one descriptor), "<package>@<version>", a descriptor file
+{"descriptor": "<path>"}, or an inline descriptor object. Packaged evaluators are
+resolved from installed package metadata without importing the package, using
+livingproof-evaluator.json or a packaged implementation descriptor; a missing package,
+version mismatch, missing descriptor, or ambiguous multi-descriptor package without
+"id" is exit 1 and writes no run folder.
+
+\b
 With --sim NAME (or trial.sim "<id>@<version>" in the config) the simulator is set up with the trial name, the config's optional
 trial.world, the robot name and, unless --no-media, media_dir (trial.media_dir or a
 fresh directory, whose new video files are recorded in the run); the robot is driven; the simulator runs; and it is
@@ -102,7 +112,9 @@ Exit codes:
   1  The run could not execute; no --result-file was written, and no run folder
      either, except for a simulator trial that started and failed (its trial is
      recorded as ERROR, see above). This
-     includes an unknown --robot or --sim name (the message lists the installed
+     includes a malformed, unknown, version-mismatched, or unresolvable evaluator
+     reference (such as a package missing its descriptor or needing "id"), an unknown
+     --robot or --sim name (the message lists the installed
      ones), a malformed, unknown, or version-mismatched robot or simulator
      reference (from trial.robot, trial.sim, --robot, or --sim), a missing or
      unknown trial.configuration or missing bundled robot profiles, an invalid
