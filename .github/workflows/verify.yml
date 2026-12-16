@@ -72,7 +72,7 @@ jobs:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     permissions:
       contents: read
-    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.5.12
+    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.5.14
   package-candidate:
     needs: [release-candidate]
     if: ${{ !cancelled() && (needs.release-candidate.result == 'success' || needs.release-candidate.result == 'skipped') }}
@@ -227,7 +227,7 @@ jobs:
     permissions: {}
     steps:
       - name: Require complete verification evidence
-        uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.12
+        uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.14
         with:
           needs: ${{ toJSON(needs) }}
           required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence,system-test-bounded,system-test-bounded-evidence
