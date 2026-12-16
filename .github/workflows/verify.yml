@@ -1132,7 +1132,7 @@ jobs:
 
       - name: Load pinned runtime image
         id: load
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
@@ -1169,7 +1169,7 @@ jobs:
           echo "image=${image}" >> "$GITHUB_OUTPUT"
 
       - name: Install livingproof image CLI shim
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@a346e6bf44dae830c188baea3045c3d79f1db473 # v17.0.20
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@6678d4e560c427a1491e333be24b6923941bf03a # v17.0.21
         with:
           step: setup-shim
           image: ${{ steps.prep.outputs.image }}
