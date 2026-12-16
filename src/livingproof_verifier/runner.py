@@ -600,6 +600,11 @@ def _load_dist_configuration_profile(
             f"available configurations: {available}."
         )
     rel_raw = by_name[config_name]
+    if "\x00" in rel_raw:
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) configuration {config_name!r} has unsafe path "
+            f"{rel_raw!r}."
+        )
     rel = PurePosixPath(rel_raw)
     if rel.is_absolute() or ".." in rel.parts:
         raise VerificationExecutionError(

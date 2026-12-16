@@ -563,3 +563,50 @@ def test_symlink_escaping_robot_package_dir_is_refused(tmp_path, monkeypatch):
         run_verification(ws["config"], ws["out"])
     assert not ws["out"].exists()
     assert not ws["log"].exists()
+
+
+def test_nul_byte_in_bundled_configuration_path_fails_cleanly(tmp_path, monkeypatch):
+    robot_doc = json.loads((FIXTURES / "robot-profile.json").read_text(encoding="utf-8"))
+    robot_doc["configurations"] = [{"name": "playground", "path": "configurations/bad\x00.json"}]
+    _register_robot_package(
+        tmp_path / "g1-pkg",
+        monkeypatch,
+        version="5.0.10",
+        robot_doc=robot_doc,
+        configs={},
+    )
+    ws = _setup_workspace(
+        tmp_path / "run",
+        monkeypatch,
+        robot="unitree-g1@5.0.10",
+        configuration="playground",
+        sim="spy@0.0.1",
+    )
+    res = _runner().invoke(
+        verify, ["run", "--config", str(ws["config"]), "--output", str(ws["out"])]
+    )
+    assert res.exit_code == 1
+    assert "unsafe path" in res.stderr
+    assert not ws["out"].exists()
+    assert not ws["log"].exists()
+
+
+def test_package_robot_profile_with_explicit_configuration_profile(tmp_path, monkeypatch):
+    _register_robot_package(tmp_path / "g1-pkg", monkeypatch, version="5.0.10")
+    ws = _setup_workspace(
+        tmp_path / "run",
+        monkeypatch,
+        scenario=SCENARIO,
+        robot="unitree-g1@5.0.10",
+        configuration_profile="custom-config.json",
+        sim="spy@0.0.1",
+        world={"document": "hallway-open.json"},
+    )
+    custom_cfg = json.loads((FIXTURES / "configuration-profile.json").read_text(encoding="utf-8"))
+    custom_cfg["locomotion"]["fall_base_height"]["value"] = 0.33
+    (ws["dir"] / "custom-config.json").write_text(json.dumps(custom_cfg), encoding="utf-8")
+
+    outcome = run_verification(ws["config"], ws["out"])
+    manifest = _recorded_manifest(outcome)
+    assert manifest["parameters"]["robot_width"] == 0.52
+    assert manifest["parameters"]["fall_height"] == 0.33
