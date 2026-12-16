@@ -208,58 +208,13 @@ jobs:
           done
       - name: Extract release manual
         run: |
-          mkdir -p "${{ runner.temp }}/merged-site"
-          tar -xf "${{ steps.pages-id-first.outcome == 'success' && steps.pages-id-first.outputs.download-path || steps.pages-id-retry.outputs.download-path }}/${{ needs.build-manual.outputs.artifact-name }}/artifact.tar" -C "${{ runner.temp }}/merged-site"
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/release-manual"
+          tar -xf "${{ steps.pages-id-first.outcome == 'success' && steps.pages-id-first.outputs.download-path || steps.pages-id-retry.outputs.download-path }}/${{ needs.build-manual.outputs.artifact-name }}/artifact.tar" -C "${{ runner.temp }}/release-manual"
+          test -f "${{ runner.temp }}/release-manual/index.html"
       - name: Assemble open PR previews
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@66e94a1c7d6c0baef0d7e52b4ec2034412286531 # v2.4.0
         with:
-          workflows: '["Verify"]'
+          main-dir: ${{ runner.temp }}/release-manual
           preview-workflow: verify.yml
-          release-dir: ${{ runner.temp }}/merged-site
-          output-dir: ${{ runner.temp }}/merged-site
-      - name: Upload merged Pages artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: ${{ runner.temp }}/merged-site
-      - name: Check deployment freshness
-        id: freshness
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PYTHON'
-          import json
-          import os
-          import re
-          from urllib.request import Request, urlopen
-
-          if os.environ["GITHUB_REF"] != "refs/heads/main":
-              raise SystemExit("Refusing deployment outside main")
-          request = Request(
-              f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/git/ref/heads/main",
-              headers={
-                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
-                  "Accept": "application/vnd.github+json",
-                  "X-GitHub-Api-Version": "2022-11-28",
-                  "Cache-Control": "no-cache",
-              },
-          )
-          with urlopen(request, timeout=30) as response:
-              current = json.load(response)["object"]["sha"]
-          candidate = os.environ["GITHUB_SHA"]
-          if not isinstance(current, str) or not re.fullmatch(r"[0-9a-f]{40}", current):
-              raise SystemExit("Invalid current main SHA; refusing deployment")
-          if not re.fullmatch(r"[0-9a-f]{40}", candidate):
-              raise SystemExit("Invalid candidate SHA; refusing deployment")
-          fresh = current == candidate
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"current={str(fresh).lower()}\n")
-          if fresh:
-              print("Deployment revision matches current main")
-          else:
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-                  summary.write("Skipped stale deployment: workflow revision is no longer main\n")
-          PYTHON
-      - name: Deploy manual
-        if: steps.freshness.outputs.current == 'true'
-        id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+          output-dir: ${{ runner.temp }}/combined-site
