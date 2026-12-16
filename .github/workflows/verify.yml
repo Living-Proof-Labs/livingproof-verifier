@@ -369,7 +369,7 @@ jobs:
           set -euo pipefail
           wheel="$(echo "$CANDIDATE_DIR"/livingproof_verifier-*.whl)"
           test -f "$wheel"
-          (cd "$CANDIDATE_DIR" && grep -qE "[[:space:]](\./)?$(basename "$wheel")\$" SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS)
+          (cd "$CANDIDATE_DIR" && sha256sum -c SHA256SUMS && grep -qF "  $(basename "$wheel")" SHA256SUMS)
           version="$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).name.split("-")[1])' "$wheel")"
           orig_user="$(docker image inspect "$BASE_IMAGE" --format '{{.Config.User}}')"
           orig_ep="$(docker image inspect "$BASE_IMAGE" --format '{{json .Config.Entrypoint}}')"
