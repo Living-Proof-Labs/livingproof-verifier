@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -685,12 +686,30 @@ def _editable_package_roots(
     return roots
 
 
+def _candidate_sha256(resolved: Path) -> bytes | None:
+    try:
+        if not resolved.is_file():
+            return None
+        return hashlib.sha256(resolved.read_bytes()).digest()
+    except OSError:
+        return None
+
+
 def _evaluator_descriptor_candidates(dist: Distribution) -> list[tuple[Path, Path]]:
     """Return ``(candidate_path, containment_root)`` pairs inside ``dist`` without importing."""
     found: list[tuple[Path, Path]] = []
     seen_resolved: set[Path] = set()
+    # Hatchling editable installs copy force-include descriptors (like root
+    # livingproof-evaluator.json) into site-packages (recorded in RECORD) while
+    # direct_url.json also points at the editable checkout root. Track RECORD
+    # file digests so identical copies in the editable checkout are not
+    # counted twice, without masking genuine duplicates within RECORD or within
+    # the checkout itself.
+    record_digest_counts: Counter[bytes] = Counter()
 
-    def _add_candidate(path: Path, containment_root: Path) -> None:
+    def _add_candidate(
+        path: Path, containment_root: Path, *, from_editable_scan: bool = False
+    ) -> None:
         if not (path.is_file() or path.is_symlink()):
             return
         try:
@@ -700,6 +719,14 @@ def _evaluator_descriptor_candidates(dist: Distribution) -> list[tuple[Path, Pat
         if resolved is not None and resolved.is_relative_to(containment_root):
             if resolved in seen_resolved:
                 return
+            digest = _candidate_sha256(resolved)
+            if from_editable_scan:
+                if digest is not None and record_digest_counts[digest] > 0:
+                    record_digest_counts[digest] -= 1
+                    seen_resolved.add(resolved)
+                    return
+            elif digest is not None:
+                record_digest_counts[digest] += 1
             seen_resolved.add(resolved)
         found.append((path, containment_root))
 
@@ -750,7 +777,7 @@ def _evaluator_descriptor_candidates(dist: Distribution) -> list[tuple[Path, Pat
             if editable_root.is_dir():
                 editable_root_resolved = editable_root.resolve()
                 root_descriptor = editable_root / EVALUATOR_DESCRIPTOR_FILE
-                _add_candidate(root_descriptor, editable_root_resolved)
+                _add_candidate(root_descriptor, editable_root_resolved, from_editable_scan=True)
                 for scan_root in _editable_package_roots(
                     dist, editable_root, editable_root_resolved
                 ):
@@ -765,7 +792,11 @@ def _evaluator_descriptor_candidates(dist: Distribution) -> list[tuple[Path, Pat
                         current_dir = Path(dirpath)
                         for filename in sorted(filenames):
                             if filename.endswith(".json"):
-                                _add_candidate(current_dir / filename, editable_root_resolved)
+                                _add_candidate(
+                                    current_dir / filename,
+                                    editable_root_resolved,
+                                    from_editable_scan=True,
+                                )
 
     return found
 

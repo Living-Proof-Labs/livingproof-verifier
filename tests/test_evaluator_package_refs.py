@@ -331,6 +331,121 @@ def test_editable_direct_url_root_and_src_multi_descriptor_filtering(
     assert [e["id"] for e in run_doc["evaluators"]] == ["edit-root", "mock-pass"]
 
 
+def test_editable_hatchling_force_include_deduplicates_identical_descriptors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    _install_site_packages(monkeypatch, site)
+
+    repo = tmp_path / "force_inc_repo"
+    _write_eval_module(repo / "src", "force_inc_eval")
+    primary_desc = _descriptor("force-inc", "force_inc_eval", package_name="force-inc-eval")
+    secondary_desc = _descriptor("force-inc-alt", "force_inc_eval", package_name="force-inc-eval")
+    _write_json(repo / "livingproof-evaluator.json", primary_desc)
+    _write_json(repo / "src" / "force_inc_eval" / "descriptors" / "alt.json", secondary_desc)
+
+    # Hatchling force-include copies mapped files into site-packages (recorded in RECORD)
+    # alongside direct_url.json editable=true pointing at the checkout root.
+    _write_json(site / "force_inc_eval" / "livingproof-evaluator.json", primary_desc)
+    _write_json(site / "force_inc_eval" / "descriptors" / "alt.json", secondary_desc)
+    _create_dist_info(
+        site,
+        "force-inc-eval",
+        "1.2.3",
+        [
+            "force_inc_eval/livingproof-evaluator.json,,",
+            "force_inc_eval/descriptors/alt.json,,",
+        ],
+        direct_url={"dir_info": {"editable": True}, "url": repo.as_uri()},
+        pth_files={"_force_inc_eval.pth": "import _force_inc_eval_finder\n"},
+    )
+    monkeypatch.setenv("PYTHONPATH", f"{repo / 'src'}{os.pathsep}{os.environ['PYTHONPATH']}")
+
+    # Without explicit id, primary livingproof-evaluator.json resolves cleanly.
+    cfg_default = _write_config(tmp_path, ["force-inc-eval@1.2.3"], name="default.json")
+    outcome_default = run_verification(cfg_default, tmp_path / "out_default")
+    assert outcome_default.verdict == "PASS"
+    run_default = json.loads(outcome_default.result_path.read_text(encoding="utf-8"))
+    assert [e["id"] for e in run_default["evaluators"]] == ["force-inc"]
+
+    # With explicit id (primary or secondary), only one matching descriptor is seen.
+    cfg_primary_id = _write_config(
+        tmp_path,
+        [{"package": "force-inc-eval", "version": "1.2.3", "id": "force-inc"}],
+        name="primary_id.json",
+    )
+    outcome_primary_id = run_verification(cfg_primary_id, tmp_path / "out_primary_id")
+    assert outcome_primary_id.verdict == "PASS"
+
+    cfg_alt_id = _write_config(
+        tmp_path,
+        [{"package": "force-inc-eval", "version": "1.2.3", "id": "force-inc-alt"}],
+        name="alt_id.json",
+    )
+    outcome_alt_id = run_verification(cfg_alt_id, tmp_path / "out_alt_id")
+    assert outcome_alt_id.verdict == "PASS"
+    run_alt = json.loads(outcome_alt_id.result_path.read_text(encoding="utf-8"))
+    assert [e["id"] for e in run_alt["evaluators"]] == ["force-inc-alt"]
+
+
+def test_editable_force_include_divergent_or_checkout_duplicates_still_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    _install_site_packages(monkeypatch, site)
+
+    # 1. Divergent bytes between site-packages RECORD copy and editable checkout root must fail.
+    divergent_repo = tmp_path / "divergent_repo"
+    _write_eval_module(divergent_repo / "src", "div_eval")
+    _write_json(
+        site / "div_eval" / "livingproof-evaluator.json",
+        _descriptor("div-old", "div_eval", package_name="div-eval"),
+    )
+    _write_json(
+        divergent_repo / "livingproof-evaluator.json",
+        _descriptor("div-new", "div_eval", package_name="div-eval"),
+    )
+    _create_dist_info(
+        site,
+        "div-eval",
+        "1.0.0",
+        ["div_eval/livingproof-evaluator.json,,"],
+        direct_url={"dir_info": {"editable": True}, "url": divergent_repo.as_uri()},
+        pth_files={"_div_eval.pth": "import _div_eval_finder\n"},
+    )
+
+    # 2. Genuine duplicate descriptors inside the editable checkout itself must still fail.
+    dup_repo = tmp_path / "dup_edit_repo"
+    _write_eval_module(dup_repo / "src", "dup_edit_eval")
+    dup_desc = _descriptor("dup-edit", "dup_edit_eval", package_name="dup-edit-eval")
+    _write_json(dup_repo / "livingproof-evaluator.json", dup_desc)
+    _write_json(dup_repo / "src" / "dup_edit_eval" / "livingproof-evaluator.json", dup_desc)
+    _write_json(site / "dup_edit_eval" / "livingproof-evaluator.json", dup_desc)
+    _create_dist_info(
+        site,
+        "dup-edit-eval",
+        "1.0.0",
+        ["dup_edit_eval/livingproof-evaluator.json,,"],
+        direct_url={"dir_info": {"editable": True}, "url": dup_repo.as_uri()},
+        pth_files={"_dup_edit_eval.pth": "import _dup_edit_eval_finder\n"},
+    )
+
+    _forbid_robot_and_sim_calls(monkeypatch)
+    cfg_div = _write_config(tmp_path, ["div-eval@1.0.0"], name="div.json")
+    with pytest.raises(
+        VerificationExecutionError,
+        match=r"provides multiple 'livingproof-evaluator\.json' descriptors \(div-new, div-old\)",
+    ):
+        run_verification(cfg_div, tmp_path / "out_div")
+
+    cfg_dup = _write_config(tmp_path, ["dup-edit-eval@1.0.0"], name="dup.json")
+    with pytest.raises(
+        VerificationExecutionError,
+        match=r"provides multiple 'livingproof-evaluator\.json' descriptors \(dup-edit, dup-edit\)",
+    ):
+        run_verification(cfg_dup, tmp_path / "out_dup")
+
+
 def test_wheel_multi_descriptor_requires_id_and_ignores_examples(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
