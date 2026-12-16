@@ -428,6 +428,23 @@ def test_a_scenario_without_a_description_file_still_succeeds(workspace, monkeyp
     assert_conforms(workspace["out"])
 
 
+def test_description_bytes_reads_present_file_and_returns_none_when_absent(tmp_path, monkeypatch):
+    from livingproof_verifier.scenario import description_bytes
+
+    present = tmp_path / "with-desc"
+    present.mkdir()
+    (present / "parameters.json").write_text("{}", encoding="utf-8")
+    (present / "description.json").write_bytes(b'{"format":"test"}')
+    monkeypatch.setattr("livingproof_verifier.scenario._scenario_dir", lambda _ref: present)
+    assert description_bytes("walk-hallway@0.2.0") == b'{"format":"test"}'
+
+    absent = tmp_path / "without-desc"
+    absent.mkdir()
+    (absent / "parameters.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("livingproof_verifier.scenario._scenario_dir", lambda _ref: absent)
+    assert description_bytes("walk-hallway@0.2.0") is None
+
+
 # --- run.json names the scenario and the world (#89 item 2) ---------------------------------
 
 ROLE_OF = {"scenario": "x-scenario-spec", "world": "x-world"}
