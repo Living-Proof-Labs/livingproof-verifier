@@ -17,7 +17,13 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from importlib.metadata import Distribution, EntryPoint, entry_points
+from importlib.metadata import (
+    Distribution,
+    EntryPoint,
+    PackageNotFoundError,
+    distribution,
+    entry_points,
+)
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -251,18 +257,9 @@ def _resolve_path(base_dir: Path, raw: str, label: str) -> Path:
     return path
 
 
-def _load_evaluator_spec(entry: Any, base_dir: Path) -> dict[str, Any]:
-    if not isinstance(entry, dict):
-        raise VerificationExecutionError("Each evaluator entry must be a JSON object.")
-    if "descriptor" in entry:
-        desc_path = _resolve_path(base_dir, entry["descriptor"], "evaluator.descriptor")
-        if not desc_path.is_file():
-            raise VerificationExecutionError(f"Evaluator descriptor not found: {desc_path}")
-        spec = _load_json(desc_path, "evaluator descriptor")
-        if not isinstance(spec, dict):
-            raise VerificationExecutionError("Evaluator descriptor must be a JSON object.")
-    else:
-        spec = entry
+def _validate_evaluator_spec(spec: Any) -> dict[str, Any]:
+    if not isinstance(spec, dict):
+        raise VerificationExecutionError("Evaluator descriptor must be a JSON object.")
 
     eval_id = spec.get("id")
     if not isinstance(eval_id, str) or not eval_id:
@@ -275,7 +272,11 @@ def _load_evaluator_spec(entry: Any, base_dir: Path) -> dict[str, Any]:
         )
 
     entrypoint = spec.get("entrypoint")
-    if not isinstance(entrypoint, dict) or not isinstance(entrypoint.get("module"), str):
+    if (
+        not isinstance(entrypoint, dict)
+        or not isinstance(entrypoint.get("module"), str)
+        or not entrypoint["module"].strip()
+    ):
         raise VerificationExecutionError(f"Evaluator '{eval_id}' requires entrypoint.module.")
 
     arguments = spec.get("arguments")
@@ -289,6 +290,32 @@ def _load_evaluator_spec(entry: Any, base_dir: Path) -> dict[str, Any]:
         )
 
     return spec
+
+
+def _load_evaluator_spec(entry: Any, base_dir: Path) -> dict[str, Any]:
+    if isinstance(entry, str):
+        package_name, expected_version, selected_id = _parse_evaluator_package_ref(entry)
+        return _load_package_evaluator_spec(package_name, expected_version, selected_id)
+    if not isinstance(entry, dict):
+        raise VerificationExecutionError(
+            "Each evaluator entry must be a JSON object or '<package>@<version>'."
+        )
+    if "descriptor" in entry:
+        if "package" in entry:
+            raise VerificationExecutionError(
+                "Evaluator entry cannot specify both 'descriptor' and 'package'."
+            )
+        desc_path = _resolve_path(base_dir, entry["descriptor"], "evaluator.descriptor")
+        if not desc_path.is_file():
+            raise VerificationExecutionError(f"Evaluator descriptor not found: {desc_path}")
+        spec = _load_json(desc_path, "evaluator descriptor")
+    elif "package" in entry and not (isinstance(entry["package"], dict) and "entrypoint" in entry):
+        package_name, expected_version, selected_id = _parse_evaluator_package_ref(entry)
+        return _load_package_evaluator_spec(package_name, expected_version, selected_id)
+    else:
+        spec = entry
+
+    return _validate_evaluator_spec(spec)
 
 
 def _expand_arguments(
@@ -480,6 +507,397 @@ ROBOT_ENTRY_POINT_GROUP = "livingproof.robots"
 
 def _canonical_dist_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+_EVALUATOR_PACKAGE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+EVALUATOR_DESCRIPTOR_FILE = "livingproof-evaluator.json"
+EVALUATOR_IMPLEMENTATION_FORMAT_PREFIX = "livingproof-evaluator-implementation/"
+_EVALUATOR_PACKAGE_SCAN_SKIP_DIRS = frozenset(
+    {
+        "__pycache__",
+        ".git",
+        ".venv",
+        "build",
+        "dist",
+        "docs",
+        "examples",
+        "fixtures",
+        "node_modules",
+        "test",
+        "tests",
+    }
+)
+
+
+def _parse_evaluator_package_ref(entry: str | dict[str, Any]) -> tuple[str, str, str | None]:
+    """Parse ``<package>@<version>`` or ``{"package", "version", optional "id"}``."""
+    if isinstance(entry, str):
+        if "@" not in entry:
+            raise VerificationExecutionError(
+                f"Evaluator reference {entry!r} must look like <package>@<version>, "
+                'or use {"descriptor": "..."}.'
+            )
+        pkg_name, version = entry.split("@", 1)
+        if (
+            _EVALUATOR_PACKAGE_NAME.fullmatch(pkg_name) is None
+            or _PROVIDER_VERSION.fullmatch(version) is None
+        ):
+            raise VerificationExecutionError(
+                f"Evaluator reference {entry!r} must look like <package>@<version>, "
+                'or use {"descriptor": "..."}.'
+            )
+        return pkg_name, version, None
+
+    unknown = set(entry) - {"package", "version", "id"}
+    if unknown:
+        keys = ", ".join(sorted(unknown))
+        raise VerificationExecutionError(
+            f"Evaluator package reference has unsupported keys: {keys}."
+        )
+
+    raw_pkg = entry.get("package")
+    if not isinstance(raw_pkg, str) or not raw_pkg:
+        raise VerificationExecutionError(
+            "Evaluator 'package' must be a non-empty distribution name or '<package>@<version>'."
+        )
+
+    if "@" in raw_pkg:
+        if "version" in entry:
+            raise VerificationExecutionError(
+                "Evaluator entry cannot specify both '<package>@<version>' and 'version'."
+            )
+        pkg_name, version = raw_pkg.split("@", 1)
+        if (
+            _EVALUATOR_PACKAGE_NAME.fullmatch(pkg_name) is None
+            or _PROVIDER_VERSION.fullmatch(version) is None
+        ):
+            raise VerificationExecutionError(
+                f"Evaluator package reference {raw_pkg!r} must look like <package>@<version>."
+            )
+    else:
+        if _EVALUATOR_PACKAGE_NAME.fullmatch(raw_pkg) is None:
+            raise VerificationExecutionError(
+                f"Evaluator package name {raw_pkg!r} is not a valid distribution name."
+            )
+        pkg_name = raw_pkg
+        raw_version = entry.get("version")
+        if not isinstance(raw_version, str) or _PROVIDER_VERSION.fullmatch(raw_version) is None:
+            raise VerificationExecutionError(
+                f"Evaluator package {pkg_name!r} requires a valid 'version' string."
+            )
+        version = raw_version
+
+    selected_id: str | None = None
+    if "id" in entry:
+        raw_id = entry["id"]
+        if not isinstance(raw_id, str) or not raw_id:
+            raise VerificationExecutionError(
+                "Evaluator package reference 'id' must be a non-empty string."
+            )
+        selected_id = raw_id
+
+    return pkg_name, version, selected_id
+
+
+def _editable_package_roots(
+    dist: Distribution, editable_root: Path, resolved_root: Path
+) -> list[Path]:
+    """Return non-test source directories inside an editable checkout."""
+    roots: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add_dir(directory: Path) -> None:
+        if not directory.is_dir():
+            return
+        try:
+            resolved_dir = directory.resolve()
+        except OSError:
+            return
+        if not resolved_dir.is_relative_to(resolved_root):
+            return
+        if resolved_dir not in seen:
+            seen.add(resolved_dir)
+            roots.append(directory)
+
+    try:
+        top_entries = sorted(editable_root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        top_entries = []
+
+    def _eligible_flat_dirs(*, require_init: bool) -> list[Path]:
+        dirs: list[Path] = []
+        for child in top_entries:
+            if (
+                child.is_dir()
+                and not child.name.startswith(".")
+                and child.name not in _EVALUATOR_PACKAGE_SCAN_SKIP_DIRS
+                and not child.name.endswith((".dist-info", ".egg-info"))
+                and (not require_init or (child / "__init__.py").is_file())
+            ):
+                dirs.append(child)
+        return dirs
+
+    for rel in dist.files or ():
+        if rel.suffix != ".pth" or rel.is_absolute() or any(part == ".." for part in rel.parts):
+            continue
+        pth_path = Path(str(dist.locate_file(rel)))
+        if not pth_path.is_file():
+            continue
+        try:
+            lines = pth_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith(("#", "import ")):
+                continue
+            target = Path(line)
+            if not target.is_absolute():
+                target = pth_path.parent / target
+            try:
+                resolved_target = target.resolve()
+            except OSError:
+                continue
+            if resolved_target == resolved_root:
+                for child in _eligible_flat_dirs(require_init=True):
+                    _add_dir(child)
+            elif resolved_target.is_relative_to(resolved_root):
+                _add_dir(target)
+
+    src_dir = editable_root / "src"
+    if src_dir.is_dir():
+        _add_dir(src_dir)
+    else:
+        try:
+            top_level_raw = dist.read_text("top_level.txt")
+        except OSError:
+            top_level_raw = None
+        if top_level_raw:
+            for mod_name in top_level_raw.splitlines():
+                mod_name = mod_name.strip()
+                if mod_name and "/" not in mod_name and "\\" not in mod_name:
+                    _add_dir(editable_root / mod_name)
+        for child in _eligible_flat_dirs(require_init=True):
+            _add_dir(child)
+        if not roots:
+            for child in _eligible_flat_dirs(require_init=False):
+                _add_dir(child)
+    return roots
+
+
+def _evaluator_descriptor_candidates(dist: Distribution) -> list[tuple[Path, Path]]:
+    """Return ``(candidate_path, containment_root)`` pairs inside ``dist`` without importing."""
+    found: list[tuple[Path, Path]] = []
+    seen_resolved: set[Path] = set()
+
+    def _add_candidate(path: Path, containment_root: Path) -> None:
+        if not (path.is_file() or path.is_symlink()):
+            return
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = None
+        if resolved is not None and resolved.is_relative_to(containment_root):
+            if resolved in seen_resolved:
+                return
+            seen_resolved.add(resolved)
+        found.append((path, containment_root))
+
+    dist_root = Path(str(dist.locate_file(""))).resolve()
+    json_rels: list[Any] = []
+    for rel in dist.files or ():
+        if any(
+            part.endswith(".dist-info") or part == "__pycache__" or part == ".."
+            for part in rel.parts
+        ):
+            continue
+        if rel.is_absolute() or rel.suffix != ".json":
+            continue
+        if rel.name != EVALUATOR_DESCRIPTOR_FILE and any(
+            part in _EVALUATOR_PACKAGE_SCAN_SKIP_DIRS for part in rel.parts[:-1]
+        ):
+            continue
+        json_rels.append(rel)
+
+    json_rels.sort(
+        key=lambda f: (0 if f.name == EVALUATOR_DESCRIPTOR_FILE else 1, len(f.parts), f.as_posix())
+    )
+    for rel in json_rels:
+        try:
+            path = Path(str(dist.locate_file(rel)))
+        except OSError:
+            continue
+        _add_candidate(path, dist_root)
+
+    try:
+        direct_raw = dist.read_text("direct_url.json")
+    except OSError:
+        direct_raw = None
+    if direct_raw:
+        try:
+            direct = json.loads(direct_raw)
+        except ValueError:
+            direct = None
+        dir_info = direct.get("dir_info") if isinstance(direct, dict) else None
+        url = direct.get("url") if isinstance(direct, dict) else None
+        if (
+            isinstance(dir_info, dict)
+            and dir_info.get("editable") is True
+            and isinstance(url, str)
+            and url.startswith("file://")
+        ):
+            editable_root = Path(unquote(urlsplit(url).path))
+            if editable_root.is_dir():
+                editable_root_resolved = editable_root.resolve()
+                root_descriptor = editable_root / EVALUATOR_DESCRIPTOR_FILE
+                _add_candidate(root_descriptor, editable_root_resolved)
+                for scan_root in _editable_package_roots(
+                    dist, editable_root, editable_root_resolved
+                ):
+                    for dirpath, dirnames, filenames in os.walk(scan_root, followlinks=False):
+                        dirnames[:] = sorted(
+                            d
+                            for d in dirnames
+                            if not d.startswith(".")
+                            and d not in _EVALUATOR_PACKAGE_SCAN_SKIP_DIRS
+                            and not d.endswith((".dist-info", ".egg-info"))
+                        )
+                        current_dir = Path(dirpath)
+                        for filename in sorted(filenames):
+                            if filename.endswith(".json"):
+                                _add_candidate(current_dir / filename, editable_root_resolved)
+
+    return found
+
+
+def _read_package_descriptor_candidate(
+    dist: Distribution,
+    path: Path,
+    containment_root: Path,
+) -> tuple[bool, dict[str, Any]] | None:
+    """Validate and parse a packaged evaluator descriptor, returning ``(is_primary, spec)``."""
+    is_primary = path.name == EVALUATOR_DESCRIPTOR_FILE
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        raise VerificationExecutionError(
+            f"Cannot resolve evaluator descriptor {path.name!r} in package {dist.name!r}: {exc}"
+        ) from exc
+    if not resolved.is_relative_to(containment_root):
+        raise VerificationExecutionError(
+            f"Evaluator descriptor {path.name!r} in package {dist.name!r} resolves outside "
+            "the package directory."
+        )
+    if not resolved.is_file():
+        if is_primary:
+            raise VerificationExecutionError(
+                f"Evaluator descriptor {path.name!r} in package {dist.name!r} is missing."
+            )
+        return None
+
+    if is_primary:
+        doc = _load_json(resolved, f"evaluator descriptor in package {dist.name!r}")
+        if not isinstance(doc, dict):
+            raise VerificationExecutionError(
+                f"Evaluator descriptor in package {dist.name!r} at {resolved} must be a JSON object."
+            )
+    else:
+        try:
+            doc = json.loads(resolved.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(doc, dict):
+            return None
+        fmt = doc.get("format")
+        pkg_meta = doc.get("package")
+        if (
+            not isinstance(fmt, str)
+            or not fmt.startswith(EVALUATOR_IMPLEMENTATION_FORMAT_PREFIX)
+            or not isinstance(pkg_meta, dict)
+            or not isinstance(pkg_meta.get("name"), str)
+            or _canonical_dist_name(pkg_meta["name"]) != _canonical_dist_name(dist.name)
+        ):
+            return None
+
+    pkg_meta = doc.get("package")
+    if isinstance(pkg_meta, dict) and isinstance(pkg_meta.get("name"), str):
+        if _canonical_dist_name(pkg_meta["name"]) != _canonical_dist_name(dist.name):
+            raise VerificationExecutionError(
+                f"Evaluator descriptor {resolved.name!r} in package {dist.name!r} declares "
+                f"package {pkg_meta['name']!r}, expected {dist.name!r}."
+            )
+    elif is_primary and "package" in doc and pkg_meta is not None:
+        raise VerificationExecutionError(
+            f"Evaluator descriptor {resolved.name!r} in package {dist.name!r} has invalid "
+            "'package' metadata."
+        )
+
+    return is_primary, _validate_evaluator_spec(doc)
+
+
+def _load_package_evaluator_spec(
+    package_name: str, expected_version: str, selected_id: str | None
+) -> dict[str, Any]:
+    """Resolve and load an evaluator descriptor from an installed Python package."""
+    try:
+        dist = distribution(package_name)
+    except PackageNotFoundError as exc:
+        raise VerificationExecutionError(
+            f"Evaluator package {package_name!r} is not installed."
+        ) from exc
+
+    installed = dist.version
+    if not installed or installed != expected_version:
+        raise VerificationExecutionError(
+            f"Evaluator package {dist.name!r} is installed at version "
+            f"{installed or 'unknown'}, not {expected_version}."
+        )
+
+    descriptors: list[tuple[bool, dict[str, Any]]] = []
+    for candidate_path, containment_root in _evaluator_descriptor_candidates(dist):
+        parsed = _read_package_descriptor_candidate(dist, candidate_path, containment_root)
+        if parsed is not None:
+            descriptors.append(parsed)
+
+    if selected_id is not None:
+        matches = [spec for _, spec in descriptors if spec["id"] == selected_id]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise VerificationExecutionError(
+                f"Evaluator id {selected_id!r} matched multiple descriptors in package "
+                f"{dist.name!r}@{expected_version}."
+            )
+        available = ", ".join(sorted({spec["id"] for _, spec in descriptors})) or "none"
+        raise VerificationExecutionError(
+            f"Evaluator id {selected_id!r} was not found in package "
+            f"{dist.name!r}@{expected_version}; available descriptors: {available}."
+        )
+
+    primary = [spec for is_primary, spec in descriptors if is_primary]
+    if len(primary) == 1:
+        return primary[0]
+    if len(primary) > 1:
+        ids = ", ".join(sorted(spec["id"] for spec in primary))
+        raise VerificationExecutionError(
+            f"Evaluator package {dist.name!r}@{expected_version} provides multiple "
+            f"'{EVALUATOR_DESCRIPTOR_FILE}' descriptors ({ids}); specify 'id' to select one."
+        )
+
+    all_specs = [spec for _, spec in descriptors]
+    if len(all_specs) == 1:
+        return all_specs[0]
+    if len(all_specs) > 1:
+        ids = ", ".join(sorted(spec["id"] for spec in all_specs))
+        raise VerificationExecutionError(
+            f"Evaluator package {dist.name!r}@{expected_version} provides multiple "
+            f"descriptors ({ids}); specify 'id' in the evaluator entry to select one."
+        )
+
+    raise VerificationExecutionError(
+        f"Evaluator package {dist.name!r}@{expected_version} does not ship "
+        f"'{EVALUATOR_DESCRIPTOR_FILE}' or a matching implementation descriptor."
+    )
 
 
 def _parse_provider_ref(raw: str, *, source: str, require_version: bool) -> tuple[str, str | None]:
@@ -2246,6 +2664,12 @@ def run_verification(
         raise VerificationExecutionError("Configuration requires at least one evaluator.")
 
     specs = [_load_evaluator_spec(entry, base_dir) for entry in raw_evaluators]
+    seen_eval_ids: set[str] = set()
+    for spec in specs:
+        eval_id = spec["id"]
+        if eval_id in seen_eval_ids:
+            raise VerificationExecutionError(f"Duplicate evaluator id {eval_id!r}.")
+        seen_eval_ids.add(eval_id)
     duration_s, loop_command = _trial_loop(trial)
     scenario_ref = scenario if scenario else trial.get("scenario")
     if scenario_ref is not None and not isinstance(scenario_ref, str):
