@@ -23,6 +23,8 @@ dependencies = [
     # raises, first ship in 5.0.0. The setup config's start place (livingproof-sim#40), which
     # validate_setup accepts and a scenario run passes, first ships in 5.1.0.
     "livingproof-sim>=5.1.0",
+    # The installable world catalog (livingproof-worlds#89) ships on PyPI from 2.2.0.
+    "livingproof-worlds>=2.2.0",
     # The record schemas (stop.json, boundary-check.json) are checked with jsonschema; the
     # floor is livingproof-results' own (Draft 2020-12 with referencing).
     "jsonschema>=4.18.0",

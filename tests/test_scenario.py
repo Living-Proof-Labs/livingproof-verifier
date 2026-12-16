@@ -632,7 +632,14 @@ def test_no_scenario_records_no_scenario(workspace):
 @pytest.mark.parametrize(
     ("trial", "message"),
     [
-        ({"world": {"id": "hallway-open", "version": "0.1.0"}}, "must name a 'document'"),
+        (
+            {"world": {"id": "hallway-open", "version": "0.1.0"}},
+            "is for world hallway-open 0.2.0, not hallway-open 0.1.0",
+        ),
+        (
+            {"world": {"id": "no-such-world", "version": "0.2.0"}},
+            "unknown world no-such-world@0.2.0",
+        ),
         ({"world": None}, "set trial.world.document"),
         ({"robot_profile": None}, "set trial.robot_profile"),
         ({"configuration_profile": "missing.json"}, "Configured configuration_profile not found"),

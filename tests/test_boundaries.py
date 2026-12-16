@@ -402,7 +402,9 @@ def test_an_unbounded_world_is_inconclusive(tmp_path, monkeypatch):
     assert stop is None
 
 
-def test_a_world_given_only_by_id_and_version_is_inconclusive(tmp_path, monkeypatch):
+def test_a_bounded_world_given_only_by_id_and_version_is_checked(tmp_path, monkeypatch):
+    from livingproof_worlds import world_sha256
+
     _use(monkeypatch, Walker((0.5, 0.0)), exit="exit")
     config = _config(tmp_path, monkeypatch, None)
     document = json.loads(config.read_text(encoding="utf-8"))
@@ -410,12 +412,32 @@ def test_a_world_given_only_by_id_and_version_is_inconclusive(tmp_path, monkeypa
     config.write_text(json.dumps(document), encoding="utf-8")
     outcome = run_verification(config, tmp_path / "out", robot="mock", sim="mock")
     run, recorded, trial, check, stop = _recorded(tmp_path / "out")
+    assert outcome.verdict == run["verdict"] == "PASS"
+    assert run["evaluators"][0]["verdict"] == "PASS"
+    assert recorded["outcome"] == "PASS"
+    assert trial["end"] == "mission-done"
+    assert check == {"status": "checked", "reason": None}
+    assert stop is None
+    assert run["world"]["sha256"] == world_sha256("hallway-open", "0.2.0")
+
+
+def test_an_unbounded_world_given_only_by_id_and_version_is_inconclusive(tmp_path, monkeypatch):
+    from livingproof_worlds import world_sha256
+
+    _use(monkeypatch, Walker((0.5, 0.0)), exit="exit")
+    config = _config(tmp_path, monkeypatch, None)
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["trial"]["world"] = {"id": "hallway-open", "version": "0.1.0"}
+    config.write_text(json.dumps(document), encoding="utf-8")
+    outcome = run_verification(config, tmp_path / "out", robot="mock", sim="mock")
+    run, recorded, trial, check, stop = _recorded(tmp_path / "out")
     assert outcome.verdict == run["verdict"] == "INCONCLUSIVE"
     assert run["evaluators"][0]["verdict"] == "PASS"
     assert recorded["outcome"] == "PASS"
     assert trial["end"] == "time_limit"
-    assert check == {"status": "undeclared", "reason": "no-world-document"}
+    assert check == {"status": "undeclared", "reason": "no-boundaries"}
     assert stop is None
+    assert run["world"]["sha256"] == world_sha256("hallway-open", "0.1.0")
 
 
 def test_no_world_is_recorded_as_not_applicable(tmp_path, monkeypatch):

@@ -19,8 +19,7 @@ integration.
 - `--robot-timeout` bounds each robot call (`capabilities()`, `observe()`, and, when the loop is closed, `model()` and `control()`). The default is 60 seconds and the maximum is 600. `SystemExit` from a robot call, or a call that exceeds the limit, is exit 1. `apply()` is not called.
 - Configuration `evaluators` entries can reference installed packages (`{"package": "<name>", "version": "<version>"}`, optionally with `"id"` when a package bundles multiple descriptors, or `"<package>@<version>"`), descriptor files (`{"descriptor": "<path>"}`), or inline descriptors. Packaged evaluators inspect installed metadata (`livingproof-evaluator.json` or a packaged implementation descriptor) without importing the package, and a missing package, version mismatch, missing descriptor, or ambiguous selection exits `1` before a trial runs.
 - `--sim` (or `trial.sim` as `<id>@<version>`) and `--robot` (or `trial.robot` as `<id>@<version>`) select an installed simulator and robot, with built-in mocks referenced the same way (`mock@<version>`). Version references are checked against the installed package version before running (exit 1 on mismatch), and non-empty flags or environment variables override the config. `trial.world` may be
-  `{id, version}`, resolved from the installed `livingproof-worlds` package when
-  present (or passed through unchanged when `livingproof-worlds` is absent; an
+  `{id, version}`, resolved from the installed `livingproof-worlds` package (an
   unknown id or version exits 1 before any simulator method runs), or an explicit
   `document` path to a world file (relative to the config file, winning over the
   package). A resolved document is passed to the simulator as

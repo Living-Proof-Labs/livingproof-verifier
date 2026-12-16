@@ -78,9 +78,9 @@ def plan_boundary(world: Any, *, closed_loop: bool, exit: str | None) -> Boundar
 
     No world at all (a mock) is unchecked and recorded as not applicable, as is an open-loop
     trial, which the verifier cannot end early. A closed loop in a real world whose boundaries
-    cannot be read is ``undeclared``, which makes the run INCONCLUSIVE: a world given only by
-    ``id`` and ``version`` without a resolved world document (when ``livingproof-worlds`` is not
-    installed), a world document that declares no boundaries, or an invalid declaration.
+    cannot be read is ``undeclared``, which makes the run INCONCLUSIVE: a world given without a
+    resolved world document, a world document that declares no boundaries, or an invalid
+    declaration.
     """
     if world is None:
         return BoundaryPlan(NOT_APPLICABLE, NO_WORLD)

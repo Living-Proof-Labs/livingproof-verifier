@@ -826,7 +826,7 @@ def test_no_robot_records_no_observation(workspace, robot):
 
 # --- Simulator (--sim) ---------------------------------------------------------------------
 
-WORLD = {"id": "iface-world", "version": "2.0.0"}
+WORLD = {"id": "hallway-open", "version": "0.2.0"}
 
 SPY_SIM = textwrap.dedent(
     """\
@@ -976,15 +976,22 @@ def test_sim_mcap_has_one_message_per_mock_observation_with_the_world(workspace)
     run_dir, document = _one_run(workspace["out"])
     (artifact,) = _sim_artifacts(document)
     messages = _read_observation_messages(run_dir / artifact["path"])
+    from livingproof_worlds import load_world, world_sha256
+
+    resolved_world = {
+        "spec": load_world(WORLD["id"], WORLD["version"]),
+        "sha256": world_sha256(WORLD["id"], WORLD["version"]),
+        **WORLD,
+    }
     expected_sim = FakeSimulator()
     # The full setup config livingproof-sim 2.0 and later require, as the verifier passes it.
-    expected_sim.setup({"trial": _trial_name(workspace), "world": WORLD, "robot": None})
+    expected_sim.setup({"trial": _trial_name(workspace), "world": resolved_world, "robot": None})
     expected = expected_sim.run({"name": _trial_name(workspace)})
     assert len(expected) == 2
     assert [_payload(message) for _schema, _channel, message in messages] == [
         {"step": item.step, "time_s": item.time_s, "values": item.values} for item in expected
     ]
-    assert _payload(messages[0][2])["values"]["world"] == WORLD
+    assert _payload(messages[0][2])["values"]["world"] == resolved_world
     for (schema, channel, message), item in zip(messages, expected, strict=True):
         assert channel.topic == "/sim/observation"
         assert schema.name == "livingproof.SimulationObservation"
@@ -1109,8 +1116,15 @@ def test_spy_sim_is_delegated_to_in_order(workspace, tmp_path, monkeypatch, with
     assert result.exit_code == 0, result.stderr
     trial = _trial_name(workspace)
     assert spy.BUILT == 1
+    from livingproof_worlds import load_world, world_sha256
+
+    resolved_world = {
+        "spec": load_world(WORLD["id"], WORLD["version"]),
+        "sha256": world_sha256(WORLD["id"], WORLD["version"]),
+        **WORLD,
+    }
     assert _without_media_dir(spy.SETUP) == [
-        {"trial": trial, "world": WORLD, "robot": "spy" if with_robot else None}
+        {"trial": trial, "world": resolved_world, "robot": "spy" if with_robot else None}
     ]
     assert spy.RUNS == [{"name": trial}]
     expected = ["setup", "observe", "run", "stop"] if with_robot else ["setup", "run", "stop"]
@@ -1191,7 +1205,14 @@ def test_no_media_passes_no_media_dir_and_records_no_media(
         args.append("--no-media")
     result = _run(*args, env=env)
     assert result.exit_code == 0, result.stderr
-    assert spy.SETUP == [{"trial": _trial_name(workspace), "world": WORLD, "robot": None}]
+    from livingproof_worlds import load_world, world_sha256
+
+    resolved_world = {
+        "spec": load_world(WORLD["id"], WORLD["version"]),
+        "sha256": world_sha256(WORLD["id"], WORLD["version"]),
+        **WORLD,
+    }
+    assert spy.SETUP == [{"trial": _trial_name(workspace), "world": resolved_world, "robot": None}]
     _run_dir, document = _one_run(workspace["out"])
     assert _media_artifacts(document) == {}
 
@@ -1213,10 +1234,17 @@ def test_configured_media_dir_reaches_sim_setup_and_only_new_files_are_recorded(
     monkeypatch.setenv("SPY_SIM_MODE", "media")
     result = _run(*_drive_args(workspace), "--sim", "spy")
     assert result.exit_code == 0, result.stderr
+    from livingproof_worlds import load_world, world_sha256
+
+    resolved_world = {
+        "spec": load_world(WORLD["id"], WORLD["version"]),
+        "sha256": world_sha256(WORLD["id"], WORLD["version"]),
+        **WORLD,
+    }
     assert spy.SETUP == [
         {
             "trial": _trial_name(workspace),
-            "world": WORLD,
+            "world": resolved_world,
             "robot": None,
             "media_dir": str(media.resolve()),
         }
@@ -1530,6 +1558,8 @@ def test_mock_receives_a_configured_world_document_as_spec_and_sha256(workspace,
 
 
 def test_an_id_and_version_world_is_not_looked_up_or_fetched(workspace, tmp_path, monkeypatch):
+    from livingproof_worlds import load_world, world_sha256
+
     config_dir = Path(workspace["config"]).parent
     marker = b'{"looked-up": true, "id": "hallway-open", "content_version": "9.9.9"}\n'
     catalog = config_dir / "catalog"
@@ -1551,8 +1581,39 @@ def test_an_id_and_version_world_is_not_looked_up_or_fetched(workspace, tmp_path
     result = _run(*_drive_args(workspace), "--sim", "spy")
     assert result.exit_code == 0, result.stderr
     assert calls == []
-    assert spy.SETUP[0]["world"] == {"id": "hallway-open", "version": "0.1.0"}
+    assert spy.SETUP[0]["world"] == {
+        "spec": load_world("hallway-open", "0.1.0"),
+        "sha256": world_sha256("hallway-open", "0.1.0"),
+        "id": "hallway-open",
+        "version": "0.1.0",
+    }
     assert "looked-up" not in json.dumps(spy.SETUP)
+
+
+def test_unknown_id_and_version_world_fails_even_with_worlds_root(workspace, tmp_path, monkeypatch):
+    config_dir = Path(workspace["config"]).parent
+    marker = b'{"looked-up": true, "id": "unknown-world", "content_version": "9.9.9"}\n'
+    catalog = config_dir / "catalog"
+    for directory in (catalog, config_dir):
+        for relative in (
+            "unknown-world.json",
+            "unknown-world/world.json",
+            "worlds/unknown-world.json",
+        ):
+            path = directory / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(marker)
+    config = json.loads(Path(workspace["config"]).read_text(encoding="utf-8"))
+    config["trial"]["world"] = {"id": "unknown-world", "version": "9.9.9"}
+    config["trial"]["worlds_root"] = "catalog"
+    Path(workspace["config"]).write_text(json.dumps(config), encoding="utf-8")
+    calls = _refuse_network(monkeypatch)
+    spy = _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    result = _run(*_drive_args(workspace), "--sim", "spy")
+    assert result.exit_code == 1
+    assert calls == []
+    assert spy.SETUP == []
+    assert "unknown world unknown-world@9.9.9" in result.stderr
 
 
 def test_a_world_document_url_is_not_fetched(workspace, tmp_path, monkeypatch):

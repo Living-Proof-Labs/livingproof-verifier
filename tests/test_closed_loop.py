@@ -439,7 +439,14 @@ def test_the_robot_model_reaches_sim_setup_with_the_existing_keys(workspace, plu
     _run(workspace, "ctl", "loop", duration_s=1.0)
     (config,) = plugins["loop"].SETUP
     assert set(config) == {"trial", "world", "robot", "robot_model", "media_dir"}
-    assert (config["trial"], config["world"], config["robot"]) == (TRIAL, WORLD, "ctl")
+    from livingproof_worlds import load_world, world_sha256
+
+    expected_world = {
+        "spec": load_world(WORLD["id"], WORLD["version"]),
+        "sha256": world_sha256(WORLD["id"], WORLD["version"]),
+        **WORLD,
+    }
+    assert (config["trial"], config["world"], config["robot"]) == (TRIAL, expected_world, "ctl")
     assert config["robot_model"] == plugins["ctl"].CtlRobot().model().to_config()
     assert set(config["robot_model"]) == {
         "format", "path", "sha256", "base_body", "keyframe", "actuators", "sensors", "control_dt_s"
@@ -742,7 +749,14 @@ def test_without_duration_the_mock_run_is_exactly_the_open_loop_run(workspace):
     # The existing mock system-test output: two simulator observations, the first carrying
     # the world; one robot observation. No control ticks.
     assert [m["step"] for m in sim] == [0, 1]
-    assert sim[0]["values"]["world"] == WORLD
+    from livingproof_worlds import load_world, world_sha256
+
+    expected_world = {
+        "spec": load_world(WORLD["id"], WORLD["version"]),
+        "sha256": world_sha256(WORLD["id"], WORLD["version"]),
+        **WORLD,
+    }
+    assert sim[0]["values"]["world"] == expected_world
     assert len(robot) == 1 and "tick" not in robot[0]["values"]
     observed = load_robot("mock").observe()
     assert robot[0] == {"time_s": observed.time_s, "values": observed.values}

@@ -854,7 +854,11 @@ def test_worlds_root_and_network_are_ignored(tmp_path, monkeypatch):
     assert run_doc["world"]["sha256"] == HALLWAY_SHA256
 
 
-def test_fallback_when_livingproof_worlds_not_installed(tmp_path, monkeypatch):
+def test_missing_livingproof_worlds_fails_without_fallback(tmp_path, monkeypatch):
+    import pytest
+
+    from livingproof_verifier.runner import VerificationExecutionError
+
     monkeypatch.setitem(sys.modules, "livingproof_worlds", None)
     work = tmp_path / "work"
     work.mkdir()
@@ -862,7 +866,6 @@ def test_fallback_when_livingproof_worlds_not_installed(tmp_path, monkeypatch):
     (work / "configuration-profile.json").write_bytes(CONFIG_PROFILE_BYTES)
     desc = _write_evaluator(work, monkeypatch)
 
-    # Without scenario: passthrough {id, version}, undeclared / no-world-document
     sims: list[FakeSimulator] = []
     orig_sim = runner._resolve_sim
     monkeypatch.setattr(
@@ -881,17 +884,22 @@ def test_fallback_when_livingproof_worlds_not_installed(tmp_path, monkeypatch):
         },
         name="plain.json",
     )
-    plain_outcome = run_verification(plain_cfg, work / "plain_out", robot="mock", sim="mock")
-    assert plain_outcome.verdict == "INCONCLUSIVE"
-    plain_run_dir, plain_run = _one_run(work / "plain_out")
-    assert not (plain_run_dir / "world/world.json").exists()
-    assert _boundary_check_for(plain_run_dir, plain_run) == {
-        "status": "undeclared",
-        "reason": "no-world-document",
-    }
-    assert sims[0].setup_configs[0]["world"] == {"id": "hallway-open", "version": "0.2.0"}
+    plain_out = work / "plain_out"
+    with pytest.raises(VerificationExecutionError, match="livingproof-worlds"):
+        run_verification(plain_cfg, plain_out, robot="mock", sim="mock")
+    assert len(sims) == 1
+    assert sims[0].setup_configs == []
+    assert not plain_out.exists()
 
-    # With scenario: fails naming both 'document' and 'livingproof-worlds'
+    plain_cli_out = work / "plain_cli_out"
+    plain_result = CliRunner().invoke(
+        verify,
+        ["run", "--config", str(plain_cfg), "--output", str(plain_cli_out), "--sim", "mock"],
+    )
+    assert plain_result.exit_code == 1
+    assert "livingproof-worlds" in plain_result.output
+    assert not plain_cli_out.exists()
+
     scen_cfg = _write_config(
         work,
         desc,
@@ -905,13 +913,87 @@ def test_fallback_when_livingproof_worlds_not_installed(tmp_path, monkeypatch):
         name="scen.json",
     )
     scen_out = work / "scen_out"
-    result = CliRunner().invoke(
+    scen_result = CliRunner().invoke(
         verify, ["run", "--config", str(scen_cfg), "--output", str(scen_out)]
     )
-    assert result.exit_code == 1
+    assert scen_result.exit_code == 1
     assert not scen_out.exists()
-    assert "must name a 'document'" in result.output
-    assert "livingproof-worlds" in result.output
+    assert "livingproof-worlds" in scen_result.output
+
+
+def test_pyproject_and_uv_lock_require_livingproof_worlds_2_2_or_newer():
+    import tomllib
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    repo_root = Path(__file__).resolve().parents[1]
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    reqs = [Requirement(dep) for dep in pyproject["project"]["dependencies"]]
+    world_reqs = [req for req in reqs if req.name == "livingproof-worlds"]
+    assert len(world_reqs) == 1
+    req = world_reqs[0]
+    assert all(spec.operator != "==" for spec in req.specifier)
+    assert Version("2.2.0") in req.specifier
+    assert Version("2.1.0") not in req.specifier
+
+    uv_lock = tomllib.loads((repo_root / "uv.lock").read_text(encoding="utf-8"))
+    world_pkgs = [pkg for pkg in uv_lock["package"] if pkg["name"] == "livingproof-worlds"]
+    assert len(world_pkgs) == 1
+    assert Version(world_pkgs[0]["version"]) >= Version("2.2.0")
+
+
+def test_real_installed_livingproof_worlds_resolves_hallway_open(tmp_path, monkeypatch):
+    import hashlib
+    from pathlib import Path
+
+    import livingproof_worlds
+
+    fixture_path = Path(__file__).resolve().parent / "fixtures" / "scenario" / "hallway-open.json"
+    hallway_bytes = fixture_path.read_bytes()
+    hallway_sha256 = hashlib.sha256(hallway_bytes).hexdigest()
+    assert livingproof_worlds.world_bytes("hallway-open", "0.2.0") == hallway_bytes
+    assert livingproof_worlds.world_sha256("hallway-open", "0.2.0") == hallway_sha256
+
+    work = tmp_path / "work"
+    work.mkdir()
+    desc = _write_evaluator(work, monkeypatch)
+    plain_cfg = _write_config(
+        work,
+        desc,
+        {
+            "name": "catalog-plain",
+            "duration_s": 0.2,
+            "world": {"id": "hallway-open", "version": "0.2.0"},
+        },
+        name="catalog-plain.json",
+    )
+    plain_out = work / "catalog_plain_out"
+    outcome = run_verification(plain_cfg, plain_out, robot="mock", sim="mock")
+    assert outcome.verdict in {"PASS", "INCONCLUSIVE"}
+    run_dir, run = _one_run(plain_out)
+    assert (run_dir / "world/world.json").read_bytes() == hallway_bytes
+    assert run["world"]["sha256"] == hallway_sha256
+
+    unknown_cfg = _write_config(
+        work,
+        desc,
+        {
+            "name": "catalog-unknown",
+            "duration_s": 0.2,
+            "world": {"id": "no-such-world", "version": "0.2.0"},
+        },
+        name="catalog-unknown.json",
+    )
+    unknown_out = work / "catalog_unknown_out"
+    result = CliRunner().invoke(
+        verify,
+        ["run", "--config", str(unknown_cfg), "--output", str(unknown_out), "--sim", "mock"],
+    )
+    assert result.exit_code == 1
+    assert "unknown world" in result.output
+    assert not unknown_out.exists()
 
 
 def test_unknown_world_without_available_worlds_still_fails_cleanly(tmp_path, monkeypatch):

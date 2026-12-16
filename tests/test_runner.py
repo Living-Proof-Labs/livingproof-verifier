@@ -372,7 +372,7 @@ def test_run_verification_records_the_simulator_through_the_api(monkeypatch, tmp
     from livingproof_sim import describe_sim
 
     monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
-    world = {"id": "unit-world", "version": "0.1.0"}
+    world = {"id": "hallway-open", "version": "0.2.0"}
     cfg = _write_config(tmp_path, {"verdict": "PASS"}, [_sim_evaluator()], {"world": world})
     outcome = run_verification(cfg, tmp_path / "out", sim="mock")
     info = describe_sim("mock")

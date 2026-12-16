@@ -1330,10 +1330,9 @@ def _trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> dict[st
     bytes that were read and ``spec`` is those bytes parsed as a JSON object; ``id`` and
     ``version`` are included when named and must match the document. ``{"id", "version"}``
     without ``document`` reads the world document from the installed ``livingproof-worlds``
-    package when present and passes ``{"spec", "sha256", "id", "version"}``; an unknown id or
-    version exits 1 before any simulator method runs. When ``livingproof-worlds`` is not
-    installed, ``{"id", "version"}`` is returned unchanged. Nothing here downloads or substitutes
-    a world, and ``trial.worlds_root`` is not consulted.
+    package and passes ``{"spec", "sha256", "id", "version"}``; an unknown id or version exits
+    1 before any simulator method runs. Nothing here downloads or substitutes a world, and
+    ``trial.worlds_root`` is not consulted.
     """
     return _resolve_trial_world(trial, context, base_dir).value
 
@@ -1347,10 +1346,7 @@ def _resolve_trial_world(trial: dict[str, Any], context: str, base_dir: Path) ->
     if problem is not None:
         raise _world_problem(context, problem)
     if "document" not in world:
-        installed = _load_installed_world(world, context)
-        if installed is None:
-            return _ResolvedWorld(world)
-        raw, passed = installed
+        raw, passed = _load_installed_world(world, context)
         return _ResolvedWorld(passed, raw_bytes=raw)
     path, raw, passed = _load_world_document_with_bytes(world, context, base_dir)
     return _ResolvedWorld(passed, source_path=path, raw_bytes=raw)
@@ -1422,15 +1418,16 @@ def _parse_world_bytes(
     return passed
 
 
-def _load_installed_world(
-    world: dict[str, Any], context: str
-) -> tuple[bytes, dict[str, Any]] | None:
-    """Read ``world`` (``{id, version}``) from installed ``livingproof-worlds`` if available."""
+def _load_installed_world(world: dict[str, Any], context: str) -> tuple[bytes, dict[str, Any]]:
+    """Read ``world`` (``{id, version}``) from the installed ``livingproof-worlds`` catalog."""
     try:
         worlds_pkg = importlib.import_module("livingproof_worlds")
     except ModuleNotFoundError as exc:
         if exc.name == "livingproof_worlds":
-            return None
+            raise _world_problem(
+                context,
+                f"cannot import livingproof-worlds ({exc}); install livingproof-worlds or provide 'document'",
+            ) from exc
         raise
     world_bytes_fn = getattr(worlds_pkg, "world_bytes", None)
     if not callable(world_bytes_fn):
@@ -1617,11 +1614,6 @@ def _resolve_trial_scenario(
     """
     context = f"Cannot resolve scenario {reference!r}"
     resolved_world = _resolve_trial_world(trial, context, base_dir)
-    if resolved_world.value is not None and "spec" not in resolved_world.value:
-        raise _world_problem(
-            context,
-            "must name a 'document' (or install livingproof-worlds): a scenario reads the world file",
-        )
     try:
         resolved = resolve_scenario(
             reference,
@@ -2718,10 +2710,9 @@ def run_verification(
     with ``document`` is read from that path and passed as ``{"spec", "sha256"}`` of the
     file, plus ``id`` and ``version`` only when the configuration names them. A
     ``trial.world`` of ``{"id", "version"}`` without ``document`` is resolved from the
-    installed ``livingproof-worlds`` package when present and passed as
+    installed ``livingproof-worlds`` package and passed as
     ``{"spec", "sha256", "id", "version"}`` (an unknown id or version exits 1 before any
-    simulator method runs), or passed unchanged when ``livingproof-worlds`` is not
-    installed. Its observations are recorded as
+    simulator method runs). Its observations are recorded as
     ``observation/sim-observations.mcap`` and ``describe_sim`` fills
     ``provenance.simulator``. The configured evidence manifest is the plan input. The copy
     recorded in the run keeps that document's other fields and replaces ``plan.trials.count``,
