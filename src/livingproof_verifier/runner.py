@@ -137,6 +137,10 @@ MAX_ROBOT_CALL_TIMEOUT_S = MAX_DURATION_S
 class VerificationExecutionError(RuntimeError):
     """Raised when a verification run cannot execute (distinct from a recorded FAIL)."""
 
+    def __init__(self, message: str, *, outcome: RunOutcome | None = None) -> None:
+        super().__init__(message)
+        self.outcome = outcome
+
 
 class RemovedConfigKeyError(VerificationExecutionError):
     """Raised when the configuration sets a key this format no longer accepts.
@@ -2831,7 +2835,7 @@ def run_verification(
     was called (including ``stop()``), still writes the run folder:
     verdict INCONCLUSIVE, ``trial.outcome`` ERROR, ``stop.json`` (role ``stop-record``) with
     livingproof-sim's ``execution-error`` record, no evaluators, and then VerificationExecutionError is
-    raised naming that run.json. Otherwise the trial runs as it always has.
+    raised naming that run.json (with ``outcome`` set to the recorded :class:`RunOutcome`). Otherwise the trial runs as it always has.
 
     ``robot_timeout_s`` is how long, in seconds, each robot call may take:
     ``capabilities``, ``observe``, and, when the loop is closed, ``model`` and
@@ -3316,15 +3320,17 @@ def run_verification(
             raise VerificationExecutionError(f"Cannot write the run result: {exc}") from exc
 
     result_path = stored / "run.json"
+    run_result = json.loads(result_path.read_text(encoding="utf-8"))
+    outcome = RunOutcome(
+        run_id=run_id, verdict=overall_verdict, result_path=result_path, result=run_result
+    )
     if trial_error is not None:
         # The run still could not execute: exit 1, with the recorded ERROR trial named.
         raise VerificationExecutionError(
-            f"{str(trial_error).rstrip('.')}. The trial is recorded as ERROR in {result_path}."
+            f"{str(trial_error).rstrip('.')}. The trial is recorded as ERROR in {result_path}.",
+            outcome=outcome,
         ) from trial_error
-    run_result = json.loads(result_path.read_text(encoding="utf-8"))
-    return RunOutcome(
-        run_id=run_id, verdict=overall_verdict, result_path=result_path, result=run_result
-    )
+    return outcome
 
 
 _MAX_SVG_META_BYTES = 2 * 1024 * 1024

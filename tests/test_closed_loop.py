@@ -1146,3 +1146,24 @@ def test_real_invalid_documents_are_wrapped_with_the_schema_error_as_cause(
         verifier_runner._check_sim_contract("loop", setup_config, trial)
     assert type(excinfo.value.__cause__) is ContractValidationError
     assert excinfo.value.__cause__.key == key
+
+
+def test_control_failure_writes_github_output_while_exiting_1(
+    workspace, plugins, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("CTL_MODE", "raise-on-7")
+    github_output = tmp_path / "github-output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(github_output))
+    config = _config(workspace, duration_s=1.0)
+    result = _cli(config, workspace, "--robot", "ctl", "--sim", "loop")
+    assert result.exit_code == 1
+    run_json = _assert_error_recorded(workspace["out"], "tick 7", "control exploded")
+    doc = json.loads(run_json.read_text(encoding="utf-8"))
+    values = dict(
+        line.split("=", 1) for line in github_output.read_text(encoding="utf-8").splitlines()
+    )
+    assert values == {
+        "run_json": str(run_json),
+        "run_id": doc["id"],
+        "verdict": "INCONCLUSIVE",
+    }

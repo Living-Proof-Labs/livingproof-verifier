@@ -2,6 +2,7 @@
 """Click CLI for the livingproof verifier plugin (``livingproof verifier run``)."""
 
 import os
+import stat
 from pathlib import Path
 
 import click
@@ -20,8 +21,9 @@ Example:
   livingproof verifier run --config verifier.json --output results/
 
 \b
-Every option can also be set with its LIVINGPROOF_VERIFIER_* environment
-variable (shown next to it). A flag beats its environment variable.
+Every verifier option can also be set with its LIVINGPROOF_VERIFIER_* environment
+variable (shown next to it; --github-output uses GITHUB_OUTPUT). A flag beats its
+environment variable.
 LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
@@ -118,11 +120,18 @@ running when the limit is reached, is exit 1 with a message naming the robot and
 the call. apply() is not called.
 
 \b
+--github-output PATH (GITHUB_OUTPUT) appends run_json, run_id, and verdict as GitHub
+Actions step outputs whenever a run folder is written, on both exit 0 and a recorded
+ERROR exit 1. Nothing is written when no run folder is recorded. Empty or
+whitespace-only values are unset.
+
+\b
 Exit codes:
   0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
   1  The run could not execute; no --result-file was written, and no run folder
      either, except for a simulator trial that started and failed (its trial is
-     recorded as ERROR, see above). This
+     recorded as ERROR, see above, and --github-output / GITHUB_OUTPUT still receives
+     its step outputs). This
      includes a malformed, unknown, version-mismatched, or unresolvable evaluator
      reference (such as a package missing its descriptor or needing "id"), an unknown
      --robot or --sim name (the message lists the installed
@@ -140,6 +149,7 @@ Exit codes:
 """
 
 ENV_PREFIX = "LIVINGPROOF_VERIFIER_"
+GITHUB_OUTPUT_ENV = "GITHUB_OUTPUT"
 
 
 class _SpaceSeparatedPath(click.Path):
@@ -151,6 +161,33 @@ class _SpaceSeparatedPath(click.Path):
 def _write_result_file(path: Path, run_json: Path, run_id: str, verdict: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"run_json={run_json}\nrun_id={run_id}\nverdict={verdict}\n", encoding="utf-8")
+
+
+def _format_step_output(key: str, value: str) -> str:
+    if "\n" not in value and "\r" not in value:
+        return f"{key}={value}\n"
+    delimiter = "__LIVINGPROOF_OUTPUT_EOF__"
+    while delimiter in value:
+        delimiter += "_"
+    return f"{key}<<{delimiter}\n{value}\n{delimiter}\n"
+
+
+def _write_github_output(path: Path, run_json: Path, run_id: str, verdict: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = "".join(
+        (
+            _format_step_output("run_json", str(run_json)),
+            _format_step_output("run_id", run_id),
+            _format_step_output("verdict", verdict),
+        )
+    ).encode("utf-8")
+    with path.open("a+b") as handle:
+        if stat.S_ISREG(os.fstat(handle.fileno()).st_mode) and handle.seek(0, os.SEEK_END) > 0:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                handle.seek(0, os.SEEK_END)
+                handle.write(b"\n")
+        handle.write(payload)
 
 
 @click.group(name="verifier")
@@ -284,6 +321,17 @@ def verify():
     help="On a completed run, also write KEY=VALUE lines (run_json, run_id, verdict) here, "
     "so CI can read the run.json path and verdict without parsing stdout.",
 )
+@click.option(
+    "--github-output",
+    "github_output",
+    envvar=GITHUB_OUTPUT_ENV,
+    show_envvar=True,
+    type=str,
+    metavar="PATH",
+    help="Append GitHub Actions step outputs (run_json, run_id, verdict) here whenever a "
+    "run is recorded, including a non-zero exit whose trial was recorded as ERROR. An empty "
+    "or whitespace-only value is unset, so the environment variable applies.",
+)
 def run_command(
     config_path: Path,
     output_dir: Path,
@@ -297,11 +345,26 @@ def run_command(
     ci_run_url: str | None,
     installed_packages: str | None,
     result_file: Path | None,
+    github_output: str | None,
 ):
     """Run the configured trial and evaluators and write one run folder under --output.
 
     Inline flags win over the config file.
     """
+    github_output_value = provenance_value(
+        github_output,
+        os.environ.get(GITHUB_OUTPUT_ENV),
+    )
+    github_output_path = Path(github_output_value) if github_output_value is not None else None
+    if (
+        github_output_path is not None
+        and github_output_path.exists()
+        and github_output_path.is_dir()
+    ):
+        raise click.ClickException(
+            f"GitHub output path is a directory: {github_output_path}. "
+            "Pass a file path via --github-output or GITHUB_OUTPUT."
+        )
     if result_file is not None:
         result_file.unlink(missing_ok=True)
     installed_packages_value = provenance_value(
@@ -327,7 +390,27 @@ def run_command(
             installed_packages=installed_packages_path,
         )
     except VerificationExecutionError as exc:
-        raise click.ClickException(str(exc)) from exc
+        message = str(exc)
+        if exc.outcome is not None and github_output_path is not None:
+            try:
+                _write_github_output(
+                    github_output_path,
+                    exc.outcome.result_path,
+                    exc.outcome.run_id,
+                    exc.outcome.verdict,
+                )
+            except OSError as write_exc:
+                message = f"{message}; cannot write GitHub output {github_output_path}: {write_exc}"
+        raise click.ClickException(message) from exc
+    if github_output_path is not None:
+        try:
+            _write_github_output(
+                github_output_path, outcome.result_path, outcome.run_id, outcome.verdict
+            )
+        except OSError as exc:
+            raise click.ClickException(
+                f"Cannot write GitHub output {github_output_path}: {exc}"
+            ) from exc
     if result_file is not None:
         _write_result_file(result_file, outcome.result_path, outcome.run_id, outcome.verdict)
     click.echo(f"Run {outcome.run_id}: {outcome.verdict} -> {outcome.result_path}")
