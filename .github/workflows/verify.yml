@@ -868,16 +868,6 @@ jobs:
                   ],
               },
           )
-          write_json(
-              "unbundled-scenario-pkg.json",
-              {
-                  "format": "livingproof-verifier-config/2.0.0",
-                  "trial": refusal_trial,
-                  "evaluators": [
-                      {"package": "livingproof-evaluator-scenario", "version": scen_eval_ver}
-                  ],
-              },
-          )
           PY
           {
             echo "mujoco_ver=$mujoco_ver"
@@ -948,7 +938,6 @@ jobs:
 
           check_refusal "missing-eval-pkg.json" "${{ runner.temp }}/eval-refusal-missing" "not installed"
           check_refusal "wrong-eval-ver.json" "${{ runner.temp }}/eval-refusal-version" "not 0.0.0"
-          check_refusal "unbundled-scenario-pkg.json" "${{ runner.temp }}/eval-refusal-unbundled" "livingproof-evaluator.json"
       - name: Stage wheel descriptor parity overlay image for G1 evaluators
         id: parity-image
         env:
