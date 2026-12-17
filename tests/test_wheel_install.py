@@ -156,7 +156,7 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     assert "PASS" in sim_run
     (sim_json,) = sim_out.glob("runs/*/run.json")
     sim_doc = json.loads(sim_json.read_text(encoding="utf-8"))
-    assert sim_doc["provenance"]["robot"] == {"name": "mock"}
+    assert sim_doc["provenance"]["robot"]["name"] == "mock"
     simulator = sim_doc["provenance"]["simulator"]
     assert simulator["name"] == "mock"
     assert simulator["distribution"] == "livingproof-sim"

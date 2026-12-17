@@ -61,6 +61,14 @@ digest-pinned reference (name:tag@sha256:...). Outside the image there is no
 provenance.image.
 
 \b
+run.json also has provenance.packages: every installed livingproof* distribution as
+{"distribution", "version", "source"}. source is "installed" for a distribution that
+--installed-packages reports or that was installed from a file, URL or directory (its
+metadata has direct_url.json), and "image" for every other one inside a livingproof image.
+Outside an image every distribution is "installed". Requires livingproof-results 4.6.0 or
+later.
+
+\b
 provenance.commit and provenance.ci_run_url come from --commit and --ci-run-url
 (LIVINGPROOF_VERIFIER_COMMIT, LIVINGPROOF_VERIFIER_CI_RUN_URL), or else from the
 config's provenance block, or else are null. Values are stripped, and an empty or
@@ -251,7 +259,8 @@ def verify():
     help="Robot to drive, by installed name or id@version (overrides trial.robot). Resolved "
     "through livingproof-robot's load_robot; mock is built in. Stripped; an empty or "
     "whitespace-only value is unset, so the environment variable, then trial.robot, applies. "
-    "When a robot runs, run.json records its name in provenance.robot.",
+    "When a robot runs, run.json records provenance.robot: its name and, when its "
+    "livingproof.robots entry point is installed, the distribution, version and entry_point.",
 )
 @click.option(
     "--robot-timeout",
