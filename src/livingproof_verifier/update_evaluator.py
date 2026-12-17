@@ -14,6 +14,7 @@ from livingproof_results import Run, RunWriter, verify_run
 from livingproof_results.run import (
     ROLE_EVALUATOR_OUTPUT,
     ROLE_EVALUATOR_RESULT,
+    ROLE_REVIEW_INSTRUCTIONS,
     resolve_in_folder,
     write_json_atomic,
 )
@@ -73,8 +74,15 @@ def _index_entry(
         source = _bundle_file(root, name)
         if role == ROLE_EVALUATOR_RESULT and name == prefix + "result.json":
             results += 1
+        elif role == ROLE_REVIEW_INSTRUCTIONS and name.startswith(
+            (prefix + "output/", prefix + "review-instructions/")
+        ):
+            pass
         elif role != ROLE_EVALUATOR_OUTPUT or not name.startswith(prefix + "output/"):
-            raise ValueError("Evaluator files must be its result.json or files under its output/.")
+            raise ValueError(
+                "Evaluator files must be its result.json, output/ files, or "
+                "review-instructions/ files."
+            )
         if name in recorded:
             raise ValueError(f"File {name!r} is already recorded.")
         artifact = writer.add_file(

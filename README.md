@@ -155,8 +155,9 @@ The bundle index is a JSON list. Each entry has an `evaluator` object with
 `id`, `title`, `version` and `verdict`, and a `files` list with `path`, `role`,
 `title` and `description`. File paths are relative to the bundle index and
 match their destination in Results. Declare one `evaluator-result` at
-`evaluators/<id>/result.json` and any `evaluator-output` under
-`evaluators/<id>/output/`.
+`evaluators/<id>/result.json`, any `evaluator-output` under
+`evaluators/<id>/output/`, and any `review-instructions` under
+`evaluators/<id>/output/` or `evaluators/<id>/review-instructions/`.
 
 The command verifies the predecessor, keeps the run ID and recorded grade,
 and writes the next revision to a new folder. It does not execute the trial
