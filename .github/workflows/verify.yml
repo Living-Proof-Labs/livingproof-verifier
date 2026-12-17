@@ -1133,7 +1133,7 @@ jobs:
                 --no-deps --force-reinstall \
                 /tmp/candidate/livingproof_verifier-*.whl
               /tmp/uv pip install --no-cache --python /opt/livingproof/bin/python \
-                "livingproof-worlds>=2.2.0"
+                "livingproof-worlds>=2.2.0" "livingproof-results>=4.5.0"
               /tmp/uv pip check --python /opt/livingproof/bin/python
               /opt/livingproof/bin/python -c "import os, re; from importlib.metadata import version; from livingproof_worlds import world_sha256; worlds_ver = version(\"livingproof-worlds\"); m = re.match(r\"^(\\d+)\\.(\\d+)\\.(\\d+)\", worlds_ver); assert m and tuple(int(g) for g in m.groups()) >= (2, 2, 0), worlds_ver; sha = world_sha256(\"hallway-open\", \"0.2.0\"); assert sha == os.environ[\"EXPECTED_SHA\"], sha; print(\"verifier:\", version(\"livingproof-verifier\"), \"worlds:\", worlds_ver, \"sha256:\", sha)"
               chmod -R a+rX /opt/livingproof

@@ -65,6 +65,13 @@ config's provenance block, or else are null. Values are stripped, and an empty o
 whitespace-only value at any level is unset, so the next level applies.
 
 \b
+--installed-packages PATH (LIVINGPROOF_VERIFIER_INSTALLED_PACKAGES) reads the JSON
+file written by `livingproof install --json` and records provenance.installed_packages
+(requires livingproof-results 4.5.0 or later). Empty or whitespace-only values leave it
+unset and omitted from provenance; malformed files or entries lacking wheel/sha256 exit 1
+before execution starts.
+
+\b
 With a robot and a simulator (--robot/--sim or trial.robot/trial.sim), trial.duration_s (a number, 0 < s <= 600) and the optional
 trial.command (a JSON object) close the control loop when the simulator has
 run_with_robot and the robot has model() and control(): the simulator is given the
@@ -124,7 +131,8 @@ Exit codes:
      unknown trial.configuration or missing bundled robot profiles, an invalid
      trial.world (including a missing world document, an unknown world id or version,
      or an id or version that does not match that document), an invalid trial.duration_s
-     or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a robot call that raises
+     or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a missing
+     or invalid --installed-packages manifest, a robot call that raises
      SystemExit or exceeds --robot-timeout, a robot whose control() raises (the
      message names the robot and the tick), and a simulator whose setup, run or
      stop fails.
@@ -257,6 +265,17 @@ def verify():
     "the environment variable, then the config, applies.",
 )
 @click.option(
+    "--installed-packages",
+    "installed_packages",
+    envvar=ENV_PREFIX + "INSTALLED_PACKAGES",
+    show_envvar=True,
+    type=str,
+    metavar="PATH",
+    help="Path to the JSON output of `livingproof install --json`, recorded as run.json "
+    "provenance.installed_packages. An empty or whitespace-only value is unset, so the "
+    "environment variable applies.",
+)
+@click.option(
     "--result-file",
     "result_file",
     envvar=ENV_PREFIX + "RESULT_FILE",
@@ -276,6 +295,7 @@ def run_command(
     media: bool,
     commit: str | None,
     ci_run_url: str | None,
+    installed_packages: str | None,
     result_file: Path | None,
 ):
     """Run the configured trial and evaluators and write one run folder under --output.
@@ -284,6 +304,13 @@ def run_command(
     """
     if result_file is not None:
         result_file.unlink(missing_ok=True)
+    installed_packages_value = provenance_value(
+        installed_packages,
+        os.environ.get(ENV_PREFIX + "INSTALLED_PACKAGES"),
+    )
+    installed_packages_path = (
+        Path(installed_packages_value) if installed_packages_value is not None else None
+    )
     try:
         outcome = run_verification(
             config_path,
@@ -297,6 +324,7 @@ def run_command(
             # An empty or whitespace-only flag is unset, so its environment variable applies.
             commit=provenance_value(commit, os.environ.get(ENV_PREFIX + "COMMIT")),
             ci_run_url=provenance_value(ci_run_url, os.environ.get(ENV_PREFIX + "CI_RUN_URL")),
+            installed_packages=installed_packages_path,
         )
     except VerificationExecutionError as exc:
         raise click.ClickException(str(exc)) from exc

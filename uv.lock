@@ -110,15 +110,15 @@ wheels = [
 
 [[package]]
 name = "livingproof-results"
-version = "4.4.1"
+version = "4.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "jsonschema" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d9/9b/9815de12a2e0697acde5142a1e01045d00533594d9301c81e5230fed7d47/livingproof_results-4.4.1.tar.gz", hash = "sha256:2d91af7bd0341bdab9f4d796c886dc86e5a9fa88466d50e246d10b4d394b1e82", size = 116487, upload-time = "2026-12-17T04:00:32.516Z" }
+sdist = { url = "https://github.com/Living-Proof-Labs/livingproof-results/releases/download/v4.5.0/livingproof_results-4.5.0.tar.gz", hash = "sha256:2bec348bdb8f5811f260a19ba34fde76cb2408495e324a979602dada0233feb8", size = 118397 }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b3/45/03317fc91cd5dcf2461060cf204075564404acc30200c9e00f336854fbfc/livingproof_results-4.4.1-py3-none-any.whl", hash = "sha256:6daf6984fb2b67858b8286afee679903cc94dcc29358d3301239536eb63b19f0", size = 42425, upload-time = "2026-12-17T04:00:31.102Z" },
+    { url = "https://github.com/Living-Proof-Labs/livingproof-results/releases/download/v4.5.0/livingproof_results-4.5.0-py3-none-any.whl", hash = "sha256:02d05e54ff1a6b3059756538083442d4e5ffb85b0ccac6d43a31a62a956c5d44", size = 42819 },
 ]
 
 [[package]]
@@ -185,7 +185,7 @@ dev = [
 requires-dist = [
     { name = "click", specifier = ">=8.1" },
     { name = "jsonschema", specifier = ">=4.18.0" },
-    { name = "livingproof-results", specifier = ">=4.2.0" },
+    { name = "livingproof-results", specifier = ">=4.5.0" },
     { name = "livingproof-robot", specifier = ">=4.0.0" },
     { name = "livingproof-scenario-parameters", specifier = ">=3.4.0" },
     { name = "livingproof-sim", specifier = ">=5.1.0" },

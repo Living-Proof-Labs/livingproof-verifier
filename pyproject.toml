@@ -12,8 +12,8 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
-    # 4.2.0 is the first Results release with revisioned run manifests.
-    "livingproof-results>=4.2.0",
+    # 4.5.0 adds optional provenance.installed_packages in run.schema.json.
+    "livingproof-results>=4.5.0",
     # The robot schema validators (livingproof-robot#25) first ship in 2.0.0, but
     # livingproof-sim 5.0.0 requires livingproof-robot>=4.0.0, so 4.0.0 is the lowest
     # version that installs.
