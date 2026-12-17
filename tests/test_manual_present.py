@@ -88,3 +88,17 @@ def test_release_builds_the_manual_after_release_and_deploys_it() -> None:
     assert deploy and "build-manual" in [n.strip() for n in deploy[1].split(",")], (
         "deploy-docs must need build-manual"
     )
+
+
+def test_pages_deploys_use_shared_action_and_attempt_scoped_artifacts() -> None:
+    expected_name = "github-pages-${{ github.run_attempt }}"
+    shared_deploy = "Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@"
+    for workflow_name in ("manual.yml", "manual-previews.yml", "release.yml"):
+        text = (WORKFLOWS / workflow_name).read_text()
+        assert not re.search(r"uses:\s+actions/deploy-pages@", text), workflow_name
+        assert not re.search(r"uses:\s+actions/upload-pages-artifact@", text), workflow_name
+        assert f"artifact-name: {expected_name}" in text, workflow_name
+        if workflow_name in ("manual-previews.yml", "release.yml"):
+            assert shared_deploy in text, workflow_name
+            assert f"artifact_name: {expected_name}" in text, workflow_name
+
