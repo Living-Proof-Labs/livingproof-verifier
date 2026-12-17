@@ -47,7 +47,7 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Build tagged wheel, source archive, and checksums
         id: package
-        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@ecba3b853abfacabaa1ff8443e72d10ad504097a # v1.3.7
+        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@d501159d9790e1538d05182f1daff91587eabf9e # v1.3.11
         with:
           out-dir: dist
           smoke-import: livingproof_verifier
@@ -79,7 +79,7 @@ jobs:
         working-directory: dist
         run: sha256sum --strict -c SHA256SUMS
       - name: Attach assets and publish draft release
-        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@27183ebdd7661f0c31ae27e4fa778eaaa2753483 # v10.0.34
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@d3be382efa685a34b1956392ae541d82f0e8901e # v10.0.37
         with:
           asset-policy: strict
           tag: ${{ needs.release.outputs.git-tag }}
@@ -107,7 +107,7 @@ jobs:
       group: queue-pypi-${{ needs.release.outputs.git-tag }}
       cancel-in-progress: false
     steps:
-      - uses: Living-Proof-Labs/pypi-action/.github/actions/dispatch-pypi@ecba3b853abfacabaa1ff8443e72d10ad504097a # v1.3.7
+      - uses: Living-Proof-Labs/pypi-action/.github/actions/dispatch-pypi@d501159d9790e1538d05182f1daff91587eabf9e # v1.3.11
         with:
           tag: ${{ needs.release.outputs.git-tag }}
           source-sha: ${{ needs.release.outputs.commit }}
@@ -129,7 +129,7 @@ jobs:
           ref: ${{ needs.release.outputs.git-tag }}
           persist-credentials: false
       - id: build
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@28e3b26caf4690e05a90e909455437ac64a7778e # v2.4.2
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@d63892a3d2549c6e33910d9dae64e5a5d989ad8e # v2.4.6
         with:
           mode: release
           version: ${{ needs.release.outputs.version }}
@@ -213,7 +213,7 @@ jobs:
           tar -xf "${{ steps.pages-id-first.outcome == 'success' && steps.pages-id-first.outputs.download-path || steps.pages-id-retry.outputs.download-path }}/${{ needs.build-manual.outputs.artifact-name }}/artifact.tar" -C "${{ runner.temp }}/release-manual"
           test -f "${{ runner.temp }}/release-manual/index.html"
       - name: Assemble open PR previews
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@28e3b26caf4690e05a90e909455437ac64a7778e # v2.4.2
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@d63892a3d2549c6e33910d9dae64e5a5d989ad8e # v2.4.6
         with:
           main-dir: ${{ runner.temp }}/release-manual
           preview-workflow: verify.yml
