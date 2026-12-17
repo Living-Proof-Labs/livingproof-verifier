@@ -283,6 +283,32 @@ def test_load_installed_packages_rejects_legacy_entry_without_wheel_or_sha256(tm
             {
                 "installed": [
                     {
+                        "name": "pkg name",
+                        "version": "1.0.0",
+                        "wheel": "pkg-1.0.0-py3-none-any.whl",
+                        "sha256": VALID_SHA_A,
+                    }
+                ]
+            },
+            "invalid 'name'",
+        ),
+        (
+            {
+                "installed": [
+                    {
+                        "name": "pkg",
+                        "version": "1.0\n0",
+                        "wheel": "pkg-1.0.0-py3-none-any.whl",
+                        "sha256": VALID_SHA_A,
+                    }
+                ]
+            },
+            "invalid 'version'",
+        ),
+        (
+            {
+                "installed": [
+                    {
                         "name": "My_Pkg.Name",
                         "version": "1.0.0",
                         "wheel": "my_pkg_name-1.0.0-py3-none-any.whl",
@@ -304,6 +330,75 @@ def test_load_installed_packages_rejects_malformed_payloads(tmp_path, payload, m
     bad = _write_manifest(tmp_path / "bad.json", payload)
     with pytest.raises(VerificationExecutionError, match=match):
         load_installed_packages(bad)
+
+
+def test_load_installed_packages_uses_index_label_for_whitespace_name(tmp_path):
+    bad = _write_manifest(
+        tmp_path / "blank-name.json",
+        {
+            "installed": [
+                {
+                    "name": "   ",
+                    "version": "1.0.0",
+                    "wheel": "pkg-1.0.0-py3-none-any.whl",
+                    "sha256": VALID_SHA_A,
+                }
+            ]
+        },
+    )
+    with pytest.raises(VerificationExecutionError, match="at index 0"):
+        load_installed_packages(bad)
+
+
+def test_load_installed_packages_rejects_invalid_utf8_and_json(tmp_path):
+    bad_utf8 = tmp_path / "bytes.json"
+    bad_utf8.write_bytes(b"\xff\xfe")
+    with pytest.raises(VerificationExecutionError, match="Could not read"):
+        load_installed_packages(bad_utf8)
+
+    bad_json = tmp_path / "broken.json"
+    bad_json.write_text("{broken", encoding="utf-8")
+    with pytest.raises(VerificationExecutionError, match="not valid JSON"):
+        load_installed_packages(bad_json)
+
+
+def test_inconclusive_trial_error_still_records_installed_packages(env, monkeypatch):
+    from livingproof_sim import SimInfo
+
+    root, cfg_path = env
+    manifest_path = _write_manifest(root / "installed.json", {"installed": _sample_records()})
+    out = root / "out-error"
+
+    class FailingSim:
+        def setup(self, config):
+            return None
+
+        def run(self, trial):
+            raise RuntimeError("simulated crash after run started")
+
+        def stop(self):
+            return None
+
+    monkeypatch.setattr(
+        "livingproof_verifier.runner._resolve_sim_ref",
+        lambda ref, *, source, require_version: (
+            FailingSim(),
+            SimInfo(
+                name="mock",
+                distribution="livingproof-sim",
+                version="0.0.0",
+                entry_point="mock",
+            ),
+            "mock",
+        ),
+    )
+
+    with pytest.raises(VerificationExecutionError, match="run.json"):
+        run_verification(cfg_path, out, sim="mock", media=False, installed_packages=manifest_path)
+
+    run = verify_run(next((out / "runs").iterdir()))
+    assert run.manifest["verdict"] == "INCONCLUSIVE"
+    assert run.manifest["provenance"]["installed_packages"] == _sample_records()
 
 
 def test_cli_invalid_installed_packages_fails_before_writing_run_or_result_file(env):

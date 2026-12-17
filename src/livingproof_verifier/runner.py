@@ -219,10 +219,10 @@ def _canonical_dist_name(name: str) -> str:
 
 
 def _require_clean_token(value: object, *, field: str, entry_label: str, path: Path) -> str:
-    if not isinstance(value, str) or not value or value != value.strip():
+    if not isinstance(value, str) or not value or any(ch.isspace() for ch in value):
         raise VerificationExecutionError(
             f"Installed-packages entry {entry_label} in {path} has invalid {field!r}: "
-            "expected a non-empty string without surrounding whitespace."
+            "expected a non-empty string without whitespace."
         )
     return value
 
@@ -280,7 +280,9 @@ def load_installed_packages(source: Path) -> list[dict[str, str]]:
             )
         raw_name = entry.get("name")
         entry_label = (
-            f"'{raw_name}'" if isinstance(raw_name, str) and raw_name else f"at index {index}"
+            f"'{raw_name}'"
+            if isinstance(raw_name, str) and raw_name.strip()
+            else f"at index {index}"
         )
         if "wheel" not in entry or "sha256" not in entry:
             raise VerificationExecutionError(
@@ -611,10 +613,6 @@ def _check_trial_name(trial_name: str) -> None:
 _PROVIDER_NAME = re.compile(r"[a-z][a-z0-9-]*")
 _PROVIDER_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 ROBOT_ENTRY_POINT_GROUP = "livingproof.robots"
-
-
-def _canonical_dist_name(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 _EVALUATOR_PACKAGE_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")

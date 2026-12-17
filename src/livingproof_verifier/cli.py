@@ -65,6 +65,13 @@ config's provenance block, or else are null. Values are stripped, and an empty o
 whitespace-only value at any level is unset, so the next level applies.
 
 \b
+--installed-packages PATH (LIVINGPROOF_VERIFIER_INSTALLED_PACKAGES) reads the JSON
+file written by `livingproof install --json` and records provenance.installed_packages
+(requires livingproof-results 4.5.0 or later). Empty or whitespace-only values leave it
+unset and omitted from provenance; malformed files or entries lacking wheel/sha256 exit 1
+before execution starts.
+
+\b
 With a robot and a simulator (--robot/--sim or trial.robot/trial.sim), trial.duration_s (a number, 0 < s <= 600) and the optional
 trial.command (a JSON object) close the control loop when the simulator has
 run_with_robot and the robot has model() and control(): the simulator is given the

@@ -27,7 +27,7 @@ integration.
   A configured `id` or `version` must match the document's `id` and
   `content_version`. The verifier does not download a world, and it passes the same
   value to every simulator, including `mock`.
-- `--installed-packages PATH` (or `LIVINGPROOF_VERIFIER_INSTALLED_PACKAGES`) reads the JSON output of `livingproof install --json` and records each installed distribution's `name`, `version`, `wheel` filename and verified `sha256` digest under `provenance.installed_packages` in `run.json` (`livingproof-results` 4.5.0 or later). When unset or empty, `provenance.installed_packages` is omitted. A missing, malformed, empty, duplicate, or legacy (`wheel`/`sha256`-less) file exits `1` before execution starts and writes no run folder.
+- `--installed-packages PATH` (or `LIVINGPROOF_VERIFIER_INSTALLED_PACKAGES`) reads the JSON output of `livingproof install --json` and records each installed distribution's `name`, `version`, `wheel` filename and verified `sha256` digest under `provenance.installed_packages` in `run.json` (`livingproof-results` 4.5.0 or later). When unset or empty, `provenance.installed_packages` is omitted. A missing, malformed, empty, duplicate, or legacy file with entries lacking `wheel` or `sha256` exits `1` before execution starts and writes no run folder.
 
 ## First useful action
 
