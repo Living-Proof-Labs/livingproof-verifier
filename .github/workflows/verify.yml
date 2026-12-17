@@ -308,7 +308,7 @@ jobs:
           run_json = Path(os.environ["RUN_JSON"])
           doc = json.loads(run_json.read_text(encoding="utf-8"))
           assert doc["verdict"] == "PASS"
-          assert doc["provenance"]["robot"] == {"name": "mock"}
+          assert doc["provenance"]["robot"]["name"] == "mock"
           assert doc["provenance"]["simulator"]["name"] == "mock"
           assert doc["provenance"]["simulator"]["version"] == version("livingproof-sim")
           assert "world" not in doc
@@ -358,7 +358,7 @@ jobs:
         uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
         with:
           step: load-image
-          image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
       - name: Install candidate verifier into Living Proof image
         id: candidate-image
         env:
@@ -569,7 +569,7 @@ jobs:
           run_json = Path(os.environ["RUN_JSON"])
           run_doc = json.loads(run_json.read_text(encoding="utf-8"))
           assert run_doc["provenance"]["verifier_version"] == os.environ["EXPECTED_VERSION"], run_doc["provenance"]
-          assert run_doc["provenance"]["robot"] == {"name": "g1"}, run_doc["provenance"]
+          assert run_doc["provenance"]["robot"]["name"] == "g1", run_doc["provenance"]
           assert run_doc["provenance"]["simulator"]["name"] == "mujoco", run_doc["provenance"]
           assert run_doc["provenance"]["simulator"]["version"] == os.environ["MUJOCO_VER"], run_doc["provenance"]
           assert [e["id"] for e in run_doc["evaluators"]] == ["livingproof-scenario"], run_doc["evaluators"]
@@ -659,7 +659,7 @@ jobs:
         uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
         with:
           step: load-image
-          image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
       - name: Install candidate verifier into Living Proof image
         id: candidate-image
         env:
@@ -1061,7 +1061,7 @@ jobs:
 
           for doc in (desc_doc, pkg_doc):
               assert doc["provenance"]["verifier_version"] == os.environ["EXPECTED_VERSION"], doc["provenance"]
-              assert doc["provenance"]["robot"] == {"name": "g1"}, doc["provenance"]
+              assert doc["provenance"]["robot"]["name"] == "g1", doc["provenance"]
               assert doc["provenance"]["simulator"]["name"] == "mujoco", doc["provenance"]
               assert doc["provenance"]["simulator"]["version"] == os.environ["MUJOCO_VER"], doc["provenance"]
               assert [e["id"] for e in doc["evaluators"]] == [
@@ -1116,7 +1116,7 @@ jobs:
         uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
         with:
           step: load-image
-          image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
 
       - name: Install candidate verifier and livingproof-worlds in image
         id: prep
