@@ -12,6 +12,7 @@ import dataclasses
 import hashlib
 import inspect
 import json
+import re
 import shutil
 import sys
 import textwrap
@@ -26,6 +27,7 @@ from referencing import Registry, Resource
 from livingproof_verifier.cli import verify
 from livingproof_verifier.runner import (
     CONFIG_FORMAT,
+    MissingScenarioError,
     VerificationExecutionError,
     WorldDocumentError,
     run_verification,
@@ -782,3 +784,51 @@ def test_a_trial_without_a_scenario_gives_the_simulator_no_start_place(workspace
 def test_the_start_place_passes_livingproof_sims_setup_check_with_its_mock(workspace):
     outcome = _run(workspace, sim="mock")
     assert outcome.result_path.is_file()
+
+
+def _trial_names(outcome) -> tuple[str, str]:
+    manifest = _recorded_manifest(outcome)
+    return outcome.result["trial"]["name"], manifest["id"]
+
+
+def test_a_config_without_trial_name_names_the_trial_after_its_inputs(workspace):
+    outcome = _run(workspace, name=None)
+    name, manifest_id = _trial_names(outcome)
+    # The fixture config gives explicit profile files, which count as overrides.
+    assert re.fullmatch(r"walk-hallway-mock-spy-x[0-9a-f]{8}", name)
+    assert manifest_id == name
+    assert "0.2.0" not in name
+
+
+def test_the_same_inputs_give_the_same_name_and_an_override_gives_another(workspace):
+    first = _trial_names(_run(workspace, name=None))[0]
+    again = _trial_names(_run(workspace, name=None))[0]
+    changed = _trial_names(_run(workspace, name=None, duration_s=5.0))[0]
+    assert first == again
+    assert changed != first
+
+
+def test_a_configured_trial_name_is_kept_unchanged(workspace):
+    outcome = _run(workspace, name="My Custom.Name")
+    assert _trial_names(outcome) == ("My Custom.Name", "My Custom.Name")
+
+
+def test_the_run_names_the_scenario_with_its_version_even_though_the_name_has_none(workspace):
+    outcome = _run(workspace, name=None)
+    assert outcome.result["scenario"]["id"] == "walk-hallway"
+    assert outcome.result["scenario"]["version"] == "0.2.0"
+    assert "0.2.0" not in outcome.result["trial"]["name"]
+
+
+def test_no_trial_name_and_no_scenario_is_a_typed_refusal_with_nothing_written(workspace):
+    with pytest.raises(MissingScenarioError) as refused:
+        _run(workspace, name=None, scenario=None)
+    assert isinstance(refused.value, VerificationExecutionError)
+    assert refused.value.key == "trial.scenario"
+    assert not workspace["out"].exists()
+    assert _events(workspace) == {}
+
+
+def test_a_trial_name_without_a_scenario_still_runs_as_before(workspace):
+    outcome = _run(workspace, name="named-only", scenario=None)
+    assert outcome.result["trial"]["name"] == "named-only"
