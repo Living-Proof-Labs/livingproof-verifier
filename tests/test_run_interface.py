@@ -1869,10 +1869,13 @@ def test_github_output_flag_overrides_env_and_appends_preserving_existing_lines(
 
 
 @pytest.mark.parametrize("raw", ["", "   "])
-def test_empty_or_whitespace_github_output_is_unset(workspace, tmp_path, raw):
+def test_empty_or_whitespace_github_output_is_unset(workspace, tmp_path, monkeypatch, raw):
+    cwd = tmp_path / "isolated-cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
     result = _run(*_drive_args(workspace), "--github-output", raw, env={"GITHUB_OUTPUT": raw})
     assert result.exit_code == 0, result.stderr
-    assert not (tmp_path / "run_json").exists()
+    assert list(cwd.iterdir()) == []
 
 
 def test_github_output_directory_exits_1_before_writing_run(workspace, tmp_path):

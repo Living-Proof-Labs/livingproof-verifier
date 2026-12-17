@@ -8,7 +8,7 @@ from pathlib import Path
 from click.testing import CliRunner
 from packaging.requirements import Requirement
 
-from livingproof_verifier.cli import verify
+from livingproof_verifier.cli import _format_step_output, verify
 from livingproof_verifier.runner import RunOutcome, VerificationExecutionError
 
 
@@ -171,6 +171,75 @@ def test_verify_run_reports_github_output_write_error_after_recorded_error(monke
     assert "Simulator failed." in result.output
     assert "cannot write GitHub output" in result.output
     assert "Traceback" not in result.output
+
+
+def test_format_step_output_uses_non_colliding_heredoc_for_multiline_values():
+    assert _format_step_output("verdict", "PASS") == "verdict=PASS\n"
+    multiline = _format_step_output("run_json", "a\n__LIVINGPROOF_OUTPUT_EOF__\nb")
+    assert multiline == (
+        "run_json<<__LIVINGPROOF_OUTPUT_EOF___\n"
+        "a\n__LIVINGPROOF_OUTPUT_EOF__\nb\n"
+        "__LIVINGPROOF_OUTPUT_EOF___\n"
+    )
+
+
+def test_verify_run_writes_github_output_to_non_regular_fifo(monkeypatch, tmp_path):
+    import os
+    import threading
+
+    fifo = tmp_path / "output.fifo"
+    os.mkfifo(fifo)
+    config = tmp_path / "config.json"
+    config.write_text("{}", encoding="utf-8")
+    run_json = tmp_path / "out" / "runs" / "0123" / "run.json"
+
+    def ok(cfg, out, **kwargs):
+        return RunOutcome(
+            run_id="0123",
+            verdict="PASS",
+            result_path=run_json,
+            result={"id": "0123", "verdict": "PASS"},
+        )
+
+    monkeypatch.setattr("livingproof_verifier.cli.run_verification", ok)
+    received: list[str] = []
+    ready = threading.Event()
+
+    def reader() -> None:
+        fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+        ready.set()
+        chunks: list[bytes] = []
+        import select
+
+        while True:
+            readable, _, _ = select.select([fd], [], [], 2.0)
+            if not readable:
+                break
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        os.close(fd)
+        received.append(b"".join(chunks).decode("utf-8"))
+
+    t = threading.Thread(target=reader)
+    t.start()
+    ready.wait(timeout=2.0)
+    result = CliRunner().invoke(
+        verify,
+        [
+            "run",
+            "--config",
+            str(config),
+            "--output",
+            str(tmp_path / "out"),
+            "--github-output",
+            str(fifo),
+        ],
+    )
+    t.join(timeout=3.0)
+    assert result.exit_code == 0, result.output
+    assert received == [f"run_json={run_json}\nrun_id=0123\nverdict=PASS\n"]
 
 
 def test_does_not_depend_on_umbrella_cli():

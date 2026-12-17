@@ -181,6 +181,10 @@ def _write_github_output(path: Path, run_json: Path, run_id: str, verdict: str) 
             _format_step_output("verdict", verdict),
         )
     ).encode("utf-8")
+    if path.exists() and not stat.S_ISREG(path.stat().st_mode):
+        with path.open("ab") as handle:
+            handle.write(payload)
+        return
     with path.open("a+b") as handle:
         if stat.S_ISREG(os.fstat(handle.fileno()).st_mode) and handle.seek(0, os.SEEK_END) > 0:
             handle.seek(-1, os.SEEK_END)
