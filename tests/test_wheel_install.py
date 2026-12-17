@@ -172,3 +172,25 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     assert sim_doc["id"] in _run(
         [bin_dir / "livingproof-results", "verify", sim_json.parent], tmp_path
     )
+
+    # The installed CLI writes GITHUB_OUTPUT step outputs when requested.
+    gh_out = tmp_path / "github-output.txt"
+    env = {**os.environ, "GITHUB_OUTPUT": str(gh_out)}
+    gh_out_dir = tmp_path / "gh-output-run"
+    gh_proc = subprocess.run(
+        [str(cli), "run", "--config", str(fixture_cfg), "--output", str(gh_out_dir)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert gh_proc.returncode == 0, gh_proc.stdout + gh_proc.stderr
+    (gh_json,) = gh_out_dir.glob("runs/*/run.json")
+    gh_doc = json.loads(gh_json.read_text(encoding="utf-8"))
+    gh_values = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines())
+    assert gh_values == {
+        "run_json": str(gh_json),
+        "run_id": gh_doc["id"],
+        "verdict": "PASS",
+    }

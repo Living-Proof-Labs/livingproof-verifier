@@ -1826,3 +1826,120 @@ def test_help_epilog_has_no_stray_blank_lines():
     assert [n for n, line in enumerate(lines) if line and not line.strip(" \b")] == []
     # Paragraphs are separated by exactly one empty line.
     assert "\n\n\n" not in output
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_github_output_writes_run_json_run_id_and_verdict(workspace, tmp_path, via_env):
+    github_output = tmp_path / "nested" / "github-output.txt"
+    args = _drive_args(workspace)
+    env = None
+    if via_env:
+        env = {"GITHUB_OUTPUT": str(github_output)}
+    else:
+        args += ["--github-output", str(github_output)]
+    result = _run(*args, env=env)
+    assert result.exit_code == 0, result.stderr
+    values = _read_result_file(github_output)
+    run_json = json.loads(Path(values["run_json"]).read_text(encoding="utf-8"))
+    assert values["verdict"] == run_json["verdict"] == "PASS"
+    assert values["run_id"] == run_json["id"]
+
+
+def test_github_output_flag_overrides_env_and_appends_preserving_existing_lines(
+    workspace, tmp_path
+):
+    env_output = tmp_path / "env-output.txt"
+    flag_output = tmp_path / "flag-output.txt"
+    # Existing content without a trailing newline (multi-byte UTF-8) must remain intact.
+    flag_output.write_text("prior=café", encoding="utf-8")
+    result = _run(
+        *_drive_args(workspace),
+        "--github-output",
+        str(flag_output),
+        env={"GITHUB_OUTPUT": str(env_output)},
+    )
+    assert result.exit_code == 0, result.stderr
+    assert not env_output.exists()
+    lines = flag_output.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "prior=café"
+    values = dict(line.split("=", 1) for line in lines[1:])
+    run_json = json.loads(Path(values["run_json"]).read_text(encoding="utf-8"))
+    assert values["verdict"] == "PASS"
+    assert values["run_id"] == run_json["id"]
+
+
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_empty_or_whitespace_github_output_is_unset(workspace, tmp_path, monkeypatch, raw):
+    cwd = tmp_path / "isolated-cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    result = _run(*_drive_args(workspace), "--github-output", raw, env={"GITHUB_OUTPUT": raw})
+    assert result.exit_code == 0, result.stderr
+    assert list(cwd.iterdir()) == []
+
+
+def test_github_output_directory_exits_1_before_writing_run(workspace, tmp_path):
+    directory = tmp_path / "dir-output"
+    directory.mkdir()
+    result = _run(*_drive_args(workspace), "--github-output", str(directory))
+    _assert_execution_failure(result, "is a directory", str(directory))
+    assert not workspace["out"].exists()
+
+
+def test_github_output_is_not_written_when_run_fails_before_recording(
+    workspace, tmp_path, monkeypatch
+):
+    github_output = tmp_path / "github-output.txt"
+    github_output.write_text("keep=1\n", encoding="utf-8")
+
+    # Config / evaluator refusal writes no run folder and leaves GITHUB_OUTPUT untouched.
+    result = _run(
+        "--config",
+        str(workspace["config"]),
+        "--output",
+        str(workspace["out"]),
+        "--github-output",
+        str(github_output),
+    )
+    assert result.exit_code == 1
+    assert github_output.read_text(encoding="utf-8") == "keep=1\n"
+
+    # setup() failure writes no run folder and leaves GITHUB_OUTPUT untouched.
+    _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    monkeypatch.setenv("SPY_SIM_MODE", "raise-setup")
+    sim_result = _run(
+        *_drive_args(workspace), "--sim", "spy", "--github-output", str(github_output)
+    )
+    assert sim_result.exit_code == 1
+    assert github_output.read_text(encoding="utf-8") == "keep=1\n"
+
+
+@pytest.mark.parametrize("via_env", [False, True])
+def test_github_output_is_written_when_open_loop_error_trial_is_recorded(
+    workspace, tmp_path, monkeypatch, via_env
+):
+    _register_spy_sim(tmp_path / "spysim", monkeypatch)
+    monkeypatch.setenv("SPY_SIM_MODE", "raise-run")
+    github_output = tmp_path / "github-output.txt"
+    github_output.write_text("existing=yes\n", encoding="utf-8")
+    result_file = tmp_path / "result.env"
+    args = [*_drive_args(workspace), "--sim", "spy", "--result-file", str(result_file)]
+    env = None
+    if via_env:
+        env = {"GITHUB_OUTPUT": str(github_output)}
+    else:
+        args += ["--github-output", str(github_output)]
+    result = _run(*args, env=env)
+    _assert_execution_failure(result, "'spy'", "run() failed", "run exploded")
+    run_json = _assert_open_loop_error_recorded(workspace["out"], set(), "run() failed")
+    assert not result_file.exists()
+
+    lines = github_output.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "existing=yes"
+    values = dict(line.split("=", 1) for line in lines[1:])
+    doc = json.loads(run_json.read_text(encoding="utf-8"))
+    assert values == {
+        "run_json": str(run_json),
+        "run_id": doc["id"],
+        "verdict": "INCONCLUSIVE",
+    }

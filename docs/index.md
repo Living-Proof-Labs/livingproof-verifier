@@ -28,6 +28,7 @@ integration.
   `content_version`. The verifier does not download a world, and it passes the same
   value to every simulator, including `mock`.
 - `--installed-packages PATH` (or `LIVINGPROOF_VERIFIER_INSTALLED_PACKAGES`) reads the JSON output of `livingproof install --json` and records each installed distribution's `name`, `version`, `wheel` filename and verified `sha256` digest under `provenance.installed_packages` in `run.json` (`livingproof-results` 4.5.0 or later). When unset or empty, `provenance.installed_packages` is omitted. A missing, malformed, empty, duplicate, or legacy file with entries lacking `wheel` or `sha256` exits `1` before execution starts and writes no run folder.
+- `--github-output PATH` (or `GITHUB_OUTPUT`) appends `run_json`, `run_id`, and `verdict` as GitHub Actions step outputs whenever a run folder is written, including a started simulator trial that fails and is recorded as `ERROR` (exit `1`). Nothing is written when no run folder is recorded, and empty or whitespace-only values are unset.
 
 ## First useful action
 
