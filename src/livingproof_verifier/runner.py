@@ -209,6 +209,112 @@ def _add(
         ) from exc
 
 
+INSTALLED_PACKAGES_ENV = "LIVINGPROOF_VERIFIER_INSTALLED_PACKAGES"
+_INSTALLED_WHEEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+!\-]*\.whl\Z")
+_INSTALLED_SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
+
+
+def _canonical_dist_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _require_clean_token(value: object, *, field: str, entry_label: str, path: Path) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise VerificationExecutionError(
+            f"Installed-packages entry {entry_label} in {path} has invalid {field!r}: "
+            "expected a non-empty string without surrounding whitespace."
+        )
+    return value
+
+
+def load_installed_packages(source: Path) -> list[dict[str, str]]:
+    """Read and strictly validate `livingproof install --json` output for run provenance."""
+    resolved = source.expanduser()
+    if not resolved.exists():
+        raise VerificationExecutionError(
+            f"Installed-packages file does not exist: {resolved}. Provide the JSON file written "
+            "by `livingproof install --json`."
+        )
+    if not resolved.is_file():
+        raise VerificationExecutionError(
+            f"Installed-packages path is not a regular file: {resolved}. Provide the JSON file "
+            "written by `livingproof install --json`."
+        )
+    try:
+        raw_text = resolved.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise VerificationExecutionError(
+            f"Could not read installed-packages file {resolved}: {exc}."
+        ) from exc
+    try:
+        payload = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise VerificationExecutionError(
+            f"Installed-packages file {resolved} is not valid JSON: {exc.msg}."
+        ) from exc
+    if not isinstance(payload, dict):
+        raise VerificationExecutionError(
+            f"Installed-packages file {resolved} must contain a JSON object with an 'installed' "
+            "array from `livingproof install --json`."
+        )
+    installed = payload.get("installed")
+    if not isinstance(installed, list) or not installed:
+        raise VerificationExecutionError(
+            f"Installed-packages file {resolved} must contain a non-empty 'installed' list from "
+            "`livingproof install --json`."
+        )
+
+    allowed_keys = {"name", "version", "wheel", "sha256"}
+    records: list[dict[str, str]] = []
+    seen_canonical: dict[str, str] = {}
+    for index, entry in enumerate(installed):
+        if not isinstance(entry, dict):
+            raise VerificationExecutionError(
+                f"Installed-packages entry at index {index} in {resolved} must be a JSON object."
+            )
+        extra_keys = sorted(set(entry) - allowed_keys)
+        if extra_keys:
+            raise VerificationExecutionError(
+                f"Installed-packages entry at index {index} in {resolved} has unexpected "
+                f"field(s): {', '.join(extra_keys)}."
+            )
+        raw_name = entry.get("name")
+        entry_label = (
+            f"'{raw_name}'" if isinstance(raw_name, str) and raw_name else f"at index {index}"
+        )
+        if "wheel" not in entry or "sha256" not in entry:
+            raise VerificationExecutionError(
+                f"Installed-packages entry {entry_label} in {resolved} is missing 'wheel' or "
+                "'sha256'. Upgrade `livingproof` so `livingproof install --json` records wheel "
+                "filenames and SHA-256 digests."
+            )
+        name = _require_clean_token(raw_name, field="name", entry_label=entry_label, path=resolved)
+        version = _require_clean_token(
+            entry.get("version"), field="version", entry_label=f"'{name}'", path=resolved
+        )
+        wheel = entry.get("wheel")
+        if not isinstance(wheel, str) or _INSTALLED_WHEEL.fullmatch(wheel) is None:
+            raise VerificationExecutionError(
+                f"Installed-packages entry '{name}' in {resolved} has invalid wheel filename "
+                f"{wheel!r}; expected a bare `.whl` filename."
+            )
+        sha256 = entry.get("sha256")
+        if not isinstance(sha256, str) or _INSTALLED_SHA256.fullmatch(sha256) is None:
+            raise VerificationExecutionError(
+                f"Installed-packages entry '{name}' in {resolved} has invalid sha256 {sha256!r}; "
+                "expected 64 lowercase hexadecimal characters."
+            )
+        canonical = _canonical_dist_name(name)
+        if canonical in seen_canonical:
+            raise VerificationExecutionError(
+                f"Duplicate installed-packages entry for '{name}' (conflicts with "
+                f"'{seen_canonical[canonical]}', canonical name '{canonical}') in {resolved}."
+            )
+        seen_canonical[canonical] = name
+        records.append({"name": name, "version": version, "wheel": wheel, "sha256": sha256})
+    return records
+
+
 IMAGE_VERSION_ENV = "LIVINGPROOF_IMAGE_VERSION"
 IMAGE_REF_ENV = "LIVINGPROOF_IMAGE_REF"
 _IMAGE_DIGEST = re.compile(r"@(sha256:[0-9a-f]{64})$")
@@ -2651,6 +2757,7 @@ def run_verification(
     scenario: str | None = None,
     commit: str | None = None,
     ci_run_url: str | None = None,
+    installed_packages: Path | str | None = None,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
 
@@ -2658,6 +2765,10 @@ def run_verification(
     ``provenance.ci_run_url`` and override the config's ``provenance`` block. ``None``, an empty
     or a whitespace-only string is unset and leaves the configured value; a configured value
     that is empty or whitespace-only is unset too, so the field is null.
+
+    ``installed_packages``, when set to a non-empty path or string, reads and validates the JSON
+    output of ``livingproof install --json`` before execution and records it as
+    ``provenance.installed_packages``.
 
     ``media`` (on by default) asks the simulator for trial media such as a screencast:
     its setup config gets ``media_dir``, the configured ``trial.media_dir`` or else a fresh
@@ -2731,6 +2842,17 @@ def run_verification(
     running when the limit is reached, fails the run. ``apply`` is not called.
     """
     timeout_s = _check_robot_call_timeout(robot_timeout_s)
+    installed_package_records: list[dict[str, str]] | None = None
+    if isinstance(installed_packages, Path):
+        installed_package_records = load_installed_packages(installed_packages)
+    elif isinstance(installed_packages, str):
+        stripped_installed = installed_packages.strip()
+        if stripped_installed:
+            installed_package_records = load_installed_packages(Path(stripped_installed))
+    elif installed_packages is not None:
+        raise VerificationExecutionError(
+            "Installed-packages argument must be a path, string, or None."
+        )
     config_file = config_path.resolve()
     config = _load_json(config_file, "configuration")
     if not isinstance(config, dict):
@@ -3180,6 +3302,8 @@ def run_verification(
                 "version": sim_info.version,
                 "entry_point": sim_info.entry_point,
             }
+        if installed_package_records is not None:
+            provenance["installed_packages"] = installed_package_records
         try:
             writer.finish(
                 trial=trial_name,
