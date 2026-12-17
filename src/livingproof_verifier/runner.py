@@ -92,6 +92,7 @@ from .boundaries import (
     end_word,
     plan_boundary,
 )
+from .naming import default_trial_name
 from .records import BOUNDARY_CHECK_SCHEMA, STOP_RECORD_SCHEMA, RecordSchemaError, check_record
 from .scenario import (
     ResolvedScenario,
@@ -151,6 +152,18 @@ class RemovedConfigKeyError(VerificationExecutionError):
     def __init__(self, key: str, message: str) -> None:
         super().__init__(message)
         self.key = key
+
+
+class MissingScenarioError(VerificationExecutionError):
+    """Raised when the configuration sets no ``trial.name`` and the run has no scenario.
+
+    The automatic name is built from the scenario, so there is nothing to name the trial after.
+    ``key`` is the configuration key that would supply it, ``trial.scenario``.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.key = "trial.scenario"
 
 
 class WorldDocumentError(VerificationExecutionError):
@@ -598,6 +611,43 @@ def _aggregate_verdict(verdicts: list[str]) -> str:
     if all(v == "PASS" for v in verdicts):
         return "PASS"
     return "INCONCLUSIVE"
+
+
+def _automatic_trial_name(
+    scenario_ref: str | None,
+    trial: dict[str, Any],
+    robot_ref: str | None,
+    sim_ref: str | None,
+    robot_profile: dict[str, Any] | None,
+    configuration_profile: dict[str, Any] | None,
+) -> str:
+    """The name for a trial whose configuration sets no ``trial.name`` (see ``naming``)."""
+    if scenario_ref is None or not scenario_ref.strip():
+        raise MissingScenarioError(
+            "Configuration 'trial.name' is not set and there is no scenario to name the trial "
+            "after: set 'trial.scenario' (or --scenario), or set 'trial.name'."
+        )
+    overrides: dict[str, Any] = {}
+    for key in ("duration_s", "command"):
+        if trial.get(key) is not None:
+            overrides[key] = trial[key]
+    if trial.get("robot_profile") is not None:
+        overrides["robot_profile"] = robot_profile
+    if trial.get("configuration_profile") is not None:
+        overrides["configuration_profile"] = configuration_profile
+    configuration = trial.get("configuration")
+    try:
+        return default_trial_name(
+            scenario_ref,
+            options=configuration if isinstance(configuration, str) else None,
+            robot=robot_ref,
+            sim=sim_ref,
+            overrides=overrides,
+        )
+    except ValueError as exc:
+        raise MissingScenarioError(
+            f"Cannot name the trial from scenario {scenario_ref!r}: {exc}"
+        ) from exc
 
 
 def _check_trial_name(trial_name: str) -> None:
@@ -2867,8 +2917,10 @@ def run_verification(
     trial = config.get("trial")
     if not isinstance(trial, dict):
         raise VerificationExecutionError("Configuration requires a 'trial' object.")
-    trial_name = trial.get("name")
-    if not isinstance(trial_name, str) or not trial_name:
+    configured_name = trial.get("name")
+    if configured_name is not None and (
+        not isinstance(configured_name, str) or not configured_name
+    ):
         raise VerificationExecutionError("Configuration 'trial.name' must be a non-empty string.")
     for key in ("robot", "sim"):
         if key in trial and trial[key] is not None and not isinstance(trial[key], str):
@@ -2882,8 +2934,6 @@ def run_verification(
         )
 
     base_dir = config_file.parent
-    _check_trial_name(trial_name)
-    manifest_doc = _generated_manifest(trial_name)
 
     optional_paths: dict[str, str | None] = {
         "media_dir": None,
@@ -2932,6 +2982,16 @@ def run_verification(
         robot_from_config=robot_from_config,
         need_robot_profile=scenario_ref is not None,
     )
+
+    trial_name = (
+        configured_name
+        if configured_name is not None
+        else _automatic_trial_name(
+            scenario_ref, trial, robot_ref, sim_ref, robot_profile, configuration_profile
+        )
+    )
+    _check_trial_name(trial_name)
+    manifest_doc = _generated_manifest(trial_name)
 
     resolved_scenario: ResolvedScenario | None = None
     scenario_world = _ResolvedWorld(None)
