@@ -101,4 +101,3 @@ def test_pages_deploys_use_shared_action_and_attempt_scoped_artifacts() -> None:
         if workflow_name in ("manual-previews.yml", "release.yml"):
             assert shared_deploy in text, workflow_name
             assert f"artifact_name: {expected_name}" in text, workflow_name
-
