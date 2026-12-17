@@ -393,7 +393,7 @@ def test_run_verification_records_the_resolved_robot_name(monkeypatch, tmp_path)
     monkeypatch.setenv("PYTHONPATH", str(_write_fake_evaluator(tmp_path)))
     cfg = _write_config(tmp_path, {"verdict": "PASS"}, [_sim_evaluator()])
     outcome = run_verification(cfg, tmp_path / "out", robot="mock")
-    assert outcome.result["provenance"]["robot"] == {"name": "mock"}
+    assert outcome.result["provenance"]["robot"]["name"] == "mock"
     verify_run(outcome.result_path.parent)
     assert_conforms(tmp_path / "out")
     assert_conforms(outcome.result_path.parent)

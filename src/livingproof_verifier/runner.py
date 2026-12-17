@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import (
@@ -26,6 +26,7 @@ from importlib.metadata import (
     distribution,
     entry_points,
 )
+from importlib.metadata import distributions as importlib_distributions
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -360,6 +361,60 @@ def image_provenance(environ: Mapping[str, str] | None = None) -> dict[str, str]
         if match:
             image["digest"] = match.group(1)
     return image
+
+
+def _robot_provenance(robot_name: str) -> dict[str, str]:
+    """provenance.robot: the name, plus the providing distribution, its version and entry point.
+
+    Read from the installed `livingproof.robots` entry point without importing the provider. A
+    robot whose entry point or distribution cannot be found records only its name.
+    """
+    record = {"name": robot_name}
+    try:
+        entry = _robot_entry_point(robot_name)
+    except VerificationExecutionError:
+        return record
+    if entry is None:
+        return record
+    record["entry_point"] = entry.value
+    dist = entry.dist
+    if dist is not None and dist.version:
+        record["distribution"] = dist.metadata["Name"] or dist.name
+        record["version"] = dist.version
+    return record
+
+
+def livingproof_packages(
+    *,
+    in_image: bool,
+    installed_records: list[dict[str, str]] | None,
+    dists: Iterable[Distribution] | None = None,
+) -> list[dict[str, str]]:
+    """provenance.packages: every installed `livingproof*` distribution, its version and source.
+
+    The source is `installed` for a distribution that `livingproof install` reported
+    (`installed_records`) or that was installed from a file, URL or directory on top of what
+    was already there (its metadata carries `direct_url.json`, as a wheel installed by path
+    does). Every other distribution is `image` when the run is inside a livingproof image, and
+    `installed` outside one, because nothing came from an image there. The list is sorted by
+    canonical distribution name, one entry per distribution.
+    """
+    reported = {_canonical_dist_name(record["name"]) for record in installed_records or []}
+    found: dict[str, dict[str, str]] = {}
+    for dist in importlib_distributions() if dists is None else dists:
+        raw_name = dist.metadata["Name"]
+        if not raw_name:
+            continue
+        canonical = _canonical_dist_name(raw_name)
+        if not canonical.startswith("livingproof") or canonical in found or not dist.version:
+            continue
+        on_top = canonical in reported or dist.read_text("direct_url.json") is not None
+        found[canonical] = {
+            "distribution": canonical,
+            "version": dist.version,
+            "source": "image" if in_image and not on_top else "installed",
+        }
+    return [found[name] for name in sorted(found)]
 
 
 def _utc_now() -> str:
@@ -2838,8 +2893,10 @@ def run_verification(
     ``trial.robot`` applies; when neither sets one, no robot runs and nothing is recorded. When
     a version is given (always required in the config), it must match the installed provider's
     distribution version; a mismatch is exit 1 before anything runs. The resolved name is
-    recorded as ``provenance.robot``. livingproof-robot has no public helper for the providing
-    distribution, so only the name is written.
+    recorded as ``provenance.robot`` with the providing distribution, its version and the
+    ``livingproof.robots`` entry point, read from the installed entry point without importing it.
+    ``provenance.packages`` lists every installed ``livingproof*`` distribution (see
+    ``livingproof_packages``).
     ``sim`` (or the config's ``trial.sim`` as ``<id>@<version>``), when non-empty, is resolved
     through livingproof-sim's ``load_sim``, with the same version check when a version is given.
     The trial is then ``setup`` (with the trial name, the world value from ``trial.world``
@@ -3356,7 +3413,7 @@ def run_verification(
         if image is not None:
             provenance["image"] = image
         if robot_name is not None:
-            provenance["robot"] = {"name": robot_name}
+            provenance["robot"] = _robot_provenance(robot_name)
         if sim_info is not None:
             provenance["simulator"] = {
                 "name": sim_name,
@@ -3364,6 +3421,11 @@ def run_verification(
                 "version": sim_info.version,
                 "entry_point": sim_info.entry_point,
             }
+        packages = livingproof_packages(
+            in_image=image is not None, installed_records=installed_package_records
+        )
+        if packages:
+            provenance["packages"] = packages
         if installed_package_records is not None:
             provenance["installed_packages"] = installed_package_records
         try:
