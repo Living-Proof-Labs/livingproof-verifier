@@ -94,7 +94,7 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Build candidate wheel, source archive, and checksums
         id: package
-        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@0f9040e51514c6cb24206e8c2fb241b08074cf51 # v1.3.12
+        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@05d96174b42b707b5e91c8b29236ac537de8d587 # v1.3.13
         with:
           version: ${{ needs.release-candidate.outputs.pep440-version }}
           out-dir: dist
@@ -110,7 +110,7 @@ jobs:
     name: system-test (verifier candidate)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
     permissions:
       contents: read
       actions: read
@@ -176,7 +176,7 @@ jobs:
     name: system-test (verifier candidate, bounded closed-loop world)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
     permissions:
       contents: read
       actions: read
@@ -286,7 +286,7 @@ jobs:
           PYTHON
       - name: Run verify-action on minimal mock config
         id: verify
-        uses: Living-Proof-Labs/verify-action@38fa95b14535494200dacc83bdde00fe0e788df5 # v2.0.1
+        uses: Living-Proof-Labs/verify-action@d1b0e42610e3026dd3bf9bc9c6060a078248b92d # v2.0.2
         with:
           config: minimal-config.json
           output: config-results
@@ -355,7 +355,7 @@ jobs:
           path: ${{ runner.temp }}/candidate-dist
       - name: Pull pinned Living Proof image
         id: load-image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
@@ -399,7 +399,7 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
       - name: Put the tested image command first on PATH
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
         with:
           step: setup-shim
           image: ${{ steps.candidate-image.outputs.image }}
@@ -526,7 +526,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - name: Run verify-action on G1 walk-hallway with packaged profiles
         id: verify
-        uses: Living-Proof-Labs/verify-action@38fa95b14535494200dacc83bdde00fe0e788df5 # v2.0.1
+        uses: Living-Proof-Labs/verify-action@d1b0e42610e3026dd3bf9bc9c6060a078248b92d # v2.0.2
         with:
           config: ${{ runner.temp }}/g1-profiles/g1-config.json
           output: ${{ runner.temp }}/g1-profiles-out
@@ -656,7 +656,7 @@ jobs:
           path: ${{ runner.temp }}/candidate-dist
       - name: Pull pinned Living Proof image
         id: load-image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
@@ -700,7 +700,7 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
       - name: Put the tested image command first on PATH
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
         with:
           step: setup-shim
           image: ${{ steps.candidate-image.outputs.image }}
@@ -874,7 +874,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - name: Run verify-action on packaged mock evaluator
         id: verify_mock
-        uses: Living-Proof-Labs/verify-action@38fa95b14535494200dacc83bdde00fe0e788df5 # v2.0.1
+        uses: Living-Proof-Labs/verify-action@d1b0e42610e3026dd3bf9bc9c6060a078248b92d # v2.0.2
         with:
           config: ${{ runner.temp }}/eval-packages/mock-pkg-config.json
           output: ${{ runner.temp }}/eval-pkg-mock-out
@@ -989,19 +989,19 @@ jobs:
           docker rm -f eval-pkgs-parity >/dev/null
           echo "image=$PARITY_IMAGE" >> "$GITHUB_OUTPUT"
       - name: Switch shim to parity image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
         with:
           step: setup-shim
           image: ${{ steps.parity-image.outputs.image }}
       - name: Run verify-action on G1 with descriptor paths
         id: verify_g1_desc
-        uses: Living-Proof-Labs/verify-action@38fa95b14535494200dacc83bdde00fe0e788df5 # v2.0.1
+        uses: Living-Proof-Labs/verify-action@d1b0e42610e3026dd3bf9bc9c6060a078248b92d # v2.0.2
         with:
           config: ${{ runner.temp }}/eval-packages/g1-desc-config.json
           output: ${{ runner.temp }}/eval-pkg-g1-desc-out
       - name: Run verify-action on G1 with package references
         id: verify_g1_pkg
-        uses: Living-Proof-Labs/verify-action@38fa95b14535494200dacc83bdde00fe0e788df5 # v2.0.1
+        uses: Living-Proof-Labs/verify-action@d1b0e42610e3026dd3bf9bc9c6060a078248b92d # v2.0.2
         with:
           config: ${{ runner.temp }}/eval-packages/g1-pkg-config.json
           output: ${{ runner.temp }}/eval-pkg-g1-pkg-out
@@ -1093,7 +1093,7 @@ jobs:
 
       - name: Load pinned runtime image
         id: load
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
@@ -1131,7 +1131,7 @@ jobs:
           echo "image=${image}" >> "$GITHUB_OUTPUT"
 
       - name: Install livingproof image CLI shim
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@c966c7c4ed9f33a03999a193d87898aa49de9bce # v17.3.4
         with:
           step: setup-shim
           image: ${{ steps.prep.outputs.image }}
@@ -1218,7 +1218,7 @@ jobs:
 
       - name: Run verify-action with document world (G1 playground + mujoco)
         id: doc_run
-        uses: Living-Proof-Labs/verify-action@38fa95b14535494200dacc83bdde00fe0e788df5 # v2.0.1
+        uses: Living-Proof-Labs/verify-action@d1b0e42610e3026dd3bf9bc9c6060a078248b92d # v2.0.2
         with:
           config: ${{ steps.stage.outputs.inputs }}/doc-config.json
           output: ${{ runner.temp }}/world-catalog-doc-results
@@ -1228,7 +1228,7 @@ jobs:
 
       - name: Run verify-action with installed catalog world (G1 playground + mujoco)
         id: pkg_run
-        uses: Living-Proof-Labs/verify-action@38fa95b14535494200dacc83bdde00fe0e788df5 # v2.0.1
+        uses: Living-Proof-Labs/verify-action@d1b0e42610e3026dd3bf9bc9c6060a078248b92d # v2.0.2
         with:
           config: ${{ steps.stage.outputs.inputs }}/pkg-config.json
           output: ${{ runner.temp }}/world-catalog-pkg-results
@@ -1238,7 +1238,7 @@ jobs:
 
       - name: Run verify-action with installed catalog world (mock robot + mock sim)
         id: mock_run
-        uses: Living-Proof-Labs/verify-action@38fa95b14535494200dacc83bdde00fe0e788df5 # v2.0.1
+        uses: Living-Proof-Labs/verify-action@d1b0e42610e3026dd3bf9bc9c6060a078248b92d # v2.0.2
         with:
           config: ${{ steps.stage.outputs.inputs }}/mock-pkg-world.json
           output: ${{ runner.temp }}/world-catalog-mock-results
