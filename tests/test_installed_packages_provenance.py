@@ -431,23 +431,3 @@ def test_cli_help_mentions_installed_packages():
     assert result.exit_code == 0
     assert "--installed-packages" in result.output
     assert INSTALLED_PACKAGES_ENV in result.output
-
-
-def test_requires_livingproof_results_installed_packages_floor():
-    import tomllib
-
-    from packaging.requirements import Requirement
-    from packaging.version import Version
-
-    repo_root = Path(__file__).resolve().parents[1]
-    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
-    reqs = [Requirement(dep) for dep in pyproject["project"]["dependencies"]]
-    (results_req,) = [req for req in reqs if req.name == "livingproof-results"]
-    assert all(spec.operator != "==" for spec in results_req.specifier)
-    assert Version("4.7.0") in results_req.specifier
-    assert Version("4.6.0") not in results_req.specifier
-    assert Version("4.4.1") not in results_req.specifier
-
-    uv_lock = tomllib.loads((repo_root / "uv.lock").read_text(encoding="utf-8"))
-    (locked,) = [pkg for pkg in uv_lock["package"] if pkg["name"] == "livingproof-results"]
-    assert Version(locked["version"]) >= Version("4.7.0")

@@ -215,6 +215,10 @@ def test_update_rejects_review_instructions_outside_allowed_directories(original
     [
         ("evaluator-output", "evaluators/review/review-instructions/proof.txt"),
         ("review-instructions", "evaluators/other/output/guide.md"),
+        ("review-instructions", "evaluators/other/review-instructions/guide.md"),
+        ("review-instructions", "evaluators/review/review-instructions-extra/guide.md"),
+        ("review-instructions", "review-instructions/guide.md"),
+        ("file", "evaluators/review/review-instructions/guide.md"),
     ],
 )
 def test_update_rejects_mismatched_role_and_prefix(original, tmp_path, role, bad_path):
@@ -235,5 +239,24 @@ def test_update_rejects_mismatched_role_and_prefix(original, tmp_path, role, bad
     bundle.write_text(json.dumps(data))
     bad_out = tmp_path / "mismatched-output"
     with pytest.raises(ValueError, match="review-instructions"):
+        update_evaluators(original, bundle, bad_out)
+    assert not bad_out.exists()
+
+
+def test_update_rejects_duplicate_path_with_review_instructions_role(original, tmp_path):
+    identity = "review"
+    bundle = _bundle(tmp_path / "bundle-duplicate-role", identity)
+    data = json.loads(bundle.read_bytes())
+    data[0]["files"].append(
+        {
+            "path": f"evaluators/{identity}/output/proof.txt",
+            "role": "review-instructions",
+            "title": "Duplicate",
+            "description": "Same path listed twice under different roles.",
+        }
+    )
+    bundle.write_text(json.dumps(data))
+    bad_out = tmp_path / "duplicate-output"
+    with pytest.raises(ValueError, match="already recorded"):
         update_evaluators(original, bundle, bad_out)
     assert not bad_out.exists()

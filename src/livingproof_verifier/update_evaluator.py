@@ -80,8 +80,9 @@ def _index_entry(
             pass
         elif role != ROLE_EVALUATOR_OUTPUT or not name.startswith(prefix + "output/"):
             raise ValueError(
-                "Evaluator files must be its result.json, output/ files, or "
-                "review-instructions/ files."
+                "Evaluator files must declare evaluator-result at result.json, "
+                "evaluator-output under output/, or review-instructions under "
+                "output/ or review-instructions/."
             )
         if name in recorded:
             raise ValueError(f"File {name!r} is already recorded.")
