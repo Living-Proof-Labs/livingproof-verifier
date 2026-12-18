@@ -130,3 +130,133 @@ def test_bad_update_leaves_no_successor(original, tmp_path, problem):
         update_evaluators(original, bundle, output)
     assert not output.exists()
     assert _record(original) == before
+
+
+def test_update_accepts_review_instructions_under_output_and_review_instructions(
+    original, tmp_path
+):
+    identity = "review"
+    root = tmp_path / "bundle-with-guide"
+    names = [
+        f"evaluators/{identity}/result.json",
+        f"evaluators/{identity}/output/review-instructions.md",
+        f"evaluators/{identity}/review-instructions/checklist.md",
+    ]
+    payloads = [
+        b'{"finding": "fixture only"}\n',
+        b"# Review instructions\n",
+        b"# Checklist\n",
+    ]
+    roles = ["evaluator-result", "review-instructions", "review-instructions"]
+    files = []
+    for name, role, payload in zip(names, roles, payloads, strict=True):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        files.append(
+            {
+                "path": name,
+                "role": role,
+                "title": path.name,
+                "description": "Review guide.",
+            }
+        )
+    index = root / "bundle.json"
+    index.write_text(
+        json.dumps(
+            [
+                {
+                    "evaluator": {
+                        "id": identity,
+                        "title": identity,
+                        "version": "1.0",
+                        "verdict": "PASS",
+                        "grading": "none",
+                    },
+                    "files": files,
+                }
+            ]
+        )
+    )
+    update_evaluators(original, index, tmp_path / "updated")
+    updated = verify_run(tmp_path / "updated")
+    assert (
+        updated.artifact(f"evaluators/{identity}/output/review-instructions.md").role
+        == "review-instructions"
+    )
+    assert (
+        updated.artifact(f"evaluators/{identity}/review-instructions/checklist.md").role
+        == "review-instructions"
+    )
+
+
+def test_update_rejects_review_instructions_outside_allowed_directories(original, tmp_path):
+    identity = "review"
+    bundle = _bundle(tmp_path / "bundle-bad-guide", identity)
+    bad_path = f"evaluators/{identity}/guide.md"
+    (bundle.parent / bad_path).write_text("# Guide\n")
+    data = json.loads(bundle.read_bytes())
+    data[0]["files"].append(
+        {
+            "path": bad_path,
+            "role": "review-instructions",
+            "title": "Guide",
+            "description": "Misplaced review guide.",
+        }
+    )
+    bundle.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="review-instructions"):
+        update_evaluators(original, bundle, tmp_path / "bad-output")
+    assert not (tmp_path / "bad-output").exists()
+
+
+@pytest.mark.parametrize(
+    ("role", "bad_path"),
+    [
+        ("evaluator-output", "evaluators/review/review-instructions/proof.txt"),
+        ("review-instructions", "evaluators/other/output/guide.md"),
+        ("review-instructions", "evaluators/other/review-instructions/guide.md"),
+        ("review-instructions", "evaluators/review/review-instructions-extra/guide.md"),
+        ("review-instructions", "review-instructions/guide.md"),
+        ("file", "evaluators/review/review-instructions/guide.md"),
+    ],
+)
+def test_update_rejects_mismatched_role_and_prefix(original, tmp_path, role, bad_path):
+    identity = "review"
+    bundle = _bundle(tmp_path / "bundle-mismatched", identity)
+    target = bundle.parent / bad_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("# Invalid placement\n")
+    data = json.loads(bundle.read_bytes())
+    data[0]["files"].append(
+        {
+            "path": bad_path,
+            "role": role,
+            "title": "Invalid placement",
+            "description": "Should be refused by update_evaluators.",
+        }
+    )
+    bundle.write_text(json.dumps(data))
+    bad_out = tmp_path / "mismatched-output"
+    with pytest.raises(ValueError, match="review-instructions"):
+        update_evaluators(original, bundle, bad_out)
+    assert not bad_out.exists()
+
+
+def test_update_rejects_duplicate_path_with_review_instructions_role(original, tmp_path):
+    identity = "review"
+    bundle = _bundle(tmp_path / "bundle-duplicate-role", identity)
+    data = json.loads(bundle.read_bytes())
+    data[0]["files"].append(
+        {
+            "path": f"evaluators/{identity}/output/proof.txt",
+            "role": "review-instructions",
+            "title": "Duplicate",
+            "description": "Same path listed twice under different roles.",
+        }
+    )
+    bundle.write_text(json.dumps(data))
+    bad_out = tmp_path / "duplicate-output"
+    with pytest.raises(ValueError, match="already recorded"):
+        update_evaluators(original, bundle, bad_out)
+    assert not bad_out.exists()
