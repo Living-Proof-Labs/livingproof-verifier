@@ -30,10 +30,10 @@ jobs:
     steps:
       - name: Resolve latest released manual
         id: release
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@0167a2cd0b1baef5775c319c4adcdac1af515954 # v2.6.0
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@f8f768e21e14a57e1527da89a2972bcd0be88587 # v2.6.1
 
       - name: Assemble open PR previews over latest release
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@0167a2cd0b1baef5775c319c4adcdac1af515954 # v2.6.0
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@f8f768e21e14a57e1527da89a2972bcd0be88587 # v2.6.1
         with:
           preview-workflow: verify.yml
           release-workflow: release.yml
@@ -44,6 +44,6 @@ jobs:
 
       - name: Deploy Pages
         id: deployment
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@0167a2cd0b1baef5775c319c4adcdac1af515954 # v2.6.0
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@f8f768e21e14a57e1527da89a2972bcd0be88587 # v2.6.1
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
