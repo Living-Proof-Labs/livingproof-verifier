@@ -207,7 +207,7 @@ def test_minimal_mock_config_runs_without_flags_and_records_provenance(tmp_path,
     (run_json,) = ws["out"].glob("runs/*/run.json")
     doc = json.loads(run_json.read_text(encoding="utf-8"))
     assert doc["verdict"] == "PASS"
-    assert doc["provenance"]["robot"] == {"name": "mock"}
+    assert doc["provenance"]["robot"]["name"] == "mock"
     info = describe_sim("mock")
     assert doc["provenance"]["simulator"] == {
         "name": "mock",
@@ -236,7 +236,7 @@ def test_minimal_mock_config_closed_loop_runs_without_flags(tmp_path, monkeypatc
     )
     outcome = run_verification(ws["config"], ws["out"])
     assert outcome.verdict == "PASS"
-    assert outcome.result["provenance"]["robot"] == {"name": "mock"}
+    assert outcome.result["provenance"]["robot"]["name"] == "mock"
     assert outcome.result["provenance"]["simulator"]["name"] == "mock"
     trial_json = json.loads(
         (outcome.result_path.parent / "evidence-manifest/trials/ref-trial/trial.json").read_text(
@@ -273,7 +273,7 @@ def test_empty_overrides_leave_config_robot_and_sim_in_place(
     assert result.exit_code == 0, result.output + result.stderr
     (run_json,) = ws["out"].glob("runs/*/run.json")
     doc = json.loads(run_json.read_text(encoding="utf-8"))
-    assert doc["provenance"]["robot"] == {"name": "mock"}
+    assert doc["provenance"]["robot"]["name"] == "mock"
     assert doc["provenance"]["simulator"]["name"] == "mock"
 
 
@@ -294,7 +294,7 @@ def test_flags_and_env_override_config_robot_and_sim(tmp_path, monkeypatch):
     assert res_env.exit_code == 0, res_env.output + res_env.stderr
     (env_run,) = env_out.glob("runs/*/run.json")
     env_doc = json.loads(env_run.read_text(encoding="utf-8"))
-    assert env_doc["provenance"]["robot"] == {"name": "spy"}
+    assert env_doc["provenance"]["robot"]["name"] == "spy"
     assert env_doc["provenance"]["simulator"]["name"] == "spy"
 
     flag_out = tmp_path / "flag-out"
@@ -316,7 +316,7 @@ def test_flags_and_env_override_config_robot_and_sim(tmp_path, monkeypatch):
     assert res_flag.exit_code == 0, res_flag.output + res_flag.stderr
     (flag_run,) = flag_out.glob("runs/*/run.json")
     flag_doc = json.loads(flag_run.read_text(encoding="utf-8"))
-    assert flag_doc["provenance"]["robot"] == {"name": "mock"}
+    assert flag_doc["provenance"]["robot"]["name"] == "mock"
     assert flag_doc["provenance"]["simulator"]["name"] == "mock"
 
 
@@ -424,7 +424,7 @@ def test_robot_profile_id_resolves_to_entry_point_and_checks_version(
     ws = _setup_workspace(tmp_path, monkeypatch, robot="unitree-g1@5.0.1")
     outcome = run_verification(ws["config"], ws["out"])
     assert outcome.verdict == "PASS"
-    assert outcome.result["provenance"]["robot"] == {"name": "g1"}
+    assert outcome.result["provenance"]["robot"]["name"] == "g1"
 
     monkeypatch.setenv("FAIL_ON_IMPORT", "1")
     bad_ws = _setup_workspace(tmp_path / "mismatch", monkeypatch, robot="unitree-g1@5.0.0")
@@ -490,7 +490,7 @@ def test_robot_dist_fallback_and_robot_exclusion(tmp_path, monkeypatch):
     ws = _setup_workspace(tmp_path / "ok", monkeypatch, robot="unitree-g1@5.0.2")
     outcome = run_verification(ws["config"], ws["out"])
     assert outcome.verdict == "PASS"
-    assert outcome.result["provenance"]["robot"] == {"name": "g1"}
+    assert outcome.result["provenance"]["robot"]["name"] == "g1"
 
     # "robot" must not fall back to the core "livingproof-robot" contract distribution.
     core_ws = _setup_workspace(tmp_path / "core", monkeypatch, robot="robot@1.0.0")
@@ -564,7 +564,7 @@ def test_cli_sim_mismatch_bare_profile_and_empty_flag_env_fallback(tmp_path, mon
     )
     assert bare_g1.exit_code == 0, bare_g1.output + bare_g1.stderr
     (g1_run,) = bare_g1_out.glob("runs/*/run.json")
-    assert json.loads(g1_run.read_text(encoding="utf-8"))["provenance"]["robot"] == {"name": "g1"}
+    assert json.loads(g1_run.read_text(encoding="utf-8"))["provenance"]["robot"]["name"] == "g1"
 
     fallback_out = tmp_path / "fallback-out"
     fallback = _runner().invoke(
@@ -582,4 +582,4 @@ def test_cli_sim_mismatch_bare_profile_and_empty_flag_env_fallback(tmp_path, mon
     )
     assert fallback.exit_code == 0, fallback.output + fallback.stderr
     (spy_run,) = fallback_out.glob("runs/*/run.json")
-    assert json.loads(spy_run.read_text(encoding="utf-8"))["provenance"]["robot"] == {"name": "spy"}
+    assert json.loads(spy_run.read_text(encoding="utf-8"))["provenance"]["robot"]["name"] == "spy"

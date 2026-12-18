@@ -188,7 +188,7 @@ def test_robot_mock_writes_a_conforming_run(workspace):
     assert_conforms(runs[0].parent)
     document = json.loads(runs[0].read_text(encoding="utf-8"))
     assert "robot" not in document
-    assert document["provenance"]["robot"] == {"name": "mock"}
+    assert document["provenance"]["robot"]["name"] == "mock"
     verify_run(runs[0].parent)
     assert {artifact["role"] for artifact in document["artifacts"]} == {
         "evaluator-result",
@@ -233,7 +233,7 @@ def test_robot_env_var_drives_mock_without_a_placeholder_warning(workspace):
     assert result.exit_code == 0, result.stderr
     assert "not wired yet" not in (result.stderr or "")
     run_dir, document = _one_run(workspace["out"])
-    assert document["provenance"]["robot"] == {"name": "mock"}
+    assert document["provenance"]["robot"]["name"] == "mock"
     verify_run(run_dir)
     assert_conforms(workspace["out"])
     assert_conforms(run_dir)
@@ -258,7 +258,7 @@ def test_robot_env_var_records_the_same_provenance_as_the_flag(workspace, tmp_pa
         (artifact,) = _robot_artifacts(document)
         recorded.append((document["provenance"]["robot"], artifact["path"], artifact["sha256"]))
     assert recorded[0] == recorded[1]
-    assert recorded[0][0] == {"name": "mock"}
+    assert recorded[0][0]["name"] == "mock"
 
 
 def test_flags_beat_env_vars(workspace, tmp_path):
@@ -289,7 +289,7 @@ def test_flags_beat_env_vars(workspace, tmp_path):
     assert not env_out.exists()
     assert "env-" not in result.stderr
     assert "env-robot" not in result.output
-    assert _run_json(workspace["out"])["provenance"]["robot"] == {"name": "mock"}
+    assert _run_json(workspace["out"])["provenance"]["robot"]["name"] == "mock"
     assert flag_result.is_file()
     assert not (tmp_path / "env-result.env").exists()
 
@@ -481,7 +481,7 @@ def test_spy_robot_is_driven_only_through_the_contract(workspace, tmp_path, monk
     assert len(runs) == 1
     document = json.loads(runs[0].read_text(encoding="utf-8"))
     # The recorded name is the entry-point name the run resolved.
-    assert document["provenance"]["robot"] == {"name": "spy"}
+    assert document["provenance"]["robot"]["name"] == "spy"
     verify_run(runs[0].parent)
     assert_conforms(workspace["out"])
     assert_conforms(runs[0].parent)
@@ -1022,7 +1022,7 @@ def test_robot_alone_writes_no_simulator(workspace):
     assert result.exit_code == 0, result.stderr
     run_dir, document = _one_run(workspace["out"])
     assert "simulator" not in document["provenance"]
-    assert document["provenance"]["robot"] == {"name": "mock"}
+    assert document["provenance"]["robot"]["name"] == "mock"
     assert _sim_artifacts(document) == []
     assert not list(run_dir.rglob("sim-observations.mcap"))
     assert len(_robot_artifacts(document)) == 1

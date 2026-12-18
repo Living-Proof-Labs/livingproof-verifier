@@ -260,7 +260,7 @@ def test_g1_walk_hallway_without_profile_paths_matches_vendored_limits(
     )
     outcome = run_verification(ws["config"], ws["out"])
     assert outcome.verdict == "PASS"
-    assert outcome.result["provenance"]["robot"] == {"name": "g1"}
+    assert outcome.result["provenance"]["robot"]["name"] == "g1"
 
     expected = resolve_scenario(
         SCENARIO,

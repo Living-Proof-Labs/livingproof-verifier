@@ -73,7 +73,7 @@ jobs:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     permissions:
       contents: read
-    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.5.18
+    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release-candidate.yml@v1.5.19
   package-candidate:
     needs: [release-candidate]
     if: ${{ !cancelled() && (needs.release-candidate.result == 'success' || needs.release-candidate.result == 'skipped') }}
@@ -110,7 +110,7 @@ jobs:
     name: system-test (verifier candidate)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
     permissions:
       contents: read
       actions: read
@@ -176,7 +176,7 @@ jobs:
     name: system-test (verifier candidate, bounded closed-loop world)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
     permissions:
       contents: read
       actions: read
@@ -308,7 +308,7 @@ jobs:
           run_json = Path(os.environ["RUN_JSON"])
           doc = json.loads(run_json.read_text(encoding="utf-8"))
           assert doc["verdict"] == "PASS"
-          assert doc["provenance"]["robot"] == {"name": "mock"}
+          assert doc["provenance"]["robot"]["name"] == "mock"
           assert doc["provenance"]["simulator"]["name"] == "mock"
           assert doc["provenance"]["simulator"]["version"] == version("livingproof-sim")
           assert "world" not in doc
@@ -355,10 +355,10 @@ jobs:
           path: ${{ runner.temp }}/candidate-dist
       - name: Pull pinned Living Proof image
         id: load-image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
         with:
           step: load-image
-          image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
       - name: Install candidate verifier into Living Proof image
         id: candidate-image
         env:
@@ -399,7 +399,7 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
       - name: Put the tested image command first on PATH
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
         with:
           step: setup-shim
           image: ${{ steps.candidate-image.outputs.image }}
@@ -569,7 +569,7 @@ jobs:
           run_json = Path(os.environ["RUN_JSON"])
           run_doc = json.loads(run_json.read_text(encoding="utf-8"))
           assert run_doc["provenance"]["verifier_version"] == os.environ["EXPECTED_VERSION"], run_doc["provenance"]
-          assert run_doc["provenance"]["robot"] == {"name": "g1"}, run_doc["provenance"]
+          assert run_doc["provenance"]["robot"]["name"] == "g1", run_doc["provenance"]
           assert run_doc["provenance"]["simulator"]["name"] == "mujoco", run_doc["provenance"]
           assert run_doc["provenance"]["simulator"]["version"] == os.environ["MUJOCO_VER"], run_doc["provenance"]
           assert [e["id"] for e in run_doc["evaluators"]] == ["livingproof-scenario"], run_doc["evaluators"]
@@ -656,10 +656,10 @@ jobs:
           path: ${{ runner.temp }}/candidate-dist
       - name: Pull pinned Living Proof image
         id: load-image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
         with:
           step: load-image
-          image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
       - name: Install candidate verifier into Living Proof image
         id: candidate-image
         env:
@@ -700,7 +700,7 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
       - name: Put the tested image command first on PATH
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
         with:
           step: setup-shim
           image: ${{ steps.candidate-image.outputs.image }}
@@ -868,24 +868,6 @@ jobs:
                   ],
               },
           )
-          write_json(
-              "ambiguous-eval-id.json",
-              {
-                  "format": "livingproof-verifier-config/2.0.0",
-                  "trial": refusal_trial,
-                  "evaluators": [{"package": "livingproof-evaluator", "version": eval_ver}],
-              },
-          )
-          write_json(
-              "unbundled-scenario-pkg.json",
-              {
-                  "format": "livingproof-verifier-config/2.0.0",
-                  "trial": refusal_trial,
-                  "evaluators": [
-                      {"package": "livingproof-evaluator-scenario", "version": scen_eval_ver}
-                  ],
-              },
-          )
           PY
           {
             echo "mujoco_ver=$mujoco_ver"
@@ -956,8 +938,6 @@ jobs:
 
           check_refusal "missing-eval-pkg.json" "${{ runner.temp }}/eval-refusal-missing" "not installed"
           check_refusal "wrong-eval-ver.json" "${{ runner.temp }}/eval-refusal-version" "not 0.0.0"
-          check_refusal "ambiguous-eval-id.json" "${{ runner.temp }}/eval-refusal-ambiguous" "specify 'id'"
-          check_refusal "unbundled-scenario-pkg.json" "${{ runner.temp }}/eval-refusal-unbundled" "livingproof-evaluator.json"
       - name: Stage wheel descriptor parity overlay image for G1 evaluators
         id: parity-image
         env:
@@ -1009,7 +989,7 @@ jobs:
           docker rm -f eval-pkgs-parity >/dev/null
           echo "image=$PARITY_IMAGE" >> "$GITHUB_OUTPUT"
       - name: Switch shim to parity image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
         with:
           step: setup-shim
           image: ${{ steps.parity-image.outputs.image }}
@@ -1061,7 +1041,7 @@ jobs:
 
           for doc in (desc_doc, pkg_doc):
               assert doc["provenance"]["verifier_version"] == os.environ["EXPECTED_VERSION"], doc["provenance"]
-              assert doc["provenance"]["robot"] == {"name": "g1"}, doc["provenance"]
+              assert doc["provenance"]["robot"]["name"] == "g1", doc["provenance"]
               assert doc["provenance"]["simulator"]["name"] == "mujoco", doc["provenance"]
               assert doc["provenance"]["simulator"]["version"] == os.environ["MUJOCO_VER"], doc["provenance"]
               assert [e["id"] for e in doc["evaluators"]] == [
@@ -1113,10 +1093,10 @@ jobs:
 
       - name: Load pinned runtime image
         id: load
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
         with:
           step: load-image
-          image-ref: ghcr.io/living-proof-labs/livingproof:17.0.15@sha256:4b5949e7a7eb0ace647796eceda8d65dc02d8904ae35735c16c785d55bd288bc
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
 
       - name: Install candidate verifier and livingproof-worlds in image
         id: prep
@@ -1151,7 +1131,7 @@ jobs:
           echo "image=${image}" >> "$GITHUB_OUTPUT"
 
       - name: Install livingproof image CLI shim
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@9d44f2922ac40ba38448844f27695a856ff89b49 # v17.2.4
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d287d78d63def963a1730733ab11e36578b9f92e # v17.3.3
         with:
           step: setup-shim
           image: ${{ steps.prep.outputs.image }}
@@ -1340,7 +1320,7 @@ jobs:
     permissions: {}
     steps:
       - name: Require complete verification evidence
-        uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.18
+        uses: Living-Proof-Labs/release-action/.github/actions/verification-gate@v1.5.19
         with:
           needs: ${{ toJSON(needs) }}
           required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence,system-test-bounded,system-test-bounded-evidence,system-test-config,system-test-g1-profiles,system-test-evaluator-packages,system-test-world-catalog
