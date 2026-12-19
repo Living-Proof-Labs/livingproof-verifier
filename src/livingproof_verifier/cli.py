@@ -135,7 +135,8 @@ whitespace-only values are unset.
 
 \b
 Exit codes:
-  0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
+  0  The run completed and its run folder was written (verdict PASS, FAIL, INCONCLUSIVE or
+     UNSUPPORTED).
   1  The run could not execute; no --result-file was written, and no run folder
      either, except for a simulator trial that started and failed (its trial is
      recorded as ERROR, see above, and --github-output / GITHUB_OUTPUT still receives
@@ -426,6 +427,18 @@ def run_command(
             ) from exc
     if result_file is not None:
         _write_result_file(result_file, outcome.result_path, outcome.run_id, outcome.verdict)
+    if outcome.verdict == "UNSUPPORTED":
+        for entry in outcome.result.get("preconditions") or ():
+            if (
+                isinstance(entry, dict)
+                and entry.get("required", True)
+                and entry.get("met") is False
+            ):
+                detail = entry.get("detail")
+                suffix = f": {detail}" if detail else ""
+                click.echo(
+                    f"UNSUPPORTED: precondition {entry['name']} unmet{suffix}; no trials run"
+                )
     click.echo(f"Run {outcome.run_id}: {outcome.verdict} -> {outcome.result_path}")
 
 

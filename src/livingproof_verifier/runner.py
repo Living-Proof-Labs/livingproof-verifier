@@ -109,6 +109,8 @@ CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
 # The evidence manifest the verifier generates for every run. This is the one format the
 # evaluators read today; the verifier writes the document and nothing configures it.
 EVIDENCE_MANIFEST_FORMAT = "livingproof-hallway-evidence/2.0.0"
+ROBOT_MANIFEST_FORMAT = "livingproof-robot-manifest/0.1"
+PRECONDITION_SCENARIO_SUPPORTED = "scenario_supported"
 
 # The file name of the generated manifest under the run's ``evidence-manifest`` folder.
 EVIDENCE_MANIFEST_FILE = "manifest.json"
@@ -1230,6 +1232,125 @@ def _read_dist_robot_profile(dist: Distribution, robot_ref: str) -> tuple[dict[s
     )
 
 
+def _robot_manifest_candidates(
+    dist: Distribution, robot_json_path: Path | None = None
+) -> list[Path]:
+    """Return candidate ``manifest.json`` file paths in ``dist`` without importing its modules."""
+    found: list[Path] = []
+    if robot_json_path is None:
+        loaded = _find_dist_robot_profile(dist)
+        if loaded is not None:
+            robot_json_path = loaded[1]
+    if robot_json_path is not None:
+        beside = robot_json_path.parent / "manifest.json"
+        if beside.is_file():
+            found.append(beside)
+    files = dist.files or ()
+    candidates = sorted(
+        (f for f in files if f.name == "manifest.json"),
+        key=lambda f: (len(f.parts), f.as_posix()),
+    )
+    for rel in candidates:
+        try:
+            path = Path(str(dist.locate_file(rel)))
+        except OSError:
+            continue
+        if path.is_file() and path not in found:
+            found.append(path)
+    try:
+        direct_raw = dist.read_text("direct_url.json")
+    except OSError:
+        direct_raw = None
+    if direct_raw:
+        try:
+            direct = json.loads(direct_raw)
+            url = direct.get("url") if isinstance(direct, dict) else None
+            if isinstance(url, str) and url.startswith("file://"):
+                root = Path(unquote(urlsplit(url).path))
+                candidate = root / "manifest.json"
+                if candidate.is_file() and candidate not in found:
+                    found.append(candidate)
+        except (OSError, ValueError):
+            pass
+    return found
+
+
+def _check_scenario_supported(
+    dist: Distribution | None,
+    robot_ref: str | None,
+    resolved_scenario: ResolvedScenario | None,
+    *,
+    robot_json_path: Path | None = None,
+) -> list[dict[str, Any]] | None:
+    """Return unmet ``scenario_supported`` precondition entries, or ``None`` when allowed.
+
+    Malformed or schema-invalid robot manifests raise ``VerificationExecutionError`` because
+    corrupt test-system inputs are execution errors, never ``UNSUPPORTED``.
+    """
+    if resolved_scenario is None or not resolved_scenario.requires_scenario_supported:
+        return None
+    if dist is None:
+        return None
+    scenario_id = resolved_scenario.ref.split("@", 1)[0]
+    candidates = _robot_manifest_candidates(dist, robot_json_path)
+    if not candidates:
+        return [
+            {
+                "name": PRECONDITION_SCENARIO_SUPPORTED,
+                "met": False,
+                "detail": (
+                    f"{scenario_id} is not named by the robot manifest scenarios "
+                    f"(robot package {dist.name!r} does not bundle manifest.json)"
+                ),
+            }
+        ]
+    manifest_path = candidates[0]
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) has an invalid 'manifest.json': {exc}."
+        ) from exc
+    if not isinstance(manifest, dict):
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) manifest {manifest_path.name!r} must be a JSON object."
+        )
+    fmt = manifest.get("format")
+    if fmt != ROBOT_MANIFEST_FORMAT:
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) manifest has format {fmt!r}; "
+            f"expected {ROBOT_MANIFEST_FORMAT!r}."
+        )
+    if "scenarios" not in manifest:
+        return [
+            {
+                "name": PRECONDITION_SCENARIO_SUPPORTED,
+                "met": False,
+                "detail": (
+                    f"{scenario_id} is not named by the robot manifest scenarios "
+                    "(manifest has no 'scenarios' list)"
+                ),
+            }
+        ]
+    scenarios = manifest["scenarios"]
+    if not isinstance(scenarios, list) or any(
+        not isinstance(item, str) or not item for item in scenarios
+    ):
+        raise VerificationExecutionError(
+            f"Robot {robot_ref!r} ({dist.name}) manifest 'scenarios' must be a list of "
+            "non-empty strings."
+        )
+    if scenario_id not in scenarios:
+        return [
+            {
+                "name": PRECONDITION_SCENARIO_SUPPORTED,
+                "met": False,
+                "detail": f"{scenario_id} is not named by the robot manifest scenarios",
+            }
+        ]
+    return None
+
+
 def _load_dist_configuration_profile(
     dist: Distribution,
     robot_ref: str,
@@ -1493,6 +1614,23 @@ def _resolve_sim(name: str) -> tuple[Simulator, SimInfo]:
         raise VerificationExecutionError(f"Cannot resolve simulator {name!r}: {exc}") from exc
 
 
+def _inspect_sim_ref(ref: str, *, source: str, require_version: bool) -> tuple[SimInfo, str]:
+    """Resolve simulator metadata and verify version without importing the provider."""
+    sim_id, expected_version = _parse_provider_ref(
+        ref, source=source, require_version=require_version
+    )
+    try:
+        info = describe_sim(sim_id)
+    except SimResolutionError as exc:
+        raise VerificationExecutionError(f"Cannot resolve simulator {sim_id!r}: {exc}") from exc
+    if expected_version is not None and info.version != expected_version:
+        raise VerificationExecutionError(
+            f"Simulator {sim_id!r} ({info.distribution}) is installed at version "
+            f"{info.version}, not {expected_version}."
+        )
+    return info, sim_id
+
+
 def _resolve_sim_ref(
     ref: str, *, source: str, require_version: bool
 ) -> tuple[Simulator, SimInfo, str]:
@@ -1501,15 +1639,7 @@ def _resolve_sim_ref(
         ref, source=source, require_version=require_version
     )
     if expected_version is not None:
-        try:
-            info = describe_sim(sim_id)
-        except SimResolutionError as exc:
-            raise VerificationExecutionError(f"Cannot resolve simulator {sim_id!r}: {exc}") from exc
-        if info.version != expected_version:
-            raise VerificationExecutionError(
-                f"Simulator {sim_id!r} ({info.distribution}) is installed at version "
-                f"{info.version}, not {expected_version}."
-            )
+        _inspect_sim_ref(ref, source=source, require_version=True)
     resolved_sim, sim_info = _resolve_sim(sim_id)
     return resolved_sim, sim_info, sim_id
 
@@ -2627,6 +2757,128 @@ def _manifest_with_scenario(
     return recorded
 
 
+def _provenance_config(config: dict[str, Any]) -> dict[str, Any]:
+    provenance_cfg = config.get("provenance")
+    if provenance_cfg is not None and not isinstance(provenance_cfg, dict):
+        raise VerificationExecutionError("Configuration 'provenance' must be an object.")
+    return provenance_cfg or {}
+
+
+def _build_provenance(
+    *,
+    config_file: Path,
+    provenance_cfg: dict[str, Any],
+    commit: str | None,
+    ci_run_url: str | None,
+    completed_at: str,
+    robot_name: str | None,
+    sim_name: str | None,
+    sim_info: SimInfo | None,
+    installed_package_records: list[dict[str, str]] | None,
+) -> dict[str, Any]:
+    provenance: dict[str, Any] = {
+        "verifier_version": __version__,
+        "config_ref": config_file.name,
+        "config_sha256": _sha256_file(config_file),
+        "commit": provenance_value(commit, provenance_cfg.get("commit")),
+        "completed_at": completed_at,
+        "ci_run_url": provenance_value(ci_run_url, provenance_cfg.get("ci_run_url")),
+    }
+    image = image_provenance()
+    if image is not None:
+        provenance["image"] = image
+    if robot_name is not None:
+        provenance["robot"] = _robot_provenance(robot_name)
+    if sim_info is not None:
+        provenance["simulator"] = {
+            "name": sim_name,
+            "distribution": sim_info.distribution,
+            "version": sim_info.version,
+            "entry_point": sim_info.entry_point,
+        }
+    packages = livingproof_packages(
+        in_image=image is not None, installed_records=installed_package_records
+    )
+    if packages:
+        provenance["packages"] = packages
+    if installed_package_records is not None:
+        provenance["installed_packages"] = installed_package_records
+    return provenance
+
+
+def _record_unsupported_run(
+    *,
+    output_dir: Path,
+    config_file: Path,
+    provenance_cfg: dict[str, Any],
+    manifest_doc: dict[str, Any],
+    trial_name: str,
+    resolved_scenario: ResolvedScenario,
+    scenario_world: _ResolvedWorld,
+    unmet_preconditions: list[dict[str, Any]],
+    robot_name: str | None,
+    sim_name: str | None,
+    sim_info: SimInfo | None,
+    commit: str | None,
+    ci_run_url: str | None,
+    installed_package_records: list[dict[str, str]] | None,
+) -> RunOutcome:
+    """Record an ``UNSUPPORTED`` run before any robot, simulator, or evaluator executes."""
+    run_id = uuid7()
+    started_at = _utc_now()
+    output_root = output_dir.resolve()
+    run_world = scenario_world.value
+    world_sha256 = (
+        run_world["sha256"] if isinstance(run_world, dict) and "spec" in run_world else None
+    )
+    with tempfile.TemporaryDirectory(prefix="livingproof-verifier-") as scratch_name:
+        scratch = Path(scratch_name)
+        writer = RunWriter(scratch / "run", run_id=run_id)
+        generated = _manifest_with_scenario(manifest_doc, resolved_scenario)
+        generated["preconditions"] = [dict(item) for item in unmet_preconditions]
+        generated["trials"] = {"results": []}
+        _record_manifest(writer, scratch, generated)
+        named_inputs = _record_scenario_inputs(
+            writer,
+            scratch,
+            resolved_scenario,
+            scenario_world.source_path,
+            world_sha256,
+            run_world.get("spec") if isinstance(run_world, dict) else None,
+            world_bytes=scenario_world.raw_bytes,
+        )
+        completed_at = _utc_now()
+        provenance = _build_provenance(
+            config_file=config_file,
+            provenance_cfg=provenance_cfg,
+            commit=commit,
+            ci_run_url=ci_run_url,
+            completed_at=completed_at,
+            robot_name=robot_name,
+            sim_name=sim_name,
+            sim_info=sim_info,
+            installed_package_records=installed_package_records,
+        )
+        try:
+            writer.finish(
+                trial=trial_name,
+                verdict="UNSUPPORTED",
+                started_at=started_at,
+                provenance=provenance,
+                scenario=named_inputs.get("scenario"),
+                world=named_inputs.get("world"),
+                preconditions=unmet_preconditions,
+            )
+            stored = save_run(output_root, scratch / "run")
+        except (OSError, ValueError) as exc:
+            raise VerificationExecutionError(f"Cannot write the run result: {exc}") from exc
+    result_path = stored / "run.json"
+    run_result = json.loads(result_path.read_text(encoding="utf-8"))
+    return RunOutcome(
+        run_id=run_id, verdict="UNSUPPORTED", result_path=result_path, result=run_result
+    )
+
+
 def _media_files(root: Path) -> dict[str, tuple[int, int, str]]:
     """Each regular file under ``root`` (relative POSIX path): its size, mtime_ns and sha256.
 
@@ -3073,6 +3325,44 @@ def run_verification(
             "At most one evaluator may grade the robot; found: " + ", ".join(robot_graders)
         )
 
+    if (
+        robot_ref is not None
+        and resolved_scenario is not None
+        and resolved_scenario.requires_scenario_supported
+    ):
+        robot_load_name, robot_dist = _inspect_robot_ref(
+            robot_ref,
+            source="Configuration 'trial.robot'" if robot_from_config else "Robot",
+            require_version=robot_from_config,
+        )
+        unmet_preconditions = _check_scenario_supported(robot_dist, robot_ref, resolved_scenario)
+        if unmet_preconditions is not None:
+            provenance_cfg = _provenance_config(config)
+            inspected_sim_info: SimInfo | None = None
+            inspected_sim_name: str | None = None
+            if sim_ref is not None:
+                inspected_sim_info, inspected_sim_name = _inspect_sim_ref(
+                    sim_ref,
+                    source="Configuration 'trial.sim'" if sim_from_config else "Simulator",
+                    require_version=sim_from_config,
+                )
+            return _record_unsupported_run(
+                output_dir=output_dir,
+                config_file=config_file,
+                provenance_cfg=provenance_cfg,
+                manifest_doc=manifest_doc,
+                trial_name=trial_name,
+                resolved_scenario=resolved_scenario,
+                scenario_world=scenario_world,
+                unmet_preconditions=unmet_preconditions,
+                robot_name=robot_load_name,
+                sim_name=inspected_sim_name,
+                sim_info=inspected_sim_info,
+                commit=commit,
+                ci_run_url=ci_run_url,
+                installed_package_records=installed_package_records,
+            )
+
     resolved_robot: Robot | None = None
     robot_name: str | None = None
     if robot_ref is not None:
@@ -3387,10 +3677,7 @@ def run_verification(
         else:
             overall_verdict = _aggregate_verdict(verdicts)
 
-        provenance_cfg = config.get("provenance")
-        if provenance_cfg is not None and not isinstance(provenance_cfg, dict):
-            raise VerificationExecutionError("Configuration 'provenance' must be an object.")
-        provenance_cfg = provenance_cfg or {}
+        provenance_cfg = _provenance_config(config)
 
         for record in evaluator_records:
             writer.add_evaluator(
@@ -3401,33 +3688,17 @@ def run_verification(
                 verdict=record["verdict"],
                 result_format=record["result_format"],
             )
-        provenance: dict[str, Any] = {
-            "verifier_version": __version__,
-            "config_ref": config_file.name,
-            "config_sha256": _sha256_file(config_file),
-            "commit": provenance_value(commit, provenance_cfg.get("commit")),
-            "completed_at": completed_at,
-            "ci_run_url": provenance_value(ci_run_url, provenance_cfg.get("ci_run_url")),
-        }
-        image = image_provenance()
-        if image is not None:
-            provenance["image"] = image
-        if robot_name is not None:
-            provenance["robot"] = _robot_provenance(robot_name)
-        if sim_info is not None:
-            provenance["simulator"] = {
-                "name": sim_name,
-                "distribution": sim_info.distribution,
-                "version": sim_info.version,
-                "entry_point": sim_info.entry_point,
-            }
-        packages = livingproof_packages(
-            in_image=image is not None, installed_records=installed_package_records
+        provenance = _build_provenance(
+            config_file=config_file,
+            provenance_cfg=provenance_cfg,
+            commit=commit,
+            ci_run_url=ci_run_url,
+            completed_at=completed_at,
+            robot_name=robot_name,
+            sim_name=sim_name,
+            sim_info=sim_info,
+            installed_package_records=installed_package_records,
         )
-        if packages:
-            provenance["packages"] = packages
-        if installed_package_records is not None:
-            provenance["installed_packages"] = installed_package_records
         try:
             writer.finish(
                 trial=trial_name,
