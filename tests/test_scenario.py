@@ -323,20 +323,31 @@ def test_an_input_the_spec_cannot_resolve_is_refused():
 def _alias_spec(
     *,
     parameter_value=30,
+    parameter_unit: str = "deg",
+    limit_unit: str = "deg",
     limit_expression=None,
+    limit_round: dict | None = None,
     extra_input: dict | None = None,
     extra_limit: dict | None = None,
     extra_precondition: dict | None = None,
 ) -> dict:
     """Minimal spec mirroring v0.2 round-trip identity-alias limits on hallway-open 0.2.0."""
+    turn_limit: dict = {
+        "unit": limit_unit,
+        "expression": (
+            {"parameter": "turn_tolerance_deg"} if limit_expression is None else limit_expression
+        ),
+    }
+    if limit_round is not None:
+        turn_limit["round"] = limit_round
     spec = {
-        "format": "livingproof-scenario-parameters/0.1",
+        "format": "livingproof-scenario-parameters/0.2",
         "scenario": {"id": "alias-demo", "revision": "0.1.0"},
         "world": {"id": "hallway-open", "content_version": "0.2.0"},
         "places": {"start": "spawn-entrance", "route": "passage-centreline"},
         "parameters": {
             "command_speed": {"value": 0.5, "unit": "m/s"},
-            "turn_tolerance_deg": {"value": parameter_value, "unit": "deg"},
+            "turn_tolerance_deg": {"value": parameter_value, "unit": parameter_unit},
             "min_forward_fraction": {"value": 0.8, "unit": "1"},
             "movement_deadband": {"value": 0.005, "unit": "m"},
         },
@@ -365,14 +376,7 @@ def _alias_spec(
                     ],
                 },
             },
-            "turn_tolerance_deg": {
-                "unit": "deg",
-                "expression": (
-                    {"parameter": "turn_tolerance_deg"}
-                    if limit_expression is None
-                    else limit_expression
-                ),
-            },
+            "turn_tolerance_deg": turn_limit,
             "min_forward_fraction": {
                 "unit": "1",
                 "expression": {"parameter": "min_forward_fraction"},
@@ -409,35 +413,95 @@ def test_identity_alias_limits_sharing_parameter_names_resolve_once(monkeypatch)
         "route_length": 5.5,
         "time_limit": 54.0,
     }
+    assert type(resolved.parameters["turn_tolerance_deg"]) is int
+    assert type(resolved.parameters["min_forward_fraction"]) is float
 
 
-def test_alias_limit_accepts_equal_int_and_float_values(monkeypatch):
+def test_identity_alias_preserves_parameter_float_and_supports_by_table(monkeypatch):
+    spec = _alias_spec(parameter_value=30.0)
+    spec["inputs"]["robot_class"] = {
+        "kind": "category",
+        "source": "robot-profile",
+        "path": "class",
+    }
+    spec["parameters"]["wall_clearance"] = {
+        "by": "robot_class",
+        "unit": "m",
+        "values": {"humanoid": 0.05, "quadruped": 0.1},
+    }
+    spec["limits"]["wall_clearance"] = {
+        "unit": "m",
+        "expression": {"parameter": "wall_clearance"},
+    }
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    resolved = _resolve(ref="alias-demo@0.1.0")
+    assert resolved.parameters["turn_tolerance_deg"] == 30.0
+    assert type(resolved.parameters["turn_tolerance_deg"]) is float
+    assert resolved.parameters["wall_clearance"] == 0.05
+
+
+def test_alias_limit_with_non_identity_expression_is_refused(monkeypatch):
     spec = _alias_spec(
         parameter_value=30,
         limit_expression={"op": "div", "args": [{"parameter": "turn_tolerance_deg"}, 1.0]},
     )
     monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
-    resolved = _resolve(ref="alias-demo@0.1.0")
-    assert resolved.parameters["turn_tolerance_deg"] == 30
+    with pytest.raises(
+        ScenarioError,
+        match=r"uses the name 'turn_tolerance_deg' twice \(parameters and limits\)",
+    ):
+        _resolve(ref="alias-demo@0.1.0")
 
 
-def test_parameter_and_limit_with_same_name_and_different_values_are_refused(monkeypatch):
+def test_alias_limit_with_different_unit_is_refused(monkeypatch):
+    spec = _alias_spec(parameter_value=30, parameter_unit="deg", limit_unit="m")
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    with pytest.raises(
+        ScenarioError,
+        match=(
+            r"uses the name 'turn_tolerance_deg' twice with different units: "
+            r"parameters='deg', limits='m'"
+        ),
+    ):
+        _resolve(ref="alias-demo@0.1.0")
+
+
+def test_alias_limit_with_rounding_mismatch_is_refused(monkeypatch):
     spec = _alias_spec(
-        parameter_value=30,
-        limit_expression={"op": "add", "args": [{"parameter": "turn_tolerance_deg"}, 15]},
+        parameter_value=30.12345,
+        limit_round={"decimals": 4, "mode": "half-even-binary"},
     )
     monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
     with pytest.raises(
         ScenarioError,
         match=(
             r"uses the name 'turn_tolerance_deg' twice with different values: "
-            r"parameters=30, limits=45"
+            r"parameters=30\.12345, limits=30\.1234"
         ),
     ):
         _resolve(ref="alias-demo@0.1.0")
 
 
-def test_non_parameter_limit_name_collisions_are_still_refused(monkeypatch):
+def test_parameters_and_inputs_collision_is_still_refused(monkeypatch):
+    spec = _alias_spec(
+        extra_input={
+            "turn_tolerance_deg": {
+                "kind": "quantity",
+                "unit": "deg",
+                "source": "world",
+                "rule": "route-length-from-start-to-exit",
+            }
+        }
+    )
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    with pytest.raises(
+        ScenarioError,
+        match=r"uses the name 'turn_tolerance_deg' twice \(parameters and inputs\)",
+    ):
+        _resolve(ref="alias-demo@0.1.0")
+
+
+def test_inputs_and_limits_collision_is_still_refused(monkeypatch):
     spec = _alias_spec(
         extra_limit={
             "route_length": {"unit": "m", "expression": {"input": "route_length"}},
@@ -451,21 +515,7 @@ def test_non_parameter_limit_name_collisions_are_still_refused(monkeypatch):
         _resolve(ref="alias-demo@0.1.0")
 
 
-def test_same_value_helper_distinguishes_bool_from_int_and_rejects_non_finite():
-    from livingproof_verifier.scenario import _same_value
-
-    assert _same_value(30, 30) is True
-    assert _same_value(30, 30.0) is True
-    assert _same_value(0.8, 0.8) is True
-    assert _same_value(True, 1) is False
-    assert _same_value(False, 0) is False
-    assert _same_value(True, True) is True
-    assert _same_value(float("nan"), float("nan")) is False
-    assert _same_value(float("inf"), float("inf")) is False
-    assert _same_value(30, "30") is False
-
-
-def test_limits_and_preconditions_collision_is_still_refused(monkeypatch):
+def test_parameters_and_preconditions_collision_is_still_refused(monkeypatch):
     spec = _alias_spec(
         extra_precondition={
             "turn_tolerance_deg": {
@@ -480,6 +530,75 @@ def test_limits_and_preconditions_collision_is_still_refused(monkeypatch):
         match=r"uses the name 'turn_tolerance_deg' twice \(parameters and preconditions\)",
     ):
         _resolve(ref="alias-demo@0.1.0")
+
+
+def test_limits_and_preconditions_collision_is_still_refused(monkeypatch):
+    spec = _alias_spec(
+        extra_precondition={
+            "time_limit": {
+                "condition": {"op": "le", "args": [0, {"parameter": "command_speed"}]},
+                "formula": "0 <= command_speed",
+            }
+        }
+    )
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    with pytest.raises(
+        ScenarioError,
+        match=r"uses the name 'time_limit' twice \(limits and preconditions\)",
+    ):
+        _resolve(ref="alias-demo@0.1.0")
+
+
+def test_merge_rejects_bool_vs_int_and_non_finite_values():
+    from livingproof_verifier.scenario import _merge_resolved_parameters
+
+    spec = {
+        "parameters": {"turn_tolerance_deg": {"value": True, "unit": "deg"}},
+        "limits": {
+            "turn_tolerance_deg": {
+                "unit": "deg",
+                "expression": {"parameter": "turn_tolerance_deg"},
+            }
+        },
+    }
+    with pytest.raises(
+        ScenarioError,
+        match=r"different values: parameters=True, limits=1",
+    ):
+        _merge_resolved_parameters(
+            "alias-demo@0.1.0",
+            spec,
+            {"turn_tolerance_deg": True},
+            {"inputs": {}, "limits": {"turn_tolerance_deg": 1}, "preconditions": {}},
+        )
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ScenarioError, match=r"non-finite values"):
+            _merge_resolved_parameters(
+                "alias-demo@0.1.0",
+                spec,
+                {"turn_tolerance_deg": bad},
+                {"inputs": {}, "limits": {"turn_tolerance_deg": bad}, "preconditions": {}},
+            )
+
+
+def test_same_value_helper_strict_types_and_non_finite():
+    from enum import IntEnum
+
+    from livingproof_verifier.scenario import _same_value
+
+    class Code(IntEnum):
+        ONE = 1
+
+    assert _same_value(30, 30) is True
+    assert _same_value(30, 30.0) is True
+    assert _same_value(0.8, 0.8) is True
+    assert _same_value(True, 1) is False
+    assert _same_value(False, 0) is False
+    assert _same_value(True, True) is True
+    assert _same_value(Code.ONE, 1) is False
+    assert _same_value(float("nan"), float("nan")) is False
+    assert _same_value(float("inf"), float("inf")) is False
+    assert _same_value(30, "30") is False
 
 
 # --- a run ----------------------------------------------------------------------------------
