@@ -16,6 +16,7 @@ formula of its own.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from importlib.resources import files
@@ -146,6 +147,56 @@ def _command(spec: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
     return {VELOCITY_COMMAND: values}
 
 
+def _same_value(first: Any, second: Any) -> bool:
+    """True when two resolved scenario values represent the same finite scalar."""
+    if isinstance(first, bool) or isinstance(second, bool):
+        return type(first) is type(second) and first == second
+    if isinstance(first, (int, float)) and isinstance(second, (int, float)):
+        if (isinstance(first, float) and not math.isfinite(first)) or (
+            isinstance(second, float) and not math.isfinite(second)
+        ):
+            return False
+        return first == second
+    return type(first) is type(second) and first == second
+
+
+def _merge_resolved_parameters(
+    ref: str,
+    parameters: dict[str, Any],
+    resolved: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Flatten parameters, inputs, limits and preconditions for the run manifest.
+
+    ``livingproof-scenario-parameters/0.2`` round-trip scenarios expose parameter-backed
+    thresholds in ``limits`` under the same name (for example ``turn_tolerance_deg``).
+    Accept a ``parameters``/``limits`` name reuse only when both resolve to the same value.
+    """
+    flat: dict[str, Any] = {}
+    sources: dict[str, str] = {}
+    for group_name, group in (
+        ("parameters", parameters),
+        ("inputs", resolved["inputs"]),
+        ("limits", resolved["limits"]),
+        ("preconditions", resolved["preconditions"]),
+    ):
+        for name, value in group.items():
+            if name in flat:
+                if group_name == "limits" and sources[name] == "parameters":
+                    if _same_value(flat[name], value):
+                        continue
+                    raise ScenarioError(
+                        f"scenario {ref} uses the name {name!r} twice with different values: "
+                        f"parameters={flat[name]!r}, limits={value!r}"
+                    )
+                raise ScenarioError(
+                    f"scenario {ref} uses the name {name!r} twice "
+                    f"({sources[name]} and {group_name})"
+                )
+            flat[name] = value
+            sources[name] = group_name
+    return flat
+
+
 def resolve_scenario(
     ref: str,
     *,
@@ -190,12 +241,7 @@ def resolve_scenario(
         command = _command(spec, resolved["inputs"])
     except ScenarioParameterError as exc:
         raise ScenarioError(f"scenario {ref} cannot be resolved: {exc}") from exc
-    flat: dict[str, Any] = {}
-    for group in (parameters, resolved["inputs"], resolved["limits"], resolved["preconditions"]):
-        for name, value in group.items():
-            if name in flat:
-                raise ScenarioError(f"scenario {ref} uses the name {name!r} twice")
-            flat[name] = value
+    flat = _merge_resolved_parameters(ref, parameters, resolved)
     return ResolvedScenario(
         ref=ref,
         parameters=flat,

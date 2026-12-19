@@ -320,6 +320,168 @@ def test_an_input_the_spec_cannot_resolve_is_refused():
         _resolve(robot=robot)
 
 
+def _alias_spec(
+    *,
+    parameter_value=30,
+    limit_expression=None,
+    extra_input: dict | None = None,
+    extra_limit: dict | None = None,
+    extra_precondition: dict | None = None,
+) -> dict:
+    """Minimal spec mirroring v0.2 round-trip identity-alias limits on hallway-open 0.2.0."""
+    spec = {
+        "format": "livingproof-scenario-parameters/0.1",
+        "scenario": {"id": "alias-demo", "revision": "0.1.0"},
+        "world": {"id": "hallway-open", "content_version": "0.2.0"},
+        "places": {"start": "spawn-entrance", "route": "passage-centreline"},
+        "parameters": {
+            "command_speed": {"value": 0.5, "unit": "m/s"},
+            "turn_tolerance_deg": {"value": parameter_value, "unit": "deg"},
+            "min_forward_fraction": {"value": 0.8, "unit": "1"},
+            "movement_deadband": {"value": 0.005, "unit": "m"},
+        },
+        "inputs": {
+            "route_length": {
+                "kind": "quantity",
+                "unit": "m",
+                "source": "world",
+                "rule": "route-length-from-start-to-exit",
+            },
+        },
+        "limits": {
+            "time_limit": {
+                "unit": "s",
+                "expression": {
+                    "op": "add",
+                    "args": [
+                        {
+                            "op": "div",
+                            "args": [
+                                {"op": "mul", "args": [4, {"input": "route_length"}]},
+                                {"parameter": "command_speed"},
+                            ],
+                        },
+                        10,
+                    ],
+                },
+            },
+            "turn_tolerance_deg": {
+                "unit": "deg",
+                "expression": (
+                    {"parameter": "turn_tolerance_deg"}
+                    if limit_expression is None
+                    else limit_expression
+                ),
+            },
+            "min_forward_fraction": {
+                "unit": "1",
+                "expression": {"parameter": "min_forward_fraction"},
+            },
+            "movement_deadband": {
+                "unit": "m",
+                "expression": {"parameter": "movement_deadband"},
+            },
+        },
+        "preconditions": {},
+    }
+    if extra_input:
+        spec["inputs"].update(extra_input)
+    if extra_limit:
+        spec["limits"].update(extra_limit)
+    if extra_precondition:
+        spec["preconditions"].update(extra_precondition)
+    return spec
+
+
+def test_identity_alias_limits_sharing_parameter_names_resolve_once(monkeypatch):
+    spec = _alias_spec()
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    resolved = _resolve(ref="alias-demo@0.1.0")
+    assert resolved.time_limit_s == 54.0
+    assert resolved.command == {}
+    assert resolved.exit is None
+    assert resolved.start == "spawn-entrance"
+    assert resolved.parameters == {
+        "command_speed": 0.5,
+        "turn_tolerance_deg": 30,
+        "min_forward_fraction": 0.8,
+        "movement_deadband": 0.005,
+        "route_length": 5.5,
+        "time_limit": 54.0,
+    }
+
+
+def test_alias_limit_accepts_equal_int_and_float_values(monkeypatch):
+    spec = _alias_spec(
+        parameter_value=30,
+        limit_expression={"op": "div", "args": [{"parameter": "turn_tolerance_deg"}, 1.0]},
+    )
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    resolved = _resolve(ref="alias-demo@0.1.0")
+    assert resolved.parameters["turn_tolerance_deg"] == 30
+
+
+def test_parameter_and_limit_with_same_name_and_different_values_are_refused(monkeypatch):
+    spec = _alias_spec(
+        parameter_value=30,
+        limit_expression={"op": "add", "args": [{"parameter": "turn_tolerance_deg"}, 15]},
+    )
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    with pytest.raises(
+        ScenarioError,
+        match=(
+            r"uses the name 'turn_tolerance_deg' twice with different values: "
+            r"parameters=30, limits=45"
+        ),
+    ):
+        _resolve(ref="alias-demo@0.1.0")
+
+
+def test_non_parameter_limit_name_collisions_are_still_refused(monkeypatch):
+    spec = _alias_spec(
+        extra_limit={
+            "route_length": {"unit": "m", "expression": {"input": "route_length"}},
+        }
+    )
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    with pytest.raises(
+        ScenarioError,
+        match=r"uses the name 'route_length' twice \(inputs and limits\)",
+    ):
+        _resolve(ref="alias-demo@0.1.0")
+
+
+def test_same_value_helper_distinguishes_bool_from_int_and_rejects_non_finite():
+    from livingproof_verifier.scenario import _same_value
+
+    assert _same_value(30, 30) is True
+    assert _same_value(30, 30.0) is True
+    assert _same_value(0.8, 0.8) is True
+    assert _same_value(True, 1) is False
+    assert _same_value(False, 0) is False
+    assert _same_value(True, True) is True
+    assert _same_value(float("nan"), float("nan")) is False
+    assert _same_value(float("inf"), float("inf")) is False
+    assert _same_value(30, "30") is False
+
+
+def test_limits_and_preconditions_collision_is_still_refused(monkeypatch):
+    spec = _alias_spec(
+        extra_precondition={
+            "turn_tolerance_deg": {
+                "condition": {"op": "le", "args": [0, {"parameter": "turn_tolerance_deg"}]},
+                "formula": "0 <= turn_tolerance_deg",
+            }
+        }
+    )
+    monkeypatch.setattr("livingproof_verifier.scenario.load_spec", lambda _ref: spec)
+    with pytest.raises(
+        ScenarioError,
+        match=r"uses the name 'turn_tolerance_deg' twice \(parameters and preconditions\)",
+    ):
+        _resolve(ref="alias-demo@0.1.0")
+
+
 # --- a run ----------------------------------------------------------------------------------
 
 
