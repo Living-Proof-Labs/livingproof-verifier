@@ -164,3 +164,27 @@ and writes the next revision to a new folder. It does not execute the trial
 or evaluator, decide approval, or publish. To append another evaluation, pass
 the successor as `--run`. Use Results to rebuild the store index after staging
 the selected snapshot.
+
+### Grade a saved run with approved late reviews
+
+```sh
+livingproof verifier grade-revision --run results/runs/<uuid> \
+  --bundle review/bundle.json --output successor/runs/<uuid>
+```
+
+`grade-revision` takes the same bundle as `update-evaluator`, but a bundle
+evaluator may add `participation` (`grading`, `advisory` or `instructional`) and may
+omit `verdict`. An `instructional` entry, such as the AI Agent review offer, must not
+carry a `verdict`; a `grading` entry must carry `PASS`, `FAIL` or `INCONCLUSIVE`.
+`update-evaluator` accepts the same entries and still keeps the recorded grade.
+
+The command writes the next revision to a new folder with the same run ID. It
+records the original automated verdict as `automated_verdict` (carried forward when
+the predecessor already has one) and the SHA-256 of the predecessor `run.json` bytes
+as `predecessor_sha256`. The revision's `verdict` is the lowest of `automated_verdict`
+and the verdict of every entry whose `participation` is `grading`
+(`FAIL` < `INCONCLUSIVE` < `PASS`). Advisory, instructional and legacy entries without
+`participation` do not change the grade, so a late `PASS` never lifts an automated
+`FAIL`. The predecessor is not modified, and no trial or evaluator runs. The caller
+decides which reviews are approved. On success it prints
+`Run <uuid> revision <n> <verdict> -> <output>`.

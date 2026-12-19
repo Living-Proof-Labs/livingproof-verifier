@@ -12,12 +12,12 @@ from livingproof_verifier.cli import _format_step_output, verify
 from livingproof_verifier.runner import RunOutcome, VerificationExecutionError
 
 
-def test_verify_help_exposes_run_and_update_evaluator():
+def test_verify_help_exposes_run_update_evaluator_and_grade_revision():
     runner = CliRunner()
     result = runner.invoke(verify, ["--help"])
     assert result.exit_code == 0
     assert "run" in result.output
-    assert list(verify.commands) == ["run", "update-evaluator"]
+    assert list(verify.commands) == ["run", "update-evaluator", "grade-revision"]
 
 
 def test_verify_run_help():
