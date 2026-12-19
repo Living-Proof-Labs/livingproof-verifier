@@ -1265,11 +1265,15 @@ def _robot_manifest_candidates(
         try:
             direct = json.loads(direct_raw)
             url = direct.get("url") if isinstance(direct, dict) else None
-            if isinstance(url, str) and url.startswith("file://"):
-                root = Path(unquote(urlsplit(url).path))
-                candidate = root / "manifest.json"
-                if candidate.is_file() and candidate not in found:
-                    found.append(candidate)
+            dir_info = direct.get("dir_info") if isinstance(direct, dict) else None
+            is_editable = isinstance(dir_info, dict) and dir_info.get("editable") is True
+            if is_editable and isinstance(url, str):
+                parsed = urlsplit(url)
+                if parsed.scheme == "file" and parsed.netloc in ("", "localhost"):
+                    root = Path(unquote(parsed.path))
+                    candidate = root / "manifest.json"
+                    if candidate.is_file() and candidate not in found:
+                        found.append(candidate)
         except (OSError, ValueError):
             pass
     return found
@@ -1334,7 +1338,7 @@ def _check_scenario_supported(
         ]
     scenarios = manifest["scenarios"]
     if not isinstance(scenarios, list) or any(
-        not isinstance(item, str) or not item for item in scenarios
+        not isinstance(item, str) or not item.strip() for item in scenarios
     ):
         raise VerificationExecutionError(
             f"Robot {robot_ref!r} ({dist.name}) manifest 'scenarios' must be a list of "

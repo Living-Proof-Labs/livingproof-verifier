@@ -118,7 +118,11 @@ unknown scenario or revision, a missing or mismatched document, an unknown world
 version, a missing configuration name or robot package, or an input the spec cannot
 resolve is exit 1 and nothing is written.
 Explicit profile paths continue to work; the verifier does not download a spec, world or
-profile.
+profile. When a scenario omits command or lists scenario_supported in preconditions and an
+installed robot package is selected, its bundled manifest.json (livingproof-robot-manifest/0.1)
+is checked before importing or calling the robot, simulator, or any evaluator; an absent
+manifest, missing scenarios list, or unlisted scenario id exits 0 with verdict UNSUPPORTED
+and records the unmet scenario_supported precondition without running any trial.
 
 \b
 --robot-timeout SECONDS bounds each robot call: capabilities(), observe(), and, when
@@ -146,7 +150,8 @@ Exit codes:
      --robot or --sim name (the message lists the installed
      ones), a malformed, unknown, or version-mismatched robot or simulator
      reference (from trial.robot, trial.sim, --robot, or --sim), a missing or
-     unknown trial.configuration or missing bundled robot profiles, an invalid
+     unknown trial.configuration or missing bundled robot profiles, a malformed or
+     schema-invalid robot manifest.json, an invalid
      trial.world (including a missing world document, an unknown world id or version,
      or an id or version that does not match that document), an invalid trial.duration_s
      or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a missing

@@ -163,7 +163,8 @@ def _install_plugins(
         repo_root.mkdir()
         (repo_root / "manifest.json").write_text(json.dumps(editable_manifest), encoding="utf-8")
         (robot_dist / "direct_url.json").write_text(
-            json.dumps({"url": repo_root.as_uri()}), encoding="utf-8"
+            json.dumps({"url": repo_root.as_uri(), "dir_info": {"editable": True}}),
+            encoding="utf-8",
         )
 
     monkeypatch.syspath_prepend(str(plugin))
@@ -290,6 +291,10 @@ def test_undeclared_scenario_returns_unsupported_without_running_robot_sim_or_ev
     assert evidence_manifest["trials"] == {"results": []}
     assert evidence_manifest["preconditions"] == run_doc["preconditions"]
     assert evidence_manifest["scenario"] == "walk-hallway-backward-return@0.1.0"
+    artifact_roles = {item["role"] for item in run_doc["artifacts"]}
+    assert not ({"observation", "video", "stop-record", "x-boundary-check"} & artifact_roles)
+    index_doc = json.loads((out / "index.json").read_text(encoding="utf-8"))
+    assert index_doc["runs"][0]["verdict"] == "UNSUPPORTED"
 
 
 def test_cli_exits_0_and_reports_unsupported_outputs(tmp_path: Path, monkeypatch):
@@ -325,9 +330,10 @@ def test_cli_exits_0_and_reports_unsupported_outputs(tmp_path: Path, monkeypatch
     ("kwargs", "detail_fragment"),
     [
         ({"manifest": _manifest()}, "manifest has no 'scenarios' list"),
+        ({"manifest": _manifest([])}, "is not named by the robot manifest scenarios"),
         ({}, "does not bundle manifest.json"),
     ],
-    ids=["missing-scenarios-key", "missing-manifest-file"],
+    ids=["missing-scenarios-key", "empty-scenarios-list", "missing-manifest-file"],
 )
 def test_absent_scenarios_or_manifest_is_unsupported(
     tmp_path: Path, monkeypatch, kwargs: dict, detail_fragment: str
@@ -338,6 +344,13 @@ def test_absent_scenarios_or_manifest_is_unsupported(
     assert not logs["robot_import"].exists()
     assert not logs["spy_import"].exists()
     assert detail_fragment in outcome.result["preconditions"][0]["detail"]
+
+
+def test_unsupported_without_sim_omits_simulator_provenance(tmp_path: Path, monkeypatch):
+    _install_plugins(tmp_path, monkeypatch, manifest=_manifest(["walk-hallway"]))
+    outcome = run_verification(_write_config(tmp_path, sim=None), tmp_path / "results")
+    assert outcome.verdict == "UNSUPPORTED"
+    assert "simulator" not in outcome.result["provenance"]
 
 
 def test_declared_scenario_runs_normally(tmp_path: Path, monkeypatch):
@@ -372,6 +385,18 @@ def test_editable_direct_url_manifest_is_checked(tmp_path: Path, monkeypatch):
     assert outcome.verdict == "PASS"
 
 
+def test_non_editable_direct_url_manifest_is_ignored(tmp_path: Path, monkeypatch):
+    _install_plugins(
+        tmp_path, monkeypatch, editable_manifest=_manifest(["walk-hallway-backward-return"])
+    )
+    direct = tmp_path / "plugins" / "livingproof_probe_robot-2.0.0.dist-info" / "direct_url.json"
+    doc = json.loads(direct.read_text(encoding="utf-8"))
+    doc["dir_info"]["editable"] = False
+    direct.write_text(json.dumps(doc), encoding="utf-8")
+    outcome = run_verification(_write_config(tmp_path), tmp_path / "results")
+    assert outcome.verdict == "UNSUPPORTED"
+
+
 def test_manifest_beside_robot_json_wins_over_stray_manifest(tmp_path: Path, monkeypatch):
     _install_plugins(
         tmp_path,
@@ -392,8 +417,11 @@ def test_manifest_beside_robot_json_wins_over_stray_manifest(tmp_path: Path, mon
             {"manifest": {"format": "other/1", "scenarios": []}},
             "expected 'livingproof-robot-manifest/0.1'",
         ),
+        ({"manifest": _manifest(None)}, "list of non-empty strings"),
         ({"manifest": _manifest("walk-hallway")}, "list of non-empty strings"),
+        ({"manifest": _manifest([123])}, "list of non-empty strings"),
         ({"manifest": _manifest([""])}, "list of non-empty strings"),
+        ({"manifest": _manifest(["   "])}, "list of non-empty strings"),
     ],
 )
 def test_invalid_manifest_is_execution_error_not_unsupported(
@@ -402,6 +430,16 @@ def test_invalid_manifest_is_execution_error_not_unsupported(
     _install_plugins(tmp_path, monkeypatch, **kwargs)
     out = tmp_path / "results"
     with pytest.raises(VerificationExecutionError, match=pattern):
+        run_verification(_write_config(tmp_path), out)
+    assert not out.exists()
+
+
+def test_non_utf8_manifest_is_execution_error(tmp_path: Path, monkeypatch):
+    _install_plugins(tmp_path, monkeypatch, manifest=_manifest(["walk-hallway"]))
+    manifest_file = tmp_path / "plugins" / "probe_robot_pkg" / "_runtime_data" / "manifest.json"
+    manifest_file.write_bytes(b"\xff\xfe")
+    out = tmp_path / "results"
+    with pytest.raises(VerificationExecutionError, match="invalid 'manifest.json'"):
         run_verification(_write_config(tmp_path), out)
     assert not out.exists()
 
