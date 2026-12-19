@@ -458,3 +458,36 @@ def update_evaluator_command(previous: Path, bundle: Path, output: Path) -> None
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"Run {run.id} revision {run.manifest['revision']} -> {output}")
+
+
+@verify.command("grade-revision")
+@click.option(
+    "--run",
+    "previous",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Verified predecessor run folder.",
+)
+@click.option(
+    "--bundle",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="JSON index of new evaluator results and their files.",
+)
+@click.option(
+    "--output",
+    required=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="New folder for the verified, graded successor.",
+)
+def grade_revision_command(previous: Path, bundle: Path, output: Path) -> None:
+    """Record evaluator results in a new revision and grade approved grading reviews."""
+    from .update_evaluator import grade_revision
+
+    try:
+        run = grade_revision(previous, bundle, output)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"Run {run.id} revision {run.manifest['revision']} {run.manifest['verdict']} -> {output}"
+    )

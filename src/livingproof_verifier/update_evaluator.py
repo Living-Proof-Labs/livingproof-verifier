@@ -6,11 +6,12 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from livingproof_results import Run, RunWriter, verify_run
+from livingproof_results import Run, RunVerificationError, RunWriter, verify_run
 from livingproof_results.run import (
     ROLE_EVALUATOR_OUTPUT,
     ROLE_EVALUATOR_RESULT,
@@ -27,6 +28,7 @@ _FIELDS = {
     "verdict",
     "description",
     "grading",
+    "participation",
     "result_format",
     "reasons",
 }
@@ -46,10 +48,8 @@ def _index_entry(
     if not isinstance(entry, dict) or set(entry) != {"evaluator", "files"}:
         raise ValueError("Each bundle entry must declare an evaluator and its files.")
     evaluator, files = entry["evaluator"], entry["files"]
-    if not isinstance(evaluator, dict) or not {"id", "title", "version", "verdict"} <= set(
-        evaluator
-    ):
-        raise ValueError("A recorded evaluator requires id, title, version and verdict.")
+    if not isinstance(evaluator, dict) or not {"id", "title", "version"} <= set(evaluator):
+        raise ValueError("A recorded evaluator requires id, title and version.")
     if set(evaluator) - _FIELDS:
         raise ValueError("Unknown recorded evaluator metadata.")
     evaluator_id = evaluator["id"]
@@ -102,6 +102,21 @@ def _index_entry(
     manifest["evaluators"].append(writer.add_evaluator(evaluator_id, **metadata))
 
 
+_GRADE_ORDER = ("FAIL", "INCONCLUSIVE", "PASS")
+
+
+def _overall_grade(manifest: dict[str, Any]) -> str:
+    """Lowest of the automated verdict and every entry with participation 'grading'."""
+    verdicts = [manifest["automated_verdict"]]
+    for entry in manifest["evaluators"]:
+        if entry.get("participation") == "grading":
+            verdicts.append(entry.get("verdict"))
+    unknown = [v for v in verdicts if v not in _GRADE_ORDER]
+    if unknown:
+        raise ValueError(f"Cannot grade a revision with verdict {unknown[0]!r}.")
+    return min(verdicts, key=_GRADE_ORDER.index)
+
+
 def update_evaluators(previous: Path, bundle: Path, output: Path) -> Run:
     """Index a local bundle into a new revision without changing any verdicts.
 
@@ -109,6 +124,27 @@ def update_evaluators(previous: Path, bundle: Path, output: Path) -> Run:
     for selecting the predecessor, authenticating reviews and publishing the output.
     Neither the predecessor nor the bundle is modified.
     """
+    return _successor(previous, bundle, output, grade=False)
+
+
+def grade_revision(previous: Path, bundle: Path, output: Path) -> Run:
+    """Index a local bundle into a new revision and grade it from approved reviews.
+
+    The successor keeps the run ID, increments revision, records the original
+    automated verdict as automated_verdict (carried forward from the predecessor
+    when it already has one) and the SHA-256 of the predecessor run.json bytes as
+    predecessor_sha256. Its verdict is the lowest of automated_verdict and
+    the verdict of every evaluator entry whose participation is grading
+    (FAIL < INCONCLUSIVE < PASS). Advisory, instructional and legacy
+    entries without participation do not change the grade.
+
+    The caller selects the predecessor, decides which reviews are approved and
+    publishes the output. Neither the predecessor nor the bundle is modified.
+    """
+    return _successor(previous, bundle, output, grade=True)
+
+
+def _successor(previous: Path, bundle: Path, output: Path, *, grade: bool) -> Run:
     previous, bundle, output = Path(previous), Path(bundle), Path(output)
     if (
         output.exists()
@@ -127,6 +163,11 @@ def update_evaluators(previous: Path, bundle: Path, output: Path) -> Run:
     # would lose recorded metadata. Use the normal writer for every new row.
     manifest = json.loads(json.dumps(source.manifest))
     manifest["revision"] = manifest.get("revision", 1) + 1
+    if grade:
+        manifest["automated_verdict"] = source.manifest.get(
+            "automated_verdict", source.manifest["verdict"]
+        )
+        manifest["predecessor_sha256"] = sha256((previous / "run.json").read_bytes()).hexdigest()
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as work:
         stage = Path(work) / "run"
@@ -138,8 +179,13 @@ def update_evaluators(previous: Path, bundle: Path, output: Path) -> Run:
         bundle_root = bundle.parent.absolute()
         for entry in entries:
             _index_entry(writer, manifest, bundle_root, entry)
+        if grade:
+            manifest["verdict"] = _overall_grade(manifest)
         write_json_atomic(stage / "run.json", manifest)
-        verify_run(stage)
+        try:
+            verify_run(stage)
+        except RunVerificationError as exc:
+            raise ValueError(str(exc)) from exc
         if output.exists() or output.is_symlink():
             raise FileExistsError(output)
         stage.rename(output)

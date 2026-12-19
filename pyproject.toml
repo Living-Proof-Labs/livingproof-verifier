@@ -12,9 +12,11 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
     "click>=8.1",
+    # 4.8.0 adds optional participation, automated_verdict and predecessor_sha256, and lets an
+    # instructional evaluator entry omit verdict; grade-revision writes and validates these.
     # 4.7.0 adds ROLE_REVIEW_INSTRUCTIONS (building on 4.6.0's optional provenance.packages and
     # provenance.robot.version/entry_point, and 4.5.0's provenance.installed_packages).
-    "livingproof-results>=4.7.0",
+    "livingproof-results>=4.8.0",
     # The robot schema validators (livingproof-robot#25) first ship in 2.0.0, but
     # livingproof-sim 5.0.0 requires livingproof-robot>=4.0.0, so 4.0.0 is the lowest
     # version that installs.
