@@ -118,7 +118,11 @@ unknown scenario or revision, a missing or mismatched document, an unknown world
 version, a missing configuration name or robot package, or an input the spec cannot
 resolve is exit 1 and nothing is written.
 Explicit profile paths continue to work; the verifier does not download a spec, world or
-profile.
+profile. When a scenario omits command or lists scenario_supported in preconditions and an
+installed robot package is selected, its bundled manifest.json (livingproof-robot-manifest/0.1)
+is checked before importing or calling the robot, simulator, or any evaluator; an absent
+manifest, missing scenarios list, or unlisted scenario id exits 0 with verdict UNSUPPORTED
+and records the unmet scenario_supported precondition without running any trial.
 
 \b
 --robot-timeout SECONDS bounds each robot call: capabilities(), observe(), and, when
@@ -135,7 +139,8 @@ whitespace-only values are unset.
 
 \b
 Exit codes:
-  0  The run completed and its run folder was written (verdict PASS, FAIL or INCONCLUSIVE).
+  0  The run completed and its run folder was written (verdict PASS, FAIL, INCONCLUSIVE or
+     UNSUPPORTED).
   1  The run could not execute; no --result-file was written, and no run folder
      either, except for a simulator trial that started and failed (its trial is
      recorded as ERROR, see above, and --github-output / GITHUB_OUTPUT still receives
@@ -145,7 +150,8 @@ Exit codes:
      --robot or --sim name (the message lists the installed
      ones), a malformed, unknown, or version-mismatched robot or simulator
      reference (from trial.robot, trial.sim, --robot, or --sim), a missing or
-     unknown trial.configuration or missing bundled robot profiles, an invalid
+     unknown trial.configuration or missing bundled robot profiles, a malformed or
+     schema-invalid robot manifest.json, an invalid
      trial.world (including a missing world document, an unknown world id or version,
      or an id or version that does not match that document), an invalid trial.duration_s
      or trial.command, a scenario that cannot be resolved, an invalid --robot-timeout, a missing
@@ -426,6 +432,18 @@ def run_command(
             ) from exc
     if result_file is not None:
         _write_result_file(result_file, outcome.result_path, outcome.run_id, outcome.verdict)
+    if outcome.verdict == "UNSUPPORTED":
+        for entry in outcome.result.get("preconditions") or ():
+            if (
+                isinstance(entry, dict)
+                and entry.get("required", True)
+                and entry.get("met") is False
+            ):
+                detail = entry.get("detail")
+                suffix = f": {detail}" if detail else ""
+                click.echo(
+                    f"UNSUPPORTED: precondition {entry['name']} unmet{suffix}; no trials run"
+                )
     click.echo(f"Run {outcome.run_id}: {outcome.verdict} -> {outcome.result_path}")
 
 

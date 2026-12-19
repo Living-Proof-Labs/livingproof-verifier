@@ -52,6 +52,7 @@ class ResolvedScenario:
     world: dict[str, str]
     exit: str | None = None
     start: str | None = None
+    requires_scenario_supported: bool = False
 
     def record(self) -> dict[str, Any]:
         """The fields the run's evidence manifest gains: ``scenario``, ``parameters``, ``world``.
@@ -297,7 +298,20 @@ def resolve_scenario(
         },
         exit=_exit_place(spec),
         start=_start_place(spec),
+        requires_scenario_supported=requires_scenario_supported(spec),
     )
+
+
+def requires_scenario_supported(spec: dict[str, Any]) -> bool:
+    """True when ``spec`` requires checking the robot manifest's ``scenarios`` declaration.
+
+    Follows robot-capability-specs v2.3.0: applies when ``spec`` omits ``command`` or lists
+    ``scenario_supported`` in ``preconditions``.
+    """
+    preconditions = spec.get("preconditions")
+    if isinstance(preconditions, dict) and "scenario_supported" in preconditions:
+        return True
+    return spec.get("command") is None
 
 
 def _start_place(spec: dict[str, Any]) -> str | None:
