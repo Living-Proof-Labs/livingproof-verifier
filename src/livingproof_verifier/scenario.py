@@ -16,6 +16,7 @@ formula of its own.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from importlib.resources import files
@@ -146,6 +147,99 @@ def _command(spec: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
     return {VELOCITY_COMMAND: values}
 
 
+def _is_finite_number(value: Any) -> bool:
+    """True for plain ``int`` or finite ``float`` (excluding ``bool`` and ``IntEnum``)."""
+    return type(value) in (int, float) and not (
+        isinstance(value, float) and not math.isfinite(value)
+    )
+
+
+def _same_value(first: Any, second: Any) -> bool:
+    """True when two resolved scenario values represent the same finite scalar."""
+    if (isinstance(first, float) and not math.isfinite(first)) or (
+        isinstance(second, float) and not math.isfinite(second)
+    ):
+        return False
+    if _is_finite_number(first) and _is_finite_number(second):
+        return first == second
+    return type(first) is type(second) and first == second
+
+
+def _is_identity_alias_limit(spec: dict[str, Any], name: str) -> bool:
+    """True when ``limits[name]`` directly aliases ``parameters[name]`` with the same unit."""
+    param_entry = spec.get("parameters", {}).get(name)
+    limit_entry = spec.get("limits", {}).get(name)
+    if not isinstance(param_entry, dict) or not isinstance(limit_entry, dict):
+        return False
+    return (
+        limit_entry.get("expression") == {"parameter": name}
+        and "unit" in param_entry
+        and limit_entry.get("unit") == param_entry.get("unit")
+    )
+
+
+def _merge_resolved_parameters(
+    ref: str,
+    spec: dict[str, Any],
+    parameters: dict[str, Any],
+    resolved: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Flatten parameters, inputs, limits and preconditions for the run manifest.
+
+    ``livingproof-scenario-parameters/0.2`` round-trip scenarios expose parameter-backed
+    thresholds in ``limits`` under the same name (for example ``turn_tolerance_deg``).
+    Accept a ``parameters``/``limits`` name reuse only when ``limits[name]`` is an identity
+    alias (``{"parameter": name}`` with the same unit) and resolves to the same finite value.
+    """
+    flat: dict[str, Any] = {}
+    sources: dict[str, str] = {}
+    for group_name, group in (
+        ("parameters", parameters),
+        ("inputs", resolved["inputs"]),
+        ("limits", resolved["limits"]),
+        ("preconditions", resolved["preconditions"]),
+    ):
+        for name, value in group.items():
+            if name in flat:
+                if group_name == "limits" and sources[name] == "parameters":
+                    if not _is_identity_alias_limit(spec, name):
+                        param_unit = spec.get("parameters", {}).get(name, {}).get("unit")
+                        limit_unit = spec.get("limits", {}).get(name, {}).get("unit")
+                        if param_unit != limit_unit:
+                            raise ScenarioError(
+                                f"scenario {ref} uses the name {name!r} twice with different "
+                                f"units: parameters={param_unit!r}, limits={limit_unit!r} "
+                                "(rename one entry or use matching units)"
+                            )
+                        raise ScenarioError(
+                            f"scenario {ref} uses the name {name!r} twice (parameters and "
+                            "limits); rename one entry or set the limit expression to "
+                            f'{{"parameter": {name!r}}} with the same unit'
+                        )
+                    if (isinstance(flat[name], float) and not math.isfinite(flat[name])) or (
+                        isinstance(value, float) and not math.isfinite(value)
+                    ):
+                        raise ScenarioError(
+                            f"scenario {ref} uses the name {name!r} twice with non-finite "
+                            f"values: parameters={flat[name]!r}, limits={value!r} "
+                            "(use finite numbers)"
+                        )
+                    if _same_value(flat[name], value):
+                        continue
+                    raise ScenarioError(
+                        f"scenario {ref} uses the name {name!r} twice with different values: "
+                        f"parameters={flat[name]!r}, limits={value!r} "
+                        "(rename one entry or ensure the alias limit matches its parameter)"
+                    )
+                raise ScenarioError(
+                    f"scenario {ref} uses the name {name!r} twice "
+                    f"({sources[name]} and {group_name}); rename one entry"
+                )
+            flat[name] = value
+            sources[name] = group_name
+    return flat
+
+
 def resolve_scenario(
     ref: str,
     *,
@@ -190,12 +284,7 @@ def resolve_scenario(
         command = _command(spec, resolved["inputs"])
     except ScenarioParameterError as exc:
         raise ScenarioError(f"scenario {ref} cannot be resolved: {exc}") from exc
-    flat: dict[str, Any] = {}
-    for group in (parameters, resolved["inputs"], resolved["limits"], resolved["preconditions"]):
-        for name, value in group.items():
-            if name in flat:
-                raise ScenarioError(f"scenario {ref} uses the name {name!r} twice")
-            flat[name] = value
+    flat = _merge_resolved_parameters(ref, spec, parameters, resolved)
     return ResolvedScenario(
         ref=ref,
         parameters=flat,
