@@ -93,8 +93,26 @@ from .boundaries import (
     end_word,
     plan_boundary,
 )
+from .live import (
+    DEFAULT_LIVE_FINISH_TIMEOUT_S,
+    LIVE_RECORD_FILE,
+    ROLE_LIVE_RECORD,
+    LiveFinishedEvaluator,
+    LiveSession,
+    build_live_record,
+    compare_live_and_replay,
+    extract_settled_tick,
+    start_live_session,
+    validate_live_spec,
+)
 from .naming import default_trial_name
-from .records import BOUNDARY_CHECK_SCHEMA, STOP_RECORD_SCHEMA, RecordSchemaError, check_record
+from .records import (
+    BOUNDARY_CHECK_SCHEMA,
+    LIVE_RECORD_SCHEMA,
+    STOP_RECORD_SCHEMA,
+    RecordSchemaError,
+    check_record,
+)
 from .scenario import (
     ResolvedScenario,
     ScenarioError,
@@ -472,6 +490,8 @@ def _validate_evaluator_spec(spec: Any) -> dict[str, Any]:
         raise VerificationExecutionError(
             f"Evaluator '{eval_id}' exit_codes must map '0' to 'result'."
         )
+
+    validate_live_spec(spec, eval_id=eval_id, grading=grading, error_cls=VerificationExecutionError)
 
     return spec
 
@@ -2029,6 +2049,8 @@ class _ControlRecorder:
         self.final_end: str | None = None
         self.start_failure: tuple[int, StartError] | None = None
         self._previous: tuple[float, float] | None = None
+        self.live_session: LiveSession | None = None
+        self.control_dt_s: float = 0.0
 
     def model(self) -> RobotModel:
         if self._model is None:
@@ -2042,6 +2064,8 @@ class _ControlRecorder:
             raise EndTrial(self.end)
         if self.start_failure is not None:
             raise self.start_failure[1]
+        live = self.live_session
+        step_time_s = round((tick - 1) * self.control_dt_s, 9) if live is not None else 0.0
         plan = self.boundary
         if plan is not None and plan.boundary is not None:
             try:
@@ -2056,9 +2080,21 @@ class _ControlRecorder:
                 self.start_failure = (tick, failure)
                 raise failure
             if edge is not None:
+                if live is not None:
+                    live.enqueue_step(tick, step_time_s, _json_form(sensors))
                 self.end = EndRequest(end_word(edge, plan.exit), tick)
                 raise EndTrial(self.end)
             self._previous = position
+        if live is not None:
+            live.enqueue_step(tick, step_time_s, _json_form(sensors))
+            stop = live.poll_stop(tick)
+            if stop is not None:
+                self.end = EndRequest(
+                    stop.reason,
+                    tick,
+                    detail=f"{stop.evaluator_id}: {stop.check}",
+                )
+                raise EndTrial(self.end)
         try:
             targets = _call_robot(
                 self._name,
@@ -3109,6 +3145,66 @@ def _record_stop(writer: RunWriter, scratch: Path, result: RunResult) -> None:
     )
 
 
+def _record_live(writer: RunWriter, scratch: Path, record: dict[str, Any]) -> None:
+    """Write the live-evaluator trace and replay comparison as live.json (role x-live-record)."""
+    _check(LIVE_RECORD_SCHEMA, record)
+    path = scratch / LIVE_RECORD_FILE
+    path.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    _add(
+        writer,
+        path,
+        ROLE_LIVE_RECORD,
+        title="Live evaluator record",
+        description=(
+            "What each live evaluator saw, reported, and settled during the trial, and its "
+            "live-vs-replay comparison, as JSON."
+        ),
+        dest=LIVE_RECORD_FILE,
+    )
+
+
+def _check_evaluator_symlinks(
+    eval_id: str,
+    work_dir: Path,
+    result_file: Path,
+    result_subdir: Path,
+) -> None:
+    for folder in (work_dir.parent, work_dir, result_subdir):
+        if folder.is_symlink():
+            name = "{result_dir}" if folder == result_subdir else "the {result} folder"
+            raise VerificationExecutionError(
+                f"Evaluator '{eval_id}' replaced {name} with a symlink, which is not followed."
+            )
+    links = [p for p in (result_file, *result_subdir.rglob("*")) if p.is_symlink()]
+    if links:
+        names = ", ".join(
+            "{result}" if p == result_file else p.relative_to(result_subdir).as_posix()
+            for p in links
+        )
+        raise VerificationExecutionError(
+            f"Evaluator '{eval_id}' left symlinks in its output, which are not followed: {names}"
+        )
+
+
+def _collect_result_sources(
+    eval_id: str,
+    result_file: Path,
+    result_subdir: Path,
+) -> list[tuple[Path, str | None]]:
+    if result_file.is_file():
+        return [(result_file, None)]
+    sources: list[tuple[Path, str | None]] = [
+        (path, f"evaluators/{eval_id}/{path.name}")
+        for path in sorted(result_subdir.glob("*.json"))
+        if path.name != THRESHOLDS_FILE
+    ]
+    if not sources:
+        raise VerificationExecutionError(
+            f"Evaluator '{eval_id}' exited 0 but wrote no result JSON."
+        )
+    return sources
+
+
 def run_verification(
     config_path: Path,
     output_dir: Path,
@@ -3121,6 +3217,7 @@ def run_verification(
     commit: str | None = None,
     ci_run_url: str | None = None,
     installed_packages: Path | str | None = None,
+    live_finish_timeout_s: float = DEFAULT_LIVE_FINISH_TIMEOUT_S,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
 
@@ -3245,6 +3342,17 @@ def run_verification(
             "Configuration 'trial.evidence_manifest' is no longer accepted: the verifier "
             "generates the evidence manifest. Delete the key.",
         )
+
+    end_on_settled = trial.get("end_on_settled", True)
+    if not isinstance(end_on_settled, bool):
+        raise VerificationExecutionError("Configuration 'trial.end_on_settled' must be a boolean.")
+    if (
+        isinstance(live_finish_timeout_s, bool)
+        or not isinstance(live_finish_timeout_s, (int, float))
+        or not math.isfinite(live_finish_timeout_s)
+        or live_finish_timeout_s <= 0
+    ):
+        raise VerificationExecutionError("live_finish_timeout_s must be a positive finite number.")
 
     base_dir = config_file.parent
 
@@ -3428,14 +3536,7 @@ def run_verification(
     )
     if loop is not None:
         loop.recorder.boundary = boundary_plan
-    state = _TrialState()
-    observation, sim_observations = _run_trial(
-        resolved_sim, sim_name, setup_config, resolved_robot, robot_name, loop, timeout_s, state
-    )
-    trial_error = state.error
-    robot_observations = [observation] if observation is not None else []
-    if loop is not None:
-        robot_observations += loop.robot_observations()
+        loop.recorder.control_dt_s = loop.control_dt_s
 
     output_root = output_dir.resolve()
 
@@ -3446,6 +3547,79 @@ def run_verification(
 
     with tempfile.TemporaryDirectory(prefix="livingproof-verifier-") as scratch_name:
         scratch = Path(scratch_name)
+        live_session: LiveSession | None = None
+        live_finished: dict[str, LiveFinishedEvaluator] = {}
+        live_entries: list[dict[str, Any]] = []
+        if loop is not None:
+            begin_payload = {
+                "trial": {
+                    "name": trial_name,
+                    "duration_s": duration_s,
+                    "control_dt_s": loop.control_dt_s,
+                    "planned_steps": loop.steps,
+                },
+                "scenario": resolved_scenario.record() if resolved_scenario is not None else None,
+                "world": _world_name(
+                    resolved_scenario,
+                    run_world.get("spec") if isinstance(run_world, dict) else None,
+                ),
+                "thresholds": optional_paths["thresholds"],
+                "robot": robot_name,
+                "simulator": sim_name,
+            }
+            live_session = start_live_session(
+                specs=specs,
+                scratch=scratch,
+                expand_arguments=_expand_arguments,
+                optional_paths=optional_paths,
+                begin_payload=begin_payload,
+                end_on_settled=end_on_settled,
+                error_cls=VerificationExecutionError,
+            )
+            if live_session is not None:
+                loop.recorder.live_session = live_session
+
+        state = _TrialState()
+        try:
+            observation, sim_observations = _run_trial(
+                resolved_sim,
+                sim_name,
+                setup_config,
+                resolved_robot,
+                robot_name,
+                loop,
+                timeout_s,
+                state,
+            )
+            trial_error = state.error
+            if live_session is not None:
+                if trial_error is not None:
+                    live_session.abort_all()
+                    live_session = None
+                else:
+                    if (
+                        sim_observations is not None
+                        and len(sim_observations) > live_session.delivered_ticks
+                    ):
+                        for obs in sim_observations[live_session.delivered_ticks :]:
+                            live_session.enqueue_step(
+                                live_session.delivered_ticks + 1,
+                                float(obs.time_s),
+                                _json_form(obs.values),
+                            )
+                    live_finished = live_session.finish_all(
+                        trial_end=_trial_end(loop, trial_error) or CLOSED_LOOP_END,
+                        timeout_s=live_finish_timeout_s,
+                    )
+        except BaseException:
+            if live_session is not None:
+                live_session.abort_all()
+            raise
+
+        robot_observations = [observation] if observation is not None else []
+        if loop is not None:
+            robot_observations += loop.robot_observations()
+
         writer = RunWriter(scratch / "run", run_id=run_id)
         # The manifest is generated from the config. With a simulator its recorded copy
         # also names the trial this run drove.
@@ -3565,48 +3739,15 @@ def run_verification(
                 )
 
             # Symlinks are never followed: their targets did not come from the evaluator's
-            # output, so the run is refused before anything is copied into it. That includes
-            # the folders themselves: {result_dir}, or the folder holding {result}, replaced
-            # by a link.
-            for folder in (work_dir.parent, work_dir, result_subdir):
-                if folder.is_symlink():
-                    name = "{result_dir}" if folder == result_subdir else "the {result} folder"
-                    raise VerificationExecutionError(
-                        f"Evaluator '{eval_id}' replaced {name} with a symlink, "
-                        "which is not followed."
-                    )
-            links = [p for p in (result_file, *result_subdir.rglob("*")) if p.is_symlink()]
-            if links:
-                names = ", ".join(
-                    "{result}" if p == result_file else p.relative_to(result_subdir).as_posix()
-                    for p in links
-                )
-                raise VerificationExecutionError(
-                    f"Evaluator '{eval_id}' left symlinks in its output, which are not followed: "
-                    f"{names}"
-                )
-
-            # (file, dest) pairs: a single {result} file is the evaluator's result, at the
-            # default layout path; each JSON file in {result_dir} is a result kept under its
-            # own name beside it, in the evaluator's folder.
-            result_sources: list[tuple[Path, str | None]] = []
-            if result_file.is_file():
-                result_sources = [(result_file, None)]
-            else:
-                result_sources = [
-                    (path, f"evaluators/{eval_id}/{path.name}")
-                    for path in sorted(result_subdir.glob("*.json"))
-                    if path.name != THRESHOLDS_FILE
-                ]
-            if not result_sources:
-                raise VerificationExecutionError(
-                    f"Evaluator '{eval_id}' exited 0 but wrote no result JSON."
-                )
+            # output, so the run is refused before anything is copied into it.
+            _check_evaluator_symlinks(eval_id, work_dir, result_file, result_subdir)
+            result_sources = _collect_result_sources(eval_id, result_file, result_subdir)
 
             eval_verdicts: list[str] = []
             eval_version = "unknown"
             eval_format = spec.get("result", "unknown")
             eval_title: str | None = None
+            replay_settled_tick: int | None = None
             for path, result_dest in result_sources:
                 payload = _load_json(path, f"evaluator '{eval_id}' result")
                 if not isinstance(payload, dict):
@@ -3614,6 +3755,8 @@ def run_verification(
                         f"Evaluator '{eval_id}' result at {path} must be a JSON object."
                     )
                 eval_verdicts.append(_extract_verdict(payload))
+                if replay_settled_tick is None:
+                    replay_settled_tick = extract_settled_tick(payload)
                 if eval_version == "unknown":
                     eval_version = _extract_evaluator_version(payload)
                 if isinstance(payload.get("format"), str):
@@ -3660,6 +3803,56 @@ def run_verification(
                     )
 
             combined_eval_verdict = _aggregate_verdict(eval_verdicts)
+
+            if eval_id in live_finished:
+                live_eval = live_finished[eval_id]
+                _check_evaluator_symlinks(
+                    eval_id,
+                    live_eval.work_dir,
+                    live_eval.result_file,
+                    live_eval.result_subdir,
+                )
+                live_sources = _collect_result_sources(
+                    eval_id, live_eval.result_file, live_eval.result_subdir
+                )
+                live_verdicts: list[str] = []
+                for live_path, _ in live_sources:
+                    live_payload = _load_json(live_path, f"live evaluator '{eval_id}' result")
+                    if not isinstance(live_payload, dict):
+                        raise VerificationExecutionError(
+                            f"Live evaluator '{eval_id}' result at {live_path} must be a "
+                            "JSON object."
+                        )
+                    live_verdicts.append(_extract_verdict(live_payload))
+                live_verdict = _aggregate_verdict(live_verdicts)
+                live_result_path = live_sources[0][0]
+                replay_result_path = result_sources[0][0]
+                comparison = compare_live_and_replay(
+                    live=live_eval,
+                    live_verdict=live_verdict,
+                    live_result_sha256=_sha256_file(live_result_path),
+                    replay_verdict=combined_eval_verdict,
+                    replay_result_sha256=_sha256_file(replay_result_path),
+                    replay_settled_tick=replay_settled_tick,
+                )
+                live_entries.append(comparison.record_entry)
+                if not comparison.agreement:
+                    # Keep the live raw output alongside replay's output; neither provisional
+                    # verdict enters the grade fold (Keel's fold rule).
+                    _add(
+                        writer,
+                        live_result_path,
+                        ROLE_EVALUATOR_OUTPUT,
+                        title="Live evaluator result",
+                        description=(
+                            f"The live result of evaluator {eval_id!r} kept alongside replay "
+                            "after live-vs-replay disagreement, as JSON."
+                        ),
+                        producer=eval_id,
+                        dest=f"evaluators/{eval_id}/live-result.json",
+                    )
+                combined_eval_verdict = comparison.verdict_for_fold
+
             verdicts.append(combined_eval_verdict)
             evaluator_records.append(
                 {
@@ -3671,6 +3864,9 @@ def run_verification(
                     "result_format": eval_format,
                 }
             )
+
+        if live_session is not None and live_entries:
+            _record_live(writer, scratch, build_live_record(live_session, live_entries))
 
         completed_at = _utc_now()
         if trial_error is not None:

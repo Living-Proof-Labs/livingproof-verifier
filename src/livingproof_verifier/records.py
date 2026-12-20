@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 
 STOP_RECORD_SCHEMA = "stop-record.schema.json"
 BOUNDARY_CHECK_SCHEMA = "boundary-check.schema.json"
+LIVE_RECORD_SCHEMA = "live-record.schema.json"
 
 
 class RecordSchemaError(ValueError):

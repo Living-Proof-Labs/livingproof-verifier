@@ -25,7 +25,7 @@
       "minimum": 0
     },
     "end": {
-      "description": "The verifier's end of the trial (mission-done or left-world and its tick) when it ended the trial early before the error was found, else null.",
+      "description": "The verifier's end of the trial (mission-done, left-world, or verdict-settled and its tick) when it ended the trial early before the error was found, else null.",
       "oneOf": [
         {
           "type": "null"
@@ -42,7 +42,8 @@
             "reason": {
               "enum": [
                 "mission-done",
-                "left-world"
+                "left-world",
+                "verdict-settled"
               ]
             },
             "tick": {
