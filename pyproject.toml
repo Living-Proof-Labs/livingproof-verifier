@@ -19,10 +19,9 @@ dependencies = [
     # 4.7.0 adds ROLE_REVIEW_INSTRUCTIONS (building on 4.6.0's optional provenance.packages and
     # provenance.robot.version/entry_point, and 4.5.0's provenance.installed_packages).
     "livingproof-results>=4.10.0",
-    # The robot schema validators (livingproof-robot#25) first ship in 2.0.0, but
-    # livingproof-sim 5.0.0 requires livingproof-robot>=4.0.0, so 4.0.0 is the lowest
-    # version that installs.
-    "livingproof-robot>=4.0.0",
+    # 4.1.1 is the verified baseline for packaged scenario configs (livingproof.robot_scenarios
+    # and load_scenario_config, introduced in 4.1.0).
+    "livingproof-robot>=4.1.1",
     "livingproof-scenario-parameters>=3.4.0",
     # EndRequest and EndTrial (livingproof-sim#38), which the closed-loop boundary check
     # raises, first ship in 5.0.0. The setup config's start place (livingproof-sim#40), which
