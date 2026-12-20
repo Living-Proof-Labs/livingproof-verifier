@@ -94,6 +94,12 @@ x-boundary-check) records checked, undeclared (a world without a resolved docume
 or a document that declares no boundaries: the verdict is
 INCONCLUSIVE unless an evaluator fails) or not-applicable (no world at all, or an open
 loop).
+Evaluators declaring a live block (protocol livingproof-evaluator-live/1) stream each
+control tick asynchronously over JSON Lines without blocking control(). With
+trial.end_on_settled true (default), a can_end_trial grading evaluator's settled FAIL ends
+the trial early as verdict-settled; replay then verifies determinism and writes live.json
+(role x-live-record), grading any live/replay disagreement INCONCLUSIVE with both raw
+outputs preserved.
 The recorded manifest's trial.outcome is PASS for a completed or ended loop and ERROR
 for an execution error. An open-loop simulator trial (no closed loop) is PASS when run()
 returns. trial.outcome is how the trial executed, not the grade: the run.json verdict

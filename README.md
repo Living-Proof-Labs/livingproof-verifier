@@ -84,6 +84,23 @@ uv run python tools/check_system_sim.py --simulator mock --world-id hallway-open
 
 The `system-test-bounded` job is a second run of the shared workflow, in a closed loop on a bounded world (verifier#73). `system-test-inputs` stages, with `tools/stage_system_test_inputs.py`, a config whose trial has `duration_s` and whose world is the released hallway-open 0.2.0 document (`tests/fixtures/scenario/hallway-open.json`, a byte copy), and uploads it as the inputs artifact, with `mock-config.json`, a 2.0.0 config for the three mock cases of the unbounded system-test jobs (they pass it as `config`, because the shared workflow's own default config is still the 1.0.0 one). The tool refuses a world with no `boundaries`. The job runs one case with the mock robot and simulator and the verdict `PASS`. `system-test-bounded-evidence` then runs `tools/check_system_sim.py --expect-end time_limit`, which also needs the trial file to be the closed-loop record `{"end", "observations"}` with that end word, so an open-loop trial fails, and `--expect-boundary-check checked`, which needs the run to list `boundary-check.json` (role `x-boundary-check`) with a matching sha256 and status `checked`, so a world without boundaries (`undeclared`) or an open-loop trial (`not-applicable`) fails. It does not check that a boundary was crossed: the mock simulator's base stays at the origin, inside the hallway, so the trial runs to its time limit.
 
+### Live evaluators (`livingproof-evaluator-live/1`)
+
+An evaluator descriptor may include an optional `live` object:
+
+```json
+"live": {
+  "protocol": "livingproof-evaluator-live/1",
+  "arguments": ["--live", "--out", "{result}"],
+  "can_end_trial": true
+}
+```
+
+- `can_end_trial` is optional (default `false`) and allowed only on `grading: "robot"` evaluators.
+- On closed-loop simulator trials, each live evaluator runs as a separate process receiving `begin`, per-tick `step`, and `end` JSON Lines through a non-blocking queue; control ticks never wait for a monitor.
+- With `trial.end_on_settled` set to `true` (the default), a settled `FAIL` from a `can_end_trial` evaluator ends the trial early with `EndTrial("verdict-settled")` when polled on a later control tick (recording `trigger_tick` and `effective_tick` separately). World boundary crossings take precedence on the same tick; settled `PASS` never ends the trial in v1. Set `trial.end_on_settled: false` to record the full planned duration.
+- After the trial, every live evaluator is replayed from the recorded files and checked against its live trace in `live.json` (role `x-live-record`). Missing observations while `open` are never a `PASS`. On any live-vs-replay disagreement, both raw outputs are kept (`evaluators/<id>/live-result.json` alongside replay), `evaluator-nondeterminism` is recorded in `live.json`, and that evaluator contributes `INCONCLUSIVE` to the verdict fold (never `FAIL` or `PASS`), while separate trustworthy findings remain distinct.
+
 ## Scope
 
 Run a configured robot trial, call its declared evaluators, and write each run as a results run folder (`run.json` plus its files). No rendering, history, or CI integration.
