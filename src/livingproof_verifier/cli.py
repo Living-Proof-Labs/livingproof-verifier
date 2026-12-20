@@ -98,7 +98,7 @@ Evaluators declaring a live block (protocol livingproof-evaluator-live/1) stream
 control tick asynchronously over JSON Lines without blocking control(). With
 trial.end_on_settled true (default), a can_end_trial grading evaluator's settled FAIL ends
 the trial early as verdict-settled; replay then verifies determinism and writes live.json
-(role x-live-record), grading any live/replay disagreement INCONCLUSIVE with both raw
+(role live-record), grading any live/replay disagreement INCONCLUSIVE with both raw
 outputs preserved.
 The recorded manifest's trial.outcome is PASS for a completed or ended loop and ERROR
 for an execution error. An open-loop simulator trial (no closed loop) is PASS when run()

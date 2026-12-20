@@ -43,6 +43,9 @@ from typing import Any
 
 TRIAL_FILE = "trial.json"
 BOUNDARY_ROLE = "x-boundary-check"
+LIVE_RECORD_ROLE = "live-record"
+VIDEO_ROLE = "video"
+EVALUATOR_RESULT_ROLE = "evaluator-result"
 SIM_FILE = "sim-observations.mcap"
 SIM_TOPIC = "/sim/observation"
 IMAGE_REF = re.compile(r"[^@\s]+@(?P<digest>sha256:[0-9a-f]{64})")
@@ -147,6 +150,165 @@ def check_boundary(run_json: Path, run: dict[str, Any], expected: str) -> str:
     return expected
 
 
+def check_live_early_end(
+    run_json: Path,
+    run: dict[str, Any],
+    trial_name: Any,
+    *,
+    max_delay_s: float,
+    expect_check: str | None = None,
+) -> dict[str, Any]:
+    """Verify live.json (role live-record) ended early within max_delay_s with replay agreement."""
+    artifacts = run.get("artifacts") if isinstance(run.get("artifacts"), list) else []
+    listed = [a for a in artifacts if isinstance(a, dict) and a.get("role") == LIVE_RECORD_ROLE]
+    if len(listed) != 1 or not isinstance(listed[0].get("path"), str):
+        raise SimEvidenceError(f"{run_json}: expected one {LIVE_RECORD_ROLE} artifact")
+    live_file = run_json.parent / listed[0]["path"]
+    if not live_file.is_file():
+        raise SimEvidenceError(f"{run_json}: {listed[0]['path']} is listed but not on disk")
+    if listed[0].get("sha256") != _sha256(live_file):
+        raise SimEvidenceError(f"{run_json}: {listed[0]['path']} does not match its listed sha256")
+    try:
+        live = json.loads(live_file.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise SimEvidenceError(f"{run_json}: {listed[0]['path']} is not JSON: {exc}") from exc
+
+    stop_event = live.get("stop_event") if isinstance(live, dict) else None
+    if not isinstance(stop_event, dict):
+        raise SimEvidenceError(f"{run_json}: live.json has no stop_event")
+    if stop_event.get("reason") != "verdict-settled":
+        raise SimEvidenceError(
+            f"{run_json}: live.json stop_event.reason is {stop_event.get('reason')!r}, "
+            "expected 'verdict-settled'"
+        )
+    if expect_check is not None and stop_event.get("check") != expect_check:
+        raise SimEvidenceError(
+            f"{run_json}: live.json stop_event.check is {stop_event.get('check')!r}, "
+            f"expected {expect_check!r}"
+        )
+    trigger_tick = stop_event.get("trigger_tick")
+    effective_tick = stop_event.get("effective_tick")
+    if (
+        not isinstance(trigger_tick, int)
+        or not isinstance(effective_tick, int)
+        or trigger_tick < 1
+        or effective_tick <= trigger_tick
+    ):
+        raise SimEvidenceError(
+            f"{run_json}: invalid live stop ticks "
+            f"trigger={trigger_tick!r}, effective={effective_tick!r}"
+        )
+
+    evaluators = live.get("evaluators") if isinstance(live.get("evaluators"), list) else []
+    if not evaluators:
+        raise SimEvidenceError(f"{run_json}: live.json has no evaluator entries")
+    for entry in evaluators:
+        if not isinstance(entry, dict):
+            raise SimEvidenceError(f"{run_json}: malformed live evaluator entry")
+        if entry.get("agreement") is not True or entry.get("integrity_error") is not None:
+            raise SimEvidenceError(
+                f"{run_json}: live evaluator {entry.get('id')!r} did not agree with replay: {entry}"
+            )
+        if entry.get("live_verdict") != entry.get("replay_verdict"):
+            raise SimEvidenceError(
+                f"{run_json}: live evaluator {entry.get('id')!r} verdict mismatch "
+                f"{entry.get('live_verdict')!r} vs {entry.get('replay_verdict')!r}"
+            )
+
+    trial_path = run_json.parent / f"evidence-manifest/trials/{trial_name}/{TRIAL_FILE}"
+    if not trial_path.is_file():
+        raise SimEvidenceError(f"{run_json}: missing trial file at {trial_path}")
+    trial_doc = json.loads(trial_path.read_text(encoding="utf-8"))
+    observations = trial_doc.get("observations") if isinstance(trial_doc, dict) else None
+    if not isinstance(observations, list) or len(observations) < trigger_tick:
+        raise SimEvidenceError(
+            f"{run_json}: trial observations "
+            f"({len(observations) if isinstance(observations, list) else 0}) "
+            f"shorter than trigger_tick {trigger_tick}"
+        )
+    trigger_time_s = float(observations[trigger_tick - 1]["time_s"])
+    end_time_s = float(observations[-1]["time_s"])
+    delay_s = round(end_time_s - trigger_time_s, 6)
+    if delay_s < 0 or delay_s > max_delay_s:
+        raise SimEvidenceError(
+            f"{run_json}: trial ended {delay_s:.3f}s after trigger (limit {max_delay_s:.3f}s)"
+        )
+    return {
+        "evaluator_id": stop_event.get("evaluator_id"),
+        "check": stop_event.get("check"),
+        "trigger_tick": trigger_tick,
+        "effective_tick": effective_tick,
+        "trigger_time_s": trigger_time_s,
+        "end_time_s": end_time_s,
+        "delay_s": delay_s,
+    }
+
+
+def check_video(run_json: Path, run: dict[str, Any]) -> dict[str, Any]:
+    """Verify at least one non-empty video artifact exists on disk and matches its sha256."""
+    artifacts = run.get("artifacts") if isinstance(run.get("artifacts"), list) else []
+    videos = [
+        a
+        for a in artifacts
+        if isinstance(a, dict) and a.get("role") == VIDEO_ROLE and isinstance(a.get("path"), str)
+    ]
+    if not videos:
+        raise SimEvidenceError(f"{run_json}: expected at least one {VIDEO_ROLE} artifact")
+    chosen = videos[0]
+    video_file = run_json.parent / chosen["path"]
+    if not video_file.is_file():
+        raise SimEvidenceError(f"{run_json}: {chosen['path']} is listed but not on disk")
+    size = video_file.stat().st_size
+    if size <= 0:
+        raise SimEvidenceError(f"{run_json}: video {chosen['path']} is empty")
+    sha = _sha256(video_file)
+    if chosen.get("sha256") != sha:
+        raise SimEvidenceError(f"{run_json}: {chosen['path']} does not match its listed sha256")
+    return {"path": chosen["path"], "bytes": size, "sha256": sha}
+
+
+def check_evaluator_verdicts(
+    run_json: Path, run: dict[str, Any], expected: dict[str, str]
+) -> dict[str, str]:
+    """Verify each expected evaluator's verdict and that its result artifact is on disk."""
+    evaluators = run.get("evaluators") if isinstance(run.get("evaluators"), list) else []
+    by_id = {
+        e["id"]: e.get("verdict")
+        for e in evaluators
+        if isinstance(e, dict) and isinstance(e.get("id"), str)
+    }
+    artifacts = run.get("artifacts") if isinstance(run.get("artifacts"), list) else []
+    result_artifacts = [
+        a
+        for a in artifacts
+        if isinstance(a, dict)
+        and a.get("role") == EVALUATOR_RESULT_ROLE
+        and isinstance(a.get("path"), str)
+    ]
+    for eval_id, verdict in expected.items():
+        if by_id.get(eval_id) != verdict:
+            raise SimEvidenceError(
+                f"{run_json}: evaluator {eval_id!r} verdict is {by_id.get(eval_id)!r}, "
+                f"expected {verdict!r}"
+            )
+        prefix = f"evaluators/{eval_id}/"
+        matches = [a for a in result_artifacts if a["path"].startswith(prefix)]
+        if not matches:
+            raise SimEvidenceError(
+                f"{run_json}: evaluator {eval_id!r} has no {EVALUATOR_RESULT_ROLE} "
+                f"artifact under {prefix}"
+            )
+        for art in matches:
+            file = run_json.parent / art["path"]
+            if not file.is_file():
+                raise SimEvidenceError(f"{run_json}: {art['path']} is listed but not on disk")
+            if art.get("sha256") != _sha256(file):
+                raise SimEvidenceError(
+                    f"{run_json}: {art['path']} does not match its listed sha256"
+                )
+    return dict(expected)
+
+
 def check_run(
     run_json: Path,
     *,
@@ -155,6 +317,11 @@ def check_run(
     image_version: str | None = None,
     expect_end: str | None = None,
     expect_boundary_check: str | None = None,
+    expect_verdict: str | None = None,
+    expect_live_delay_s: float | None = None,
+    expect_live_check: str | None = None,
+    expect_video: bool = False,
+    expect_evaluators: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Return what the run recorded about its simulator, or raise ``SimEvidenceError``."""
     try:
@@ -222,12 +389,34 @@ def check_run(
         if expect_boundary_check is not None
         else None
     )
+    if expect_verdict is not None and run.get("verdict") != expect_verdict:
+        raise SimEvidenceError(
+            f"{run_json}: run verdict is {run.get('verdict')!r}, expected {expect_verdict!r}"
+        )
+    live_early_end = (
+        check_live_early_end(
+            run_json,
+            run,
+            trial_name,
+            max_delay_s=expect_live_delay_s,
+            expect_check=expect_live_check,
+        )
+        if expect_live_delay_s is not None
+        else None
+    )
+    video = check_video(run_json, run) if expect_video else None
+    evaluators = (
+        check_evaluator_verdicts(run_json, run, expect_evaluators) if expect_evaluators else None
+    )
 
     return {
         "run": run_json,
         "image": image,
         "end": end,
         "boundary_check": boundary,
+        "live_early_end": live_early_end,
+        "video": video,
+        "evaluators": evaluators,
         "name": recorded["name"],
         "distribution": recorded.get("distribution"),
         "version": recorded["version"],
@@ -246,6 +435,11 @@ def check_results(
     image_version: str | None = None,
     expect_end: str | None = None,
     expect_boundary_check: str | None = None,
+    expect_verdict: str | None = None,
+    expect_live_delay_s: float | None = None,
+    expect_live_check: str | None = None,
+    expect_video: bool = False,
+    expect_evaluators: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Check every ``run.json`` under ``roots``; there must be at least one."""
     runs = sorted(path for root in roots for path in Path(root).rglob("run.json"))
@@ -259,6 +453,11 @@ def check_results(
             image_version=image_version,
             expect_end=expect_end,
             expect_boundary_check=expect_boundary_check,
+            expect_verdict=expect_verdict,
+            expect_live_delay_s=expect_live_delay_s,
+            expect_live_check=expect_live_check,
+            expect_video=expect_video,
+            expect_evaluators=expect_evaluators,
         )
         for path in runs
     ]
@@ -334,6 +533,15 @@ def summary_line(found: dict[str, Any]) -> str:
         recorded += f", trial ended `{found['end']}`"
     if found.get("boundary_check"):
         recorded += f", boundary check `{found['boundary_check']}`"
+    if found.get("live_early_end"):
+        live_info = found["live_early_end"]
+        recorded += (
+            f", live early end `{live_info['check']}` "
+            f"(+{live_info['delay_s']:.3f}s after tick {live_info['trigger_tick']})"
+        )
+    if found.get("video"):
+        video_info = found["video"]
+        recorded += f", video `{video_info['path']}` ({video_info['bytes']} B)"
     return (
         f"- {case}Simulator `{found['name']}` {found['distribution']} {found['version']}, "
         f"entry point `{found['entry_point']}`: `{found['path']}` "
@@ -349,6 +557,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image-version")
     parser.add_argument("--expect-end")
     parser.add_argument("--expect-boundary-check")
+    parser.add_argument("--expect-verdict")
+    parser.add_argument("--expect-live-delay-s", type=float)
+    parser.add_argument("--expect-live-check")
+    parser.add_argument("--expect-video", action="store_true")
+    parser.add_argument("--expect-evaluator", type=_case, action="append", default=[])
     parser.add_argument("--artifact-prefix")
     parser.add_argument("--case", type=_case, action="append", default=[])
     parser.add_argument("--summary", type=Path)
@@ -375,6 +588,11 @@ def main(argv: list[str] | None = None) -> int:
                 image_version=args.image_version,
                 expect_end=args.expect_end,
                 expect_boundary_check=args.expect_boundary_check,
+                expect_verdict=args.expect_verdict,
+                expect_live_delay_s=args.expect_live_delay_s,
+                expect_live_check=args.expect_live_check,
+                expect_video=args.expect_video,
+                expect_evaluators=dict(args.expect_evaluator) or None,
             )
     except SimEvidenceError as exc:
         print(f"System test simulator check failed: {exc}", file=sys.stderr)
