@@ -123,6 +123,7 @@ from .scenario import (
 from .uuidv7 import uuid7
 
 CONFIG_FORMAT = "livingproof-verifier-config/2.0.0"
+PACKAGED_CONFIG_PREFIX = "packaged:"
 
 # The evidence manifest the verifier generates for every run. This is the one format the
 # evaluators read today; the verifier writes the document and nothing configures it.
@@ -450,11 +451,15 @@ def _load_json(path: Path, label: str) -> Any:
         raise VerificationExecutionError(f"Invalid JSON in {label} at {path}: {exc}") from exc
 
 
-def _resolve_path(base_dir: Path, raw: str, label: str) -> Path:
+def _resolve_path(base_dir: Path | None, raw: str, label: str) -> Path:
     if not isinstance(raw, str) or not raw:
         raise VerificationExecutionError(f"{label} must be a non-empty path string.")
     path = Path(raw)
     if not path.is_absolute():
+        if base_dir is None:
+            raise VerificationExecutionError(
+                f"{label} must be an absolute path when using a packaged config, got {raw!r}."
+            )
         path = (base_dir / path).resolve()
     return path
 
@@ -496,7 +501,7 @@ def _validate_evaluator_spec(spec: Any) -> dict[str, Any]:
     return spec
 
 
-def _load_evaluator_spec(entry: Any, base_dir: Path) -> dict[str, Any]:
+def _load_evaluator_spec(entry: Any, base_dir: Path | None) -> dict[str, Any]:
     if isinstance(entry, str):
         package_name, expected_version, selected_id = _parse_evaluator_package_ref(entry)
         return _load_package_evaluator_spec(package_name, expected_version, selected_id)
@@ -1689,7 +1694,9 @@ class _ResolvedWorld:
     raw_bytes: bytes | None = None
 
 
-def _resolve_trial_world(trial: dict[str, Any], context: str, base_dir: Path) -> _ResolvedWorld:
+def _resolve_trial_world(
+    trial: dict[str, Any], context: str, base_dir: Path | None
+) -> _ResolvedWorld:
     """Resolve ``trial.world`` and keep its source path or exact bytes for run recording."""
     if "world" not in trial or trial["world"] is None:
         return _ResolvedWorld(None)
@@ -1830,7 +1837,7 @@ def _load_installed_world(world: dict[str, Any], context: str) -> tuple[bytes, d
 
 
 def _load_world_document_with_bytes(
-    world: dict[str, Any], context: str, base_dir: Path
+    world: dict[str, Any], context: str, base_dir: Path | None
 ) -> tuple[Path, bytes, dict[str, Any]]:
     """Read the configured world file and return ``(path, raw_bytes, passed)``."""
     path = _resolve_path(base_dir, world["document"], "trial.world.document")
@@ -1863,7 +1870,7 @@ def _check_duration(duration: Any, what: str) -> None:
         )
 
 
-def _trial_profile(trial: dict[str, Any], key: str, base_dir: Path) -> dict[str, Any] | None:
+def _trial_profile(trial: dict[str, Any], key: str, base_dir: Path | None) -> dict[str, Any] | None:
     """The JSON object the configuration's ``trial.<key>`` path names, or None when unset."""
     if trial.get(key) is None:
         return None
@@ -1878,7 +1885,7 @@ def _trial_profile(trial: dict[str, Any], key: str, base_dir: Path) -> dict[str,
 
 def _resolve_trial_profiles(
     trial: dict[str, Any],
-    base_dir: Path,
+    base_dir: Path | None,
     *,
     robot_ref: str | None,
     robot_from_config: bool,
@@ -1942,7 +1949,7 @@ def _resolve_trial_profiles(
 def _resolve_trial_scenario(
     reference: str,
     trial: dict[str, Any],
-    base_dir: Path,
+    base_dir: Path | None,
     *,
     robot_profile: dict[str, Any] | None = None,
     configuration_profile: dict[str, Any] | None = None,
@@ -2806,7 +2813,8 @@ def _provenance_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def _build_provenance(
     *,
-    config_file: Path,
+    config_ref: str,
+    config_sha256: str,
     provenance_cfg: dict[str, Any],
     commit: str | None,
     ci_run_url: str | None,
@@ -2818,8 +2826,8 @@ def _build_provenance(
 ) -> dict[str, Any]:
     provenance: dict[str, Any] = {
         "verifier_version": __version__,
-        "config_ref": config_file.name,
-        "config_sha256": _sha256_file(config_file),
+        "config_ref": config_ref,
+        "config_sha256": config_sha256,
         "commit": provenance_value(commit, provenance_cfg.get("commit")),
         "completed_at": completed_at,
         "ci_run_url": provenance_value(ci_run_url, provenance_cfg.get("ci_run_url")),
@@ -2849,7 +2857,8 @@ def _build_provenance(
 def _record_unsupported_run(
     *,
     output_dir: Path,
-    config_file: Path,
+    config_ref: str,
+    config_sha256: str,
     provenance_cfg: dict[str, Any],
     manifest_doc: dict[str, Any],
     trial_name: str,
@@ -2889,7 +2898,8 @@ def _record_unsupported_run(
         )
         completed_at = _utc_now()
         provenance = _build_provenance(
-            config_file=config_file,
+            config_ref=config_ref,
+            config_sha256=config_sha256,
             provenance_cfg=provenance_cfg,
             commit=commit,
             ci_run_url=ci_run_url,
@@ -3205,8 +3215,280 @@ def _collect_result_sources(
     return sources
 
 
+@dataclass(frozen=True)
+class _LoadedConfig:
+    """A loaded file-based or resolved packaged verifier configuration."""
+
+    config: dict[str, Any]
+    base_dir: Path | None
+    config_ref: str
+    config_sha256: str
+    is_packaged: bool = False
+
+
+def parse_packaged_config_ref(raw: str) -> tuple[str, str] | None:
+    """Parse ``packaged:<robot>/<scenario>``, or return ``None`` for a file path."""
+    if not raw.startswith(PACKAGED_CONFIG_PREFIX):
+        return None
+    rest = raw[len(PACKAGED_CONFIG_PREFIX) :]
+    robot_name, sep, scenario_id = rest.partition("/")
+    if (
+        not sep
+        or "/" in scenario_id
+        or _PROVIDER_NAME.fullmatch(robot_name) is None
+        or _PROVIDER_NAME.fullmatch(scenario_id) is None
+    ):
+        raise VerificationExecutionError(
+            f"Packaged config reference {raw!r} must look like 'packaged:<robot>/<scenario>' "
+            "with lowercase names matching [a-z][a-z0-9-]* (for example "
+            "'packaged:g1/walk-hallway')."
+        )
+    return robot_name, scenario_id
+
+
+def _canonical_config_sha256(config: dict[str, Any]) -> str:
+    try:
+        payload = json.dumps(
+            config,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise VerificationExecutionError(
+            f"Cannot hash resolved packaged configuration: {exc}"
+        ) from exc
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _resolve_installed_eval_version(pkg_name: str, config_ref: str) -> str:
+    try:
+        dist = distribution(pkg_name)
+    except PackageNotFoundError as exc:
+        raise VerificationExecutionError(
+            f"Packaged config {config_ref!r} references evaluator package {pkg_name!r}, "
+            "which is not installed."
+        ) from exc
+    if not dist.version:
+        raise VerificationExecutionError(
+            f"Packaged config {config_ref!r} references evaluator package {pkg_name!r}, "
+            "which has no installed version."
+        )
+    return dist.version
+
+
+def _resolve_packaged_evaluator_entries(entries: list[Any], config_ref: str) -> list[Any]:
+    """Fill installed versions for unversioned evaluator package entries in a packaged config."""
+    resolved: list[Any] = []
+    for entry in entries:
+        if isinstance(entry, str) and "@" not in entry:
+            if _EVALUATOR_PACKAGE_NAME.fullmatch(entry) is None:
+                resolved.append(entry)
+                continue
+            resolved.append(
+                {"package": entry, "version": _resolve_installed_eval_version(entry, config_ref)}
+            )
+            continue
+        if (
+            isinstance(entry, dict)
+            and "package" in entry
+            and "descriptor" not in entry
+            and isinstance(entry["package"], str)
+            and "@" not in entry["package"]
+            and "version" not in entry
+        ):
+            unknown = set(entry) - {"package", "id"}
+            pkg_name = entry["package"]
+            if unknown or _EVALUATOR_PACKAGE_NAME.fullmatch(pkg_name) is None:
+                resolved.append(entry)
+                continue
+            if "id" in entry and (not isinstance(entry["id"], str) or not entry["id"]):
+                resolved.append(entry)
+                continue
+            resolved.append(
+                {**entry, "version": _resolve_installed_eval_version(pkg_name, config_ref)}
+            )
+            continue
+        resolved.append(entry)
+    return resolved
+
+
+def _load_packaged_scenario_config(
+    robot_name: str, scenario_id: str, raw_ref: str
+) -> dict[str, Any]:
+    """Load a packaged scenario config lazily so legacy --no-deps images stay importable."""
+    try:
+        from livingproof_robot import RobotScenarioConfigError, load_scenario_config
+    except ImportError as exc:
+        raise VerificationExecutionError(
+            f"Cannot resolve packaged config {raw_ref!r}: resolving packaged robot scenario "
+            "configs requires 'livingproof-robot' 4.1.1 or later."
+        ) from exc
+    try:
+        return load_scenario_config(robot_name, scenario_id)
+    except RobotScenarioConfigError as exc:
+        raise VerificationExecutionError(
+            f"Cannot resolve packaged config {raw_ref!r}: {exc}"
+        ) from exc
+
+
+def _resolve_packaged_config(
+    raw_ref: str,
+    *,
+    robot_override: str | None,
+    sim_override: str | None,
+    scenario_override: str | None,
+    has_evaluator_override: bool,
+) -> _LoadedConfig:
+    """Resolve ``packaged:<robot>/<scenario>`` using installed entry points and versions."""
+    parsed = parse_packaged_config_ref(raw_ref)
+    if parsed is None:  # pragma: no cover - guarded by caller
+        raise VerificationExecutionError(f"Invalid packaged config reference {raw_ref!r}.")
+    cfg_robot, scenario_id = parsed
+
+    robot_ep = _robot_entry_point(cfg_robot)
+    if robot_ep is None:
+        exact = [
+            entry
+            for entry in entry_points(group=ROBOT_ENTRY_POINT_GROUP)
+            if entry.name == cfg_robot
+        ]
+        if len(exact) > 1:
+            details = ", ".join(
+                sorted(
+                    f"{entry.dist.name if entry.dist is not None else 'unknown'} ({entry.value})"
+                    for entry in exact
+                )
+            )
+            raise VerificationExecutionError(
+                f"Cannot resolve packaged config {raw_ref!r}: multiple distributions provide "
+                f"robot {cfg_robot!r}: {details}."
+            )
+    scenario_ep_name = robot_ep.name if robot_ep is not None else cfg_robot
+    config = _load_packaged_scenario_config(scenario_ep_name, scenario_id, raw_ref)
+
+    if config.get("format") != CONFIG_FORMAT:
+        raise VerificationExecutionError(
+            f"Unsupported configuration format {config.get('format')!r}; expected {CONFIG_FORMAT!r}."
+        )
+    trial = config.get("trial")
+    if not isinstance(trial, dict):
+        raise VerificationExecutionError("Configuration requires a 'trial' object.")
+    for key in ("robot", "sim", "scenario"):
+        if (
+            key in trial
+            and trial[key] is not None
+            and (not isinstance(trial[key], str) or not trial[key].strip())
+        ):
+            raise VerificationExecutionError(
+                f"Configuration 'trial.{key}' must be a non-empty string."
+            )
+
+    if robot_ep is None:
+        raise VerificationExecutionError(
+            f"Cannot resolve packaged config {raw_ref!r}: robot {cfg_robot!r} has no unique "
+            "installed 'livingproof.robots' entry point."
+        )
+    robot_dist = robot_ep.dist
+    if robot_dist is None or not robot_dist.version:
+        raise VerificationExecutionError(
+            f"Cannot resolve robot {robot_ep.name!r}: provider {robot_ep.value!r} has no "
+            "distribution metadata."
+        )
+    canonical_ref = f"{PACKAGED_CONFIG_PREFIX}{robot_ep.name}/{scenario_id}"
+    expected_robot = f"{robot_ep.name}@{robot_dist.version}"
+
+    if trial.get("robot") is not None:
+        cfg_robot_ep_name, _ = _inspect_robot_ref(
+            trial["robot"],
+            source="Configuration 'trial.robot'",
+            require_version=False,
+        )
+        if cfg_robot_ep_name != robot_ep.name:
+            raise VerificationExecutionError(
+                f"Packaged config {canonical_ref!r} sets trial.robot {trial['robot']!r}, "
+                f"which conflicts with robot {robot_ep.name!r}."
+            )
+    if robot_override:
+        ov_robot_ep_name, _ = _inspect_robot_ref(
+            robot_override,
+            source="Robot",
+            require_version=False,
+        )
+        if ov_robot_ep_name != robot_ep.name:
+            raise VerificationExecutionError(
+                f"Packaged config {canonical_ref!r} names robot {robot_ep.name!r}, "
+                f"which conflicts with --robot {robot_override!r}."
+            )
+    trial["robot"] = expected_robot
+
+    cfg_sim_id: str | None = None
+    cfg_sim_info: SimInfo | None = None
+    if trial.get("sim") is not None:
+        cfg_sim_info, cfg_sim_id = _inspect_sim_ref(
+            trial["sim"],
+            source="Configuration 'trial.sim'",
+            require_version=False,
+        )
+    if sim_override:
+        ov_sim_info, ov_sim_id = _inspect_sim_ref(
+            sim_override,
+            source="Simulator",
+            require_version=False,
+        )
+        if cfg_sim_id is not None and ov_sim_id != cfg_sim_id:
+            raise VerificationExecutionError(
+                f"Packaged config {canonical_ref!r} sets trial.sim {trial['sim']!r}, "
+                f"which conflicts with --sim {sim_override!r}."
+            )
+        trial["sim"] = f"{ov_sim_id}@{ov_sim_info.version}"
+    elif cfg_sim_id is not None and cfg_sim_info is not None:
+        trial["sim"] = f"{cfg_sim_id}@{cfg_sim_info.version}"
+
+    if scenario_override:
+        ov_base, ov_sep, ov_ver = scenario_override.partition("@")
+        if ov_sep and (not ov_ver or "@" in ov_ver):
+            raise VerificationExecutionError(
+                f"Scenario reference {scenario_override!r} must look like <id> or <id>@<version>."
+            )
+        if trial.get("scenario") is not None:
+            cfg_base, cfg_sep, cfg_ver = trial["scenario"].partition("@")
+            if ov_base != cfg_base or (cfg_sep and ov_ver != cfg_ver):
+                raise VerificationExecutionError(
+                    f"Packaged config {canonical_ref!r} sets trial.scenario {trial['scenario']!r}, "
+                    f"which conflicts with --scenario {scenario_override!r}."
+                )
+        elif ov_base != scenario_id:
+            raise VerificationExecutionError(
+                f"Packaged config {canonical_ref!r} names scenario {scenario_id!r}, "
+                f"which conflicts with --scenario {scenario_override!r}."
+            )
+        trial["scenario"] = scenario_override
+
+    if not has_evaluator_override:
+        raw_evaluators = config.get("evaluators")
+        if raw_evaluators is None:
+            raise VerificationExecutionError(
+                f"Packaged config {canonical_ref!r} omits 'evaluators'; pass one or more "
+                "--evaluator descriptor paths (or set LIVINGPROOF_VERIFIER_EVALUATOR)."
+            )
+        if isinstance(raw_evaluators, list):
+            config["evaluators"] = _resolve_packaged_evaluator_entries(
+                raw_evaluators, canonical_ref
+            )
+
+    return _LoadedConfig(
+        config=config,
+        base_dir=None,
+        config_ref=canonical_ref,
+        config_sha256=_canonical_config_sha256(config),
+        is_packaged=True,
+    )
+
+
 def run_verification(
-    config_path: Path,
+    config_path: Path | str,
     output_dir: Path,
     evaluators: list[Path] | None = None,
     robot: str | None = None,
@@ -3220,6 +3502,11 @@ def run_verification(
     live_finish_timeout_s: float = DEFAULT_LIVE_FINISH_TIMEOUT_S,
 ) -> RunOutcome:
     """Execute the configured trial and evaluators and write one run folder.
+
+    ``config_path`` may be a path to a JSON configuration file or a packaged robot
+    scenario reference (``packaged:<robot>/<scenario>``) resolved from installed
+    ``livingproof.robot_scenarios`` entry points with installed versions filled for
+    ``trial.robot``, ``trial.sim``, and any unversioned evaluator package entries.
 
     ``commit`` and ``ci_run_url``, when set, are recorded stripped as ``provenance.commit`` and
     ``provenance.ci_run_url`` and override the config's ``provenance`` block. ``None``, an empty
@@ -3288,8 +3575,8 @@ def run_verification(
 
     With ``trial.duration_s`` set, a simulator that has ``run_with_robot`` and a robot that
     has ``model`` and ``control``, the loop is closed: ``robot.model().to_config()`` is added
-    to the setup config as ``robot_model``, and instead of ``run`` the simulator is given
-    the robot and calls its ``control`` every control period for ``duration_s`` (``trial.command``
+    to the setup config as ``robot_model``, and instead of ``run`` the simulator is given the
+    robot and calls its ``control`` every control period for ``duration_s`` (``trial.command``
     is passed to each call). Each call's targets are recorded in the robot's observation MCAP.
     A closed loop whose call count is not the plan is an execution error. Such an execution error, and any failure of an open-loop trial once ``run``
     was called (including ``stop()``), still writes the run folder:
@@ -3315,10 +3602,31 @@ def run_verification(
         raise VerificationExecutionError(
             "Installed-packages argument must be a path, string, or None."
         )
-    config_file = config_path.resolve()
-    config = _load_json(config_file, "configuration")
-    if not isinstance(config, dict):
-        raise VerificationExecutionError("Configuration must be a JSON object.")
+    # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT and _SIM,
+    # often as "", so an empty override lets trial.robot / trial.sim from the config apply.
+    robot_override = robot.strip() if isinstance(robot, str) else robot
+    sim_override = sim.strip() if isinstance(sim, str) else sim
+    scenario_override = scenario.strip() if isinstance(scenario, str) else scenario
+    if isinstance(config_path, str) and config_path.startswith(PACKAGED_CONFIG_PREFIX):
+        loaded_config = _resolve_packaged_config(
+            config_path,
+            robot_override=robot_override or None,
+            sim_override=sim_override or None,
+            scenario_override=scenario_override or None,
+            has_evaluator_override=bool(evaluators),
+        )
+    else:
+        config_file = Path(config_path).resolve()
+        raw_loaded = _load_json(config_file, "configuration")
+        if not isinstance(raw_loaded, dict):
+            raise VerificationExecutionError("Configuration must be a JSON object.")
+        loaded_config = _LoadedConfig(
+            config=raw_loaded,
+            base_dir=config_file.parent,
+            config_ref=config_file.name,
+            config_sha256=_sha256_file(config_file),
+        )
+    config = loaded_config.config
     if config.get("format") != CONFIG_FORMAT:
         raise VerificationExecutionError(
             f"Unsupported configuration format {config.get('format')!r}; expected {CONFIG_FORMAT!r}."
@@ -3354,7 +3662,7 @@ def run_verification(
     ):
         raise VerificationExecutionError("live_finish_timeout_s must be a positive finite number.")
 
-    base_dir = config_file.parent
+    base_dir = loaded_config.base_dir
 
     optional_paths: dict[str, str | None] = {
         "media_dir": None,
@@ -3383,18 +3691,24 @@ def run_verification(
             raise VerificationExecutionError(f"Duplicate evaluator id {eval_id!r}.")
         seen_eval_ids.add(eval_id)
     duration_s, loop_command = _trial_loop(trial)
-    scenario_ref = scenario if scenario else trial.get("scenario")
+    scenario_ref = (
+        trial.get("scenario")
+        if loaded_config.is_packaged
+        else (scenario if scenario else trial.get("scenario"))
+    )
     if scenario_ref is not None and not isinstance(scenario_ref, str):
         raise VerificationExecutionError("Configuration 'trial.scenario' must be a string.")
 
-    # Empty is unset. verify-action always exports LIVINGPROOF_VERIFIER_ROBOT and _SIM,
-    # often as "", so an empty override lets trial.robot / trial.sim from the config apply.
-    robot_override = robot.strip() if isinstance(robot, str) else robot
-    sim_override = sim.strip() if isinstance(sim, str) else sim
-    robot_ref = robot_override if robot_override else trial.get("robot")
-    robot_from_config = not robot_override and trial.get("robot") is not None
-    sim_ref = sim_override if sim_override else trial.get("sim")
-    sim_from_config = not sim_override and trial.get("sim") is not None
+    if loaded_config.is_packaged:
+        robot_ref = trial.get("robot")
+        robot_from_config = robot_ref is not None
+        sim_ref = trial.get("sim")
+        sim_from_config = sim_ref is not None
+    else:
+        robot_ref = robot_override if robot_override else trial.get("robot")
+        robot_from_config = not robot_override and trial.get("robot") is not None
+        sim_ref = sim_override if sim_override else trial.get("sim")
+        sim_from_config = not sim_override and trial.get("sim") is not None
 
     robot_profile, configuration_profile = _resolve_trial_profiles(
         trial,
@@ -3460,7 +3774,8 @@ def run_verification(
                 )
             return _record_unsupported_run(
                 output_dir=output_dir,
-                config_file=config_file,
+                config_ref=loaded_config.config_ref,
+                config_sha256=loaded_config.config_sha256,
                 provenance_cfg=provenance_cfg,
                 manifest_doc=manifest_doc,
                 trial_name=trial_name,
@@ -3889,7 +4204,8 @@ def run_verification(
                 result_format=record["result_format"],
             )
         provenance = _build_provenance(
-            config_file=config_file,
+            config_ref=loaded_config.config_ref,
+            config_sha256=loaded_config.config_sha256,
             provenance_cfg=provenance_cfg,
             commit=commit,
             ci_run_url=ci_run_url,

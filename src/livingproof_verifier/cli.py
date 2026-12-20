@@ -11,6 +11,7 @@ from . import __version__
 from .runner import (
     DEFAULT_ROBOT_CALL_TIMEOUT_S,
     MAX_ROBOT_CALL_TIMEOUT_S,
+    PACKAGED_CONFIG_PREFIX,
     VerificationExecutionError,
     provenance_value,
     run_verification,
@@ -19,6 +20,18 @@ from .runner import (
 RUN_EPILOG = """\b
 Example:
   livingproof verifier run --config verifier.json --output results/
+  livingproof verifier run --config packaged:g1/walk-hallway --sim mujoco \\
+    --evaluator evaluator.json --output results/
+
+\b
+--config accepts either a JSON configuration file path or a packaged robot scenario
+reference (packaged:<robot>/<scenario>) resolved from installed
+livingproof.robot_scenarios entry points (livingproof-robot 4.1.1+). Installed
+versions are filled for trial.robot, trial.sim, and any unversioned evaluator package
+entries; conflicting versions, missing entry points, or relative paths in a packaged
+config exit 1 without writing a run folder. When a packaged config omits evaluators,
+pass --evaluator (or LIVINGPROOF_VERIFIER_EVALUATOR). provenance.config_ref records
+packaged:<robot>/<scenario> and provenance.config_sha256 hashes the resolved config.
 
 \b
 Every verifier option can also be set with its LIVINGPROOF_VERIFIER_* environment
@@ -178,6 +191,25 @@ class _SpaceSeparatedPath(click.Path):
     envvar_list_splitter = None
 
 
+class _ConfigRefType(click.ParamType):
+    """Accept a packaged:<robot>/<scenario> reference or an existing config file path."""
+
+    name = "path"
+
+    def __init__(self) -> None:
+        self._path_type = click.Path(exists=True, dir_okay=False, path_type=Path)
+
+    def convert(
+        self,
+        value: str | Path,
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> Path | str:
+        if isinstance(value, str) and value.startswith(PACKAGED_CONFIG_PREFIX):
+            return value
+        return self._path_type.convert(value, param, ctx)
+
+
 def _write_result_file(path: Path, run_json: Path, run_id: str, verdict: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"run_json={run_json}\nrun_id={run_id}\nverdict={verdict}\n", encoding="utf-8")
@@ -227,9 +259,12 @@ def verify():
     envvar=ENV_PREFIX + "CONFIG",
     show_envvar=True,
     required=True,
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Path to the verification run configuration JSON. The encouraged way to configure "
-    "a run; the inline flags below override it.",
+    type=_ConfigRefType(),
+    help="Path to the verification run configuration JSON, or packaged:<robot>/<scenario> to "
+    "resolve a config from installed livingproof.robot_scenarios entry points with installed "
+    "versions filled for trial.robot, trial.sim, and unversioned evaluator packages. For file "
+    "configs, the inline flags below override it; for packaged configs, --robot, --sim, and "
+    "--scenario must match when set, and --evaluator replaces evaluators.",
 )
 @click.option(
     "--output",
@@ -358,7 +393,7 @@ def verify():
     "or whitespace-only value is unset, so the environment variable applies.",
 )
 def run_command(
-    config_path: Path,
+    config_path: Path | str,
     output_dir: Path,
     evaluators: tuple[Path, ...],
     scenario: str | None,
