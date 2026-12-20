@@ -86,7 +86,8 @@ def _write_eval_descriptor(tmp_path: Path, monkeypatch, *, eval_id: str = "pkg-e
     mods = tmp_path / "mods"
     mods.mkdir(parents=True, exist_ok=True)
     (mods / "pkg_eval_mod.py").write_text(EVALUATOR_MODULE, encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", str(mods))
+    current = os.environ.get("PYTHONPATH")
+    monkeypatch.setenv("PYTHONPATH", f"{mods}:{current}" if current else str(mods))
     return _write_json(
         tmp_path / f"{eval_id}.json",
         {
@@ -235,6 +236,7 @@ def _register_evaluator_package(
         f"{p.relative_to(site).as_posix()},," for p in sorted(site.rglob("*")) if p.is_file()
     ]
     (dist_info / "RECORD").write_text("\n".join(record_lines) + "\n", encoding="utf-8")
+    importlib.invalidate_caches()
     monkeypatch.syspath_prepend(str(site))
     existing_pp = str(site)
     current = os.environ.get("PYTHONPATH")
@@ -428,14 +430,6 @@ def test_packaged_config_fills_unversioned_evaluator_packages(tmp_path: Path, mo
                     "world": {"id": "hallway-open", "version": "0.2.0"},
                 },
                 "evaluators": ["acme-eval-pkg"],
-            },
-            "walk-dict": {
-                "format": CONFIG_FORMAT,
-                "trial": {
-                    "name": "walk-dict-trial",
-                    "scenario": "walk-dict",
-                },
-                "evaluators": [{"package": "acme-eval-pkg", "id": "acme-eval"}],
             },
         },
     )
@@ -765,3 +759,232 @@ def test_file_based_config_provenance_unchanged(tmp_path: Path, monkeypatch):
         outcome.result["provenance"]["config_sha256"]
         == hashlib.sha256(cfg_path.read_bytes()).hexdigest()
     )
+
+
+def test_packaged_config_ignores_whitespace_only_scenario_override(tmp_path: Path, monkeypatch):
+    _register_packaged_robot(tmp_path, monkeypatch)
+    eval_path = _write_eval_descriptor(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    monkeypatch.setenv("LIVINGPROOF_VERIFIER_SCENARIO", "   ")
+
+    result = _cli_runner().invoke(
+        verify,
+        [
+            "run",
+            "--config",
+            "packaged:bot/walk-hallway",
+            "--sim",
+            "mock",
+            "--evaluator",
+            str(eval_path),
+            "--output",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    run_dir = next((out / "runs").iterdir())
+    manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert manifest["scenario"]["id"] == "walk-hallway"
+    assert manifest["scenario"]["version"] == "0.2.0"
+
+    outcome = run_verification(
+        "packaged:bot/walk-hallway",
+        tmp_path / "out2",
+        evaluators=[eval_path],
+        sim="mock",
+        scenario="   ",
+    )
+    assert outcome.verdict == "PASS"
+    assert outcome.result["scenario"]["version"] == "0.2.0"
+
+
+def test_packaged_config_legacy_robot_import_error(tmp_path: Path, monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "livingproof_robot" and "load_scenario_config" in (fromlist or ()):
+            raise ImportError("cannot import name 'load_scenario_config'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(VerificationExecutionError, match="livingproof-robot' 4.1.1 or later"):
+        run_verification("packaged:bot/walk-hallway", tmp_path / "out")
+
+    # File-based configs remain completely unaffected when load_scenario_config is absent.
+    eval_path = _write_eval_descriptor(tmp_path, monkeypatch)
+    cfg_path = _write_json(
+        tmp_path / "file.json",
+        {
+            "format": CONFIG_FORMAT,
+            "trial": {
+                "name": "legacy-ok",
+                "robot": f"mock@{dist_version('livingproof-robot')}",
+                "sim": f"mock@{dist_version('livingproof-sim')}",
+            },
+            "evaluators": [{"descriptor": str(eval_path)}],
+        },
+    )
+    outcome = run_verification(cfg_path, tmp_path / "out-file")
+    assert outcome.verdict == "PASS"
+
+
+def test_packaged_config_edge_cases_and_evaluator_override(tmp_path: Path, monkeypatch):
+    _register_second_sim(tmp_path, monkeypatch, sim_name="alt-sim", version="0.9.0")
+    _register_evaluator_package(tmp_path, monkeypatch, dist_name="edge-eval-pkg", version="1.5.0")
+    _register_packaged_robot(
+        tmp_path,
+        monkeypatch,
+        ep_name="edge-bot",
+        dist_name="edge-bot-adapter",
+        version="2.1.0",
+        profile_id="edge-profile",
+        pkg_dir_name="edge_bot_pkg",
+        scenarios={
+            "unversioned-refs": {
+                "format": CONFIG_FORMAT,
+                "trial": {
+                    "name": "unversioned-refs",
+                    "robot": "edge-bot",
+                    "sim": "alt-sim",
+                },
+                "evaluators": [{"package": "edge-eval-pkg"}],
+            },
+            "sim-mismatch": {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": "sim-mismatch", "sim": "alt-sim@9.9.9"},
+                "evaluators": [{"package": "edge-eval-pkg"}],
+            },
+            "eval-mismatch": {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": "eval-mismatch"},
+                "evaluators": [{"package": "edge-eval-pkg", "version": "9.9.9"}],
+            },
+            "eval-null-ver": {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": "eval-null-ver"},
+                "evaluators": [{"package": "edge-eval-pkg", "version": None}],
+            },
+            "eval-empty": {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": "eval-empty"},
+                "evaluators": [],
+            },
+            "eval-bad": {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": "eval-bad"},
+                "evaluators": "bad",
+            },
+            "blank-robot": {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": "blank-robot", "robot": "   "},
+            },
+            "legacy-manifest-key": {
+                "format": CONFIG_FORMAT,
+                "trial": {"name": "legacy-key", "evidence_manifest": "m.json"},
+                "evaluators": [{"package": "edge-eval-pkg"}],
+            },
+            "walk-hallway": {
+                "format": CONFIG_FORMAT,
+                "trial": {
+                    "configuration": "playground",
+                    "scenario": "walk-hallway@0.2.0",
+                    "world": {"id": "hallway-open", "version": "0.2.0"},
+                },
+                "evaluators": ["does-not-exist-when-overridden"],
+            },
+        },
+    )
+    eval_path = _write_eval_descriptor(tmp_path, monkeypatch)
+
+    # Unversioned robot, sim, and dict evaluator without id are all filled.
+    outcome = run_verification("packaged:edge-bot/unversioned-refs", tmp_path / "out-ok")
+    assert outcome.verdict == "PASS"
+    assert outcome.result["provenance"]["config_sha256"] == _canonical_sha256(
+        {
+            "format": CONFIG_FORMAT,
+            "trial": {
+                "name": "unversioned-refs",
+                "robot": "edge-bot@2.1.0",
+                "sim": "alt-sim@0.9.0",
+            },
+            "evaluators": [{"package": "edge-eval-pkg", "version": "1.5.0"}],
+        }
+    )
+
+    # --evaluator replaces declared evaluators even if the declared package is uninstalled.
+    override_out = run_verification(
+        "packaged:edge-bot/walk-hallway",
+        tmp_path / "out-override",
+        evaluators=[eval_path],
+        sim="mock",
+    )
+    assert override_out.verdict == "PASS"
+
+    out_err = tmp_path / "out-err"
+    with pytest.raises(VerificationExecutionError, match="not 9.9.9"):
+        run_verification("packaged:edge-bot/sim-mismatch", out_err)
+    with pytest.raises(VerificationExecutionError, match="not 9.9.9"):
+        run_verification("packaged:edge-bot/eval-mismatch", out_err)
+    with pytest.raises(VerificationExecutionError, match="valid 'version' string"):
+        run_verification("packaged:edge-bot/eval-null-ver", out_err)
+    with pytest.raises(VerificationExecutionError, match="at least one evaluator"):
+        run_verification("packaged:edge-bot/eval-empty", out_err)
+    with pytest.raises(VerificationExecutionError, match="at least one evaluator"):
+        run_verification("packaged:edge-bot/eval-bad", out_err)
+    with pytest.raises(VerificationExecutionError, match="non-empty string"):
+        run_verification("packaged:edge-bot/blank-robot", out_err)
+    with pytest.raises(VerificationExecutionError, match="evidence_manifest"):
+        run_verification("packaged:edge-bot/legacy-manifest-key", out_err)
+    with pytest.raises(VerificationExecutionError, match="conflicts with --scenario"):
+        run_verification(
+            "packaged:edge-bot/walk-hallway",
+            out_err,
+            scenario="walk-hallway",
+            evaluators=[eval_path],
+        )
+    for bad_scenario in ("walk-hallway@", "walk-hallway@0.2.0@extra"):
+        with pytest.raises(VerificationExecutionError, match="<id> or <id>@<version>"):
+            run_verification(
+                "packaged:edge-bot/walk-hallway",
+                out_err,
+                scenario=bad_scenario,
+                evaluators=[eval_path],
+            )
+    assert not out_err.exists()
+
+
+def test_packaged_config_rejects_duplicate_robot_entry_points_before_factory(
+    tmp_path: Path, monkeypatch
+):
+    marker = tmp_path / "factory-called"
+    site = tmp_path / "dup-site"
+    site.mkdir(parents=True, exist_ok=True)
+    mod_dir = site / "dup_scen_mod"
+    mod_dir.mkdir()
+    (mod_dir / "__init__.py").write_text("", encoding="utf-8")
+    (mod_dir / "scenarios.py").write_text(
+        f"from pathlib import Path\n"
+        f"def scenario_configs_dir():\n"
+        f"    Path({str(marker)!r}).write_text('called')\n"
+        f"    raise AssertionError('factory should not be called')\n",
+        encoding="utf-8",
+    )
+    for idx in (1, 2):
+        dist = site / f"dup_bot_{idx}-1.0.0.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(
+            f"Metadata-Version: 2.4\nName: dup-bot-{idx}\nVersion: 1.0.0\n",
+            encoding="utf-8",
+        )
+        ep = "[livingproof.robots]\ndup-bot = dup_scen_mod:missing\n"
+        if idx == 1:
+            ep += "[livingproof.robot_scenarios]\ndup-bot = dup_scen_mod.scenarios:scenario_configs_dir\n"
+        (dist / "entry_points.txt").write_text(ep, encoding="utf-8")
+    importlib.invalidate_caches()
+    monkeypatch.syspath_prepend(str(site))
+
+    with pytest.raises(VerificationExecutionError, match="multiple distributions provide robot"):
+        run_verification("packaged:dup-bot/walk-hallway", tmp_path / "out")
+    assert not marker.exists()

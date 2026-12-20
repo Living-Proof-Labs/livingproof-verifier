@@ -262,8 +262,9 @@ def verify():
     type=_ConfigRefType(),
     help="Path to the verification run configuration JSON, or packaged:<robot>/<scenario> to "
     "resolve a config from installed livingproof.robot_scenarios entry points with installed "
-    "versions filled for trial.robot, trial.sim, and unversioned evaluator packages. The inline "
-    "flags below override it.",
+    "versions filled for trial.robot, trial.sim, and unversioned evaluator packages. For file "
+    "configs, the inline flags below override it; for packaged configs, --robot, --sim, and "
+    "--scenario must match when set, and --evaluator replaces evaluators.",
 )
 @click.option(
     "--output",
