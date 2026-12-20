@@ -1325,3 +1325,144 @@ jobs:
           needs: ${{ toJSON(needs) }}
           required-jobs: verify,manual,release-candidate,system-test-mock,system-test-sim-evidence,system-test-bounded,system-test-bounded-evidence,system-test-config,system-test-g1-profiles,system-test-evaluator-packages,system-test-world-catalog
           allowed-skips: '{"push": ["release-candidate"], "workflow_dispatch": ["release-candidate"], "merge_group": ["release-candidate"]}'
+
+  system-test-g1-live-fall:
+    name: system-test (G1 live fall early end with video and results)
+    needs: [package-candidate]
+    if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+
+      - name: Download candidate verifier wheel
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/candidate-dist
+
+      - name: Verify candidate wheel checksums
+        run: cd "${{ runner.temp }}/candidate-dist" && sha256sum -c SHA256SUMS
+
+      - name: Load pinned runtime image
+        id: load
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d736516d20eaeef8437b531e0f1060d1807b1a9f # v17.7.0
+        with:
+          step: load-image
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
+
+      - name: Install candidate verifier and live evaluator stack in image
+        id: prep
+        run: |
+          cid="verifier-g1-live-fall-${{ github.run_id }}-${{ github.run_attempt }}"
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          docker create --name "$cid" --user 0:0 \
+            --entrypoint /bin/bash \
+            "${{ steps.load.outputs.image }}" \
+            -euo pipefail -c '
+              /tmp/uv pip install --offline --no-cache --python /opt/livingproof/bin/python \
+                --no-deps --force-reinstall \
+                /tmp/candidate/livingproof_verifier-*.whl
+              /tmp/uv pip install --no-cache --python /opt/livingproof/bin/python \
+                "livingproof-results>=4.10.0" \
+                "livingproof-evaluator-scenario>=2.6.0" \
+                "livingproof-evaluator-run>=3.2.0" \
+                "livingproof-worlds>=2.2.0"
+              /tmp/uv pip check --python /opt/livingproof/bin/python
+              chmod -R a+rX /opt/livingproof
+              rm -rf /tmp/uv /tmp/candidate
+            '
+          docker cp "$(command -v uv)" "$cid:/tmp/uv"
+          docker cp "${{ runner.temp }}/candidate-dist" "$cid:/tmp/candidate"
+          docker start -a "$cid"
+          image="verifier-g1-live-fall:${{ github.run_id }}-${{ github.run_attempt }}"
+          docker commit \
+            --change 'ENTRYPOINT ["livingproof"]' \
+            --change 'CMD ["--help"]' \
+            "$cid" "$image"
+          docker rm -f "$cid" >/dev/null
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+
+      - name: Install livingproof image CLI shim
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@d736516d20eaeef8437b531e0f1060d1807b1a9f # v17.7.0
+        with:
+          step: setup-shim
+          image: ${{ steps.prep.outputs.image }}
+
+      - name: Stage G1 live fall configuration
+        id: stage
+        env:
+          CANDIDATE_IMAGE: ${{ steps.prep.outputs.image }}
+          WORK_DIR: ${{ runner.temp }}/g1-live-fall
+        run: |
+          set -euo pipefail
+          mkdir -p "$WORK_DIR"
+          docker run --rm --entrypoint /opt/livingproof/bin/python "$CANDIDATE_IMAGE" -c '
+          import json
+          from importlib.metadata import version
+          g1_ver = version("livingproof-unitree-g1")
+          mujoco_ver = version("livingproof-sim-mujoco")
+          print(json.dumps({
+              "format": "livingproof-verifier-config/2.0.0",
+              "trial": {
+                  "name": "g1-fall-early-end",
+                  "scenario": "walk-hallway@0.2.0",
+                  "robot": f"unitree-g1@{g1_ver}",
+                  "configuration": "playground",
+                  "sim": f"mujoco@{mujoco_ver}",
+                  "duration_s": 15.0,
+                  "command": {"velocity_command": [5.0, 0.0, 0.0]},
+                  "world": {"id": "hallway-open", "version": "0.2.0"},
+              },
+              "evaluators": [
+                  {"package": "livingproof-evaluator-scenario", "version": version("livingproof-evaluator-scenario")},
+                  {"package": "livingproof-evaluator-run", "version": version("livingproof-evaluator-run")},
+              ],
+          }, indent=2))
+          ' > "$WORK_DIR/g1-fall-config.json"
+
+      - name: Run verify-action on G1 fall trial with live scenario evaluator and video
+        id: verify
+        uses: Living-Proof-Labs/verify-action@75c62daa8785c9d680f2c172f7ab09ce8ecbf633 # v2.0.4
+        with:
+          config: ${{ runner.temp }}/g1-live-fall/g1-fall-config.json
+          output: ${{ runner.temp }}/g1-live-fall-out
+
+      - name: Verify early end within 1 s of fall, live-record role, replay agreement, video, and results
+        env:
+          CANDIDATE_IMAGE: ${{ steps.prep.outputs.image }}
+          RUN_JSON: ${{ steps.verify.outputs.run_json }}
+          OUT_DIR: ${{ runner.temp }}/g1-live-fall-out
+        run: |
+          set -euo pipefail
+          test -f "$RUN_JSON"
+          run_dir="$(dirname "$RUN_JSON")"
+          docker run --rm \
+            --entrypoint /opt/livingproof/bin/livingproof-results \
+            -v "${{ runner.temp }}:${{ runner.temp }}:ro" \
+            "$CANDIDATE_IMAGE" \
+            verify "$run_dir"
+          docker run --rm \
+            --entrypoint /opt/livingproof/bin/python \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
+            -v "${{ runner.temp }}:${{ runner.temp }}:ro" \
+            "$CANDIDATE_IMAGE" \
+            "$GITHUB_WORKSPACE/tools/check_system_sim.py" \
+            --simulator mujoco \
+            --expect-end verdict-settled \
+            --expect-verdict FAIL \
+            --expect-live-delay-s 1.0 \
+            --expect-live-check hallway-fall \
+            --expect-video \
+            --expect-evaluator livingproof-scenario=FAIL \
+            --expect-evaluator livingproof-run-integrity=PASS \
+            "$OUT_DIR" >> "$GITHUB_STEP_SUMMARY"

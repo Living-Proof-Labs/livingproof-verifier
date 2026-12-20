@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Living-Proof-Labs/livingproof-verifier/schemas/live-record.schema.json",
-  "title": "livingproof-verifier live.json (role x-live-record)",
+  "title": "livingproof-verifier live.json (role live-record)",
   "description": "What each live evaluator saw, reported, and settled during a closed-loop trial, plus its live-vs-replay comparison. Unknown keys are refused.",
   "type": "object",
   "additionalProperties": false,

@@ -121,11 +121,22 @@ LIVE_SIM_SRC = textwrap.dedent(
                     "base_height": height,
                 }
 
+            def _maybe_write_video() -> None:
+                media_dir = self._config.get("media_dir") if isinstance(self._config, dict) else None
+                if media_dir:
+                    from pathlib import Path
+
+                    Path(media_dir).mkdir(parents=True, exist_ok=True)
+                    (Path(media_dir) / f"{trial['name']}.webm").write_bytes(
+                        b"\x1a\x45\xdf\xa3fake-webm-video"
+                    )
+
             observations = [SimulationObservation(step=0, time_s=0.0, values=_values_for(0))]
             for tick in range(1, steps + 1):
                 try:
                     robot.control(dict(observations[-1].values), dict(trial["command"]))
                 except EndTrial:
+                    _maybe_write_video()
                     return observations
                 observations.append(
                     SimulationObservation(
@@ -134,6 +145,7 @@ LIVE_SIM_SRC = textwrap.dedent(
                         values=_values_for(tick),
                     )
                 )
+            _maybe_write_video()
             return observations
 
         def stop(self):
@@ -528,9 +540,12 @@ def test_case1_trusted_settled_fail_stops_trial_early_and_grades_fail(
     assert ev["trigger_tick"] == 3
     assert ev["effective_tick"] == live_record["stop_event"]["effective_tick"]
 
-    # run.json records live.json under role x-live-record
+    # run.json records live.json under named role live-record (livingproof-results>=4.10.0)
+    import livingproof_results
+
+    assert ROLE_LIVE_RECORD == livingproof_results.ROLE_LIVE_RECORD == "live-record"
     roles = {a["path"]: a["role"] for a in outcome.result["artifacts"]}
-    assert roles[LIVE_RECORD_FILE] == ROLE_LIVE_RECORD
+    assert roles[LIVE_RECORD_FILE] == "live-record"
 
 
 def test_end_on_settled_false_records_full_duration(
@@ -827,3 +842,44 @@ def test_stop_record_schema_accepts_verdict_settled_and_live_schema_refuses_unkn
                 "unexpected": True,
             },
         )
+
+
+def test_early_end_keeps_video_and_evaluator_results_within_one_second(
+    live_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A falling trial ends within 1 s of the fall, keeping video and evaluator results (#138)."""
+    monkeypatch.setenv("LIVE_EVAL_MODE", "fall")
+    monkeypatch.setenv("LIVE_SIM_FALL_TICK", "3")
+    monkeypatch.setenv("LIVE_ROBOT_SLEEP_MS", "5")
+
+    cfg = _write_config(live_env["tmp_path"], duration_s=5.0)  # 250 steps if not ended early
+    outcome = run_verification(cfg, live_env["out"], robot="livebot", sim="livesim", media=True)
+
+    assert outcome.verdict == "FAIL"
+    run_dir = outcome.result_path.parent
+    verify_run(run_dir)
+    assert_conforms(run_dir)
+
+    trial_doc = _load_trial_doc(run_dir)
+    assert trial_doc["end"] == "verdict-settled"
+    obs = trial_doc["observations"]
+    assert obs[-1]["time_s"] < 5.0
+
+    live_record = json.loads((run_dir / LIVE_RECORD_FILE).read_text("utf-8"))
+    stop_event = live_record["stop_event"]
+    assert stop_event is not None
+    assert stop_event["reason"] == "verdict-settled"
+    trigger_time_s = obs[stop_event["trigger_tick"] - 1]["time_s"]
+    end_time_s = obs[-1]["time_s"]
+    assert 0.0 <= end_time_s - trigger_time_s <= 1.0
+
+    # Named live-record role, video artifact, and evaluator results are all preserved.
+    artifacts = outcome.result["artifacts"]
+    live_arts = [a for a in artifacts if a["role"] == "live-record"]
+    video_arts = [a for a in artifacts if a["role"] == "video"]
+    eval_arts = [a for a in artifacts if a["role"] == "evaluator-result"]
+    assert len(live_arts) == 1
+    assert len(video_arts) == 1
+    assert (run_dir / video_arts[0]["path"]).stat().st_size > 0
+    assert len(eval_arts) == 1
+    assert (run_dir / eval_arts[0]["path"]).is_file()

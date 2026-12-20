@@ -3146,7 +3146,7 @@ def _record_stop(writer: RunWriter, scratch: Path, result: RunResult) -> None:
 
 
 def _record_live(writer: RunWriter, scratch: Path, record: dict[str, Any]) -> None:
-    """Write the live-evaluator trace and replay comparison as live.json (role x-live-record)."""
+    """Write the live-evaluator trace and replay comparison as live.json (role live-record)."""
     _check(LIVE_RECORD_SCHEMA, record)
     path = scratch / LIVE_RECORD_FILE
     path.write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")

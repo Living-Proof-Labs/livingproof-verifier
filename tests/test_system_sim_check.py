@@ -490,3 +490,140 @@ def test_every_system_test_caller_is_checked():
     assert pin.pin_problems(drifted, tags.__getitem__) == [
         f"v13.0.0 is {RELEASED}, but system-test.yml is pinned to {OTHER}"
     ]
+
+
+# --- live early-end, video, and evaluator verdict checks (#138) ------------------------
+
+
+def _make_live_bundle(sim_run: Path, *, delay_s: float = 0.02, role: str = "live-record") -> Path:
+    run_dir = sim_run.parent
+    trial_path = run_dir / f"evidence-manifest/trials/{TRIAL}/trial.json"
+    trial_path.parent.mkdir(parents=True, exist_ok=True)
+    trial_bytes = json.dumps(
+        {
+            "end": "verdict-settled",
+            "observations": [
+                {"step": 0, "time_s": 0.0, "values": {}},
+                {"step": 1, "time_s": round(delay_s, 6), "values": {}},
+            ],
+        }
+    ).encode("utf-8")
+    trial_path.write_bytes(trial_bytes)
+
+    live_path = run_dir / "live.json"
+    live_bytes = json.dumps(
+        {
+            "protocol": "livingproof-evaluator-live/1",
+            "end_on_settled": True,
+            "delivered_ticks": 2,
+            "stop_event": {
+                "reason": "verdict-settled",
+                "evaluator_id": "syssim",
+                "check": "hallway-fall",
+                "detail": "fell",
+                "trigger_tick": 1,
+                "effective_tick": 2,
+            },
+            "evaluators": [
+                {
+                    "id": "syssim",
+                    "live_verdict": "FAIL",
+                    "replay_verdict": "FAIL",
+                    "agreement": True,
+                    "integrity_error": None,
+                }
+            ],
+        }
+    ).encode("utf-8")
+    live_path.write_bytes(live_bytes)
+
+    video_path = run_dir / f"video/{TRIAL}.webm"
+    video_path.parent.mkdir(parents=True, exist_ok=True)
+    video_bytes = b"\x1a\x45\xdf\xa3webm"
+    video_path.write_bytes(video_bytes)
+
+    def _patch(doc: dict) -> None:
+        doc["verdict"] = "FAIL"
+        for ev in doc["evaluators"]:
+            if ev["id"] == "syssim":
+                ev["verdict"] = "FAIL"
+        doc["artifacts"] = [
+            a
+            for a in doc["artifacts"]
+            if a.get("path") != f"evidence-manifest/trials/{TRIAL}/trial.json"
+        ]
+        doc["artifacts"].extend(
+            [
+                {
+                    "path": f"evidence-manifest/trials/{TRIAL}/trial.json",
+                    "role": "file",
+                    "sha256": hashlib.sha256(trial_bytes).hexdigest(),
+                },
+                {
+                    "path": "live.json",
+                    "role": role,
+                    "sha256": hashlib.sha256(live_bytes).hexdigest(),
+                },
+                {
+                    "path": f"video/{TRIAL}.webm",
+                    "role": "video",
+                    "sha256": hashlib.sha256(video_bytes).hexdigest(),
+                },
+            ]
+        )
+
+    _edit(sim_run, _patch)
+    return sim_run
+
+
+def test_live_early_end_video_and_evaluator_checks_pass(sim_run):
+    _make_live_bundle(sim_run, delay_s=0.04)
+    found = checker.check_run(
+        sim_run,
+        simulator="mock",
+        world_id=WORLD["id"],
+        expect_end="verdict-settled",
+        expect_verdict="FAIL",
+        expect_live_delay_s=1.0,
+        expect_live_check="hallway-fall",
+        expect_video=True,
+        expect_evaluators={"syssim": "FAIL"},
+    )
+    assert found["live_early_end"]["delay_s"] == pytest.approx(0.04)
+    assert found["video"]["bytes"] > 0
+    assert found["evaluators"] == {"syssim": "FAIL"}
+    line = checker.summary_line(found)
+    assert "hallway-fall" in line
+    assert f"video/{TRIAL}.webm" in line
+
+
+def test_live_early_end_rejects_legacy_role_delay_disagreement_and_missing_video(sim_run):
+    _make_live_bundle(sim_run, delay_s=0.04, role="x-live-record")
+    with pytest.raises(checker.SimEvidenceError):
+        checker.check_run(sim_run, simulator="mock", expect_live_delay_s=1.0)
+
+    _make_live_bundle(sim_run, delay_s=1.5, role="live-record")
+    with pytest.raises(checker.SimEvidenceError):
+        checker.check_run(sim_run, simulator="mock", expect_live_delay_s=1.0)
+
+    _make_live_bundle(sim_run, delay_s=0.04, role="live-record")
+    (sim_run.parent / f"video/{TRIAL}.webm").write_bytes(b"")
+    with pytest.raises(checker.SimEvidenceError):
+        checker.check_run(sim_run, simulator="mock", expect_video=True)
+
+    _make_live_bundle(sim_run, delay_s=0.04, role="live-record")
+    live_path = sim_run.parent / "live.json"
+    live_doc = json.loads(live_path.read_text(encoding="utf-8"))
+    live_doc["evaluators"][0]["agreement"] = False
+    raw = json.dumps(live_doc).encode("utf-8")
+    live_path.write_bytes(raw)
+    _edit(
+        sim_run,
+        lambda d: [
+            a.__setitem__("sha256", hashlib.sha256(raw).hexdigest())
+            for a in d["artifacts"]
+            if a.get("path") == "live.json"
+        ],
+    )
+    with pytest.raises(checker.SimEvidenceError):
+        checker.check_run(sim_run, simulator="mock", expect_live_delay_s=1.0)

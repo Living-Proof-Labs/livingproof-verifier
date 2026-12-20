@@ -25,7 +25,10 @@ from typing import Any
 LIVE_PROTOCOL = "livingproof-evaluator-live/1"
 VERDICT_SETTLED_END = "verdict-settled"
 LIVE_RECORD_FILE = "live.json"
-ROLE_LIVE_RECORD = "x-live-record"
+try:
+    from livingproof_results import ROLE_LIVE_RECORD
+except ImportError:  # pragma: no cover - legacy --no-deps image without live evaluators
+    ROLE_LIVE_RECORD = "live-record"
 NONDETERMINISM_REASON = "evaluator-nondeterminism"
 DEFAULT_LIVE_FINISH_TIMEOUT_S = 30.0
 _MAX_STDERR_CHARS = 16_384
@@ -607,7 +610,7 @@ def build_live_record(
     session: LiveSession,
     entries: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Assemble ``live.json`` for schema validation and recording under ``x-live-record``."""
+    """Assemble ``live.json`` for schema validation and recording under ``live-record``."""
     return {
         "protocol": LIVE_PROTOCOL,
         "end_on_settled": session.end_on_settled,
