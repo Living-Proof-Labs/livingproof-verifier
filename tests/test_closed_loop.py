@@ -841,7 +841,11 @@ def test_no_simulator_gives_the_evaluator_the_generated_manifest(workspace):
         item for item in outcome.result["artifacts"] if item["role"] == "evidence-manifest"
     ]
     assert Path(artifact["path"]).as_posix() == "evidence-manifest/manifest.json"
-    assert document == {"format": "livingproof-hallway-evidence/2.0.0", "id": TRIAL}
+    assert document == {
+        "format": "livingproof-hallway-evidence/2.0.0",
+        "id": TRIAL,
+        "host_health": {"path": "observation/host-health.json"},
+    }
     assert (
         json.loads((outcome.result_path.parent / artifact["path"]).read_text("utf-8")) == document
     )

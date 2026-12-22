@@ -194,6 +194,7 @@ def test_robot_mock_writes_a_conforming_run(workspace):
         "evaluator-result",
         "evidence-manifest",
         ROLE_OBSERVATION,
+        "file",  # observation/host-health.json
     }
 
 
@@ -1041,6 +1042,7 @@ def test_no_sim_leaves_the_run_unchanged(workspace, monkeypatch):
     assert {artifact["role"] for artifact in document["artifacts"]} == {
         "evaluator-result",
         "evidence-manifest",
+        "file",  # observation/host-health.json
     }
     assert not list(run_dir.rglob("*.mcap"))
 

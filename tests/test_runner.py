@@ -257,7 +257,7 @@ def test_recorded_manifest_names_the_one_trial(monkeypatch, tmp_path):
     assert set(observations[0]) == {"step", "time_s", "values"}
     assert recorded["id"] == name
     assert recorded["format"] == "livingproof-hallway-evidence/2.0.0"
-    assert set(recorded) == {"format", "id", "trial"}
+    assert set(recorded) == {"format", "id", "trial", "host_health"}
     _assert_no_count_or_numbered_slot(recorded, run_folder)
     verify_run(run_folder)
 
@@ -328,7 +328,11 @@ def test_run_without_simulator_records_the_generated_manifest_alone(monkeypatch,
     cfg = _write_config(tmp_path, {}, [_sim_evaluator()])
     outcome = run_verification(cfg, tmp_path / "out", sim=None)
     _path, recorded = _recorded_manifest(outcome)
-    assert recorded == {"format": "livingproof-hallway-evidence/2.0.0", "id": "unit-trial"}
+    assert recorded == {
+        "format": "livingproof-hallway-evidence/2.0.0",
+        "id": "unit-trial",
+        "host_health": {"path": "observation/host-health.json"},
+    }
     assert "trial-01" not in json.dumps(recorded)
     assert outcome.result["trial"] == {"name": "unit-trial"}
 

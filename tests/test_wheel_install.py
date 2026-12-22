@@ -128,7 +128,11 @@ def test_clean_wheel_install_pulls_every_dependency_at_its_declared_floor(tmp_pa
     assert doc["format"] == "livingproof-run-result/2.0.0"
     assert doc["verdict"] == "PASS"
     assert doc["evaluators"][0]["id"] == "fixture-evaluator"
-    assert {a["role"] for a in doc["artifacts"]} == {"evaluator-result", "evidence-manifest"}
+    assert {a["role"] for a in doc["artifacts"]} == {
+        "evaluator-result",
+        "evidence-manifest",
+        "file",
+    }  # file: observation/host-health.json
 
     # The installed results package's own CLI accepts the run folder against its shipped schema.
     verified = _run([bin_dir / "livingproof-results", "verify", run_json.parent], tmp_path)
