@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 
 import pytest
-from livingproof_results import assert_conforms, verify_run
+from livingproof_results import RunWriter, assert_conforms, verify_run
 
+import livingproof_verifier.runner as runner_module
 from livingproof_verifier.runner import CONFIG_FORMAT, run_verification
 
 ADVISORY_MODULE = """
@@ -200,3 +201,56 @@ def test_robot_graded_evaluator_without_verdict_stays_inconclusive(mods):
     entry = _entry(outcome, "advisory-eval")
     assert entry["verdict"] == "INCONCLUSIVE"
     assert "participation" not in entry
+
+
+class _OlderRunWriter(RunWriter):
+    """A RunWriter like livingproof-results before 4.8.0: no `participation`."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.calls: list[dict] = []
+
+    def add_evaluator(  # type: ignore[override]
+        self,
+        evaluator_id: str,
+        *,
+        title: str,
+        version: str,
+        verdict: str | None = None,
+        description: str | None = None,
+        grading: str | None = None,
+        result_format: str | None = None,
+        reasons=None,
+    ) -> dict:
+        self.calls.append({"id": evaluator_id, "verdict": verdict})
+        return super().add_evaluator(
+            evaluator_id,
+            title=title,
+            version=version,
+            verdict=verdict,
+            description=description,
+            grading=grading,
+            result_format=result_format,
+            reasons=reasons,
+        )
+
+
+def test_advisory_fallback_on_writer_without_participation(mods, monkeypatch):
+    writers: list[_OlderRunWriter] = []
+
+    def factory(*args, **kwargs):
+        writer = _OlderRunWriter(*args, **kwargs)
+        writers.append(writer)
+        return writer
+
+    monkeypatch.setattr(runner_module, "RunWriter", factory)
+    outcome = _run(mods / "older-writer", [_graded("PASS"), _advisory(in_dir=True, extra=True)])
+    assert outcome.verdict == "PASS"
+    assert outcome.result["verdict"] == "PASS"
+    entry = _entry(outcome, "advisory-eval")
+    assert entry["verdict"] == "NONE"
+    assert entry["grading"] == "none"
+    assert "participation" not in entry
+    assert _entry(outcome, "graded-eval")["verdict"] == "PASS"
+    calls = [w_call for w in writers for w_call in w.calls if w_call["id"] == "advisory-eval"]
+    assert calls == [{"id": "advisory-eval", "verdict": "NONE"}]
