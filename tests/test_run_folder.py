@@ -127,6 +127,7 @@ def test_every_file_is_at_a_single_trial_path_with_a_title_and_description(evalu
         "evaluators/rf/trial-a.json",
         "evaluators/rf/trial-b.json",
         "evidence-manifest/manifest.json",
+        "observation/host-health.json",
     ]
     for artifact in run.artifacts:
         assert artifact.title.strip()
@@ -162,6 +163,7 @@ def test_evidence_manifest_is_registered_inside_the_run_folder(evaluator_env):
     assert json.loads(run.path(manifest).read_text(encoding="utf-8")) == {
         "format": "livingproof-hallway-evidence/2.0.0",
         "id": "walk-hallway",
+        "host_health": {"path": "observation/host-health.json"},
     }
 
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import importlib
@@ -93,6 +94,11 @@ from .boundaries import (
     crossed_edge,
     end_word,
     plan_boundary,
+)
+from .host_health import (
+    HOST_HEALTH_PATH,
+    HostHealthSampler,
+    write_document,
 )
 from .live import (
     DEFAULT_LIVE_FINISH_TIMEOUT_S,
@@ -2977,6 +2983,79 @@ def _media_request(
     return Path(scratch.name), {}, scratch
 
 
+def _start_host_health(output_root: Path) -> HostHealthSampler | None:
+    """Start advisory host-vitals sampling. Returns None if it cannot start; never raises."""
+    try:
+        sampler = HostHealthSampler(output_root)
+        sampler.start()
+        return sampler
+    except Exception:  # noqa: BLE001 - host vitals never fail or alter the run
+        return None
+
+
+def _stop_host_health(sampler: HostHealthSampler | None) -> None:
+    """Stop advisory host-vitals sampling. Never raises."""
+    if sampler is None:
+        return
+    with contextlib.suppress(Exception):  # host vitals never fail or alter the run
+        sampler.stop()
+
+
+def _observation_log_times(
+    sim_observations: list[SimulationObservation] | None,
+    robot_observations: list[RobotObservation],
+) -> list[int]:
+    """The MCAP ``log_time`` values of the recorded observations, for clock alignment."""
+    source: list[Any] = list(sim_observations) if sim_observations else list(robot_observations)
+    times = []
+    for item in source:
+        try:
+            times.append(_observation_time_ns(item.time_s))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return times
+
+
+def _prepare_host_health(
+    sampler: HostHealthSampler | None,
+    scratch: Path,
+    sim_observations: list[SimulationObservation] | None,
+    robot_observations: list[RobotObservation],
+) -> Path | None:
+    """Write ``observation/host-health.json``'s content into scratch. Never raises.
+
+    Returns the scratch file, or None when it could not be written; the gap is then
+    the file's absence from the run.
+    """
+    if sampler is None:
+        return None
+    try:
+        document = sampler.document(_observation_log_times(sim_observations, robot_observations))
+        path = scratch / "host-health" / "host-health.json"
+        write_document(path, document)
+        return path
+    except Exception:  # noqa: BLE001 - host vitals never fail or alter the run
+        return None
+
+
+def _record_host_health(writer: RunWriter, source: Path) -> None:
+    """Record host-health.json under ``observation/``. Never raises."""
+    try:
+        writer.add_file(
+            source,
+            ROLE_FILE,
+            title="Host health",
+            description=(
+                "Host/runtime vitals (CPU, memory and disk) sampled at the start, every 0.5 s "
+                "during the trial, and at the end, as livingproof-host-health/1 JSON. Advisory "
+                "only: it never changes a verdict."
+            ),
+            dest=HOST_HEALTH_PATH,
+        )
+    except Exception:  # noqa: BLE001 - host vitals never fail or alter the run
+        return
+
+
 def _record_media(
     writer: RunWriter, root: Path, before: dict[str, tuple[int, int, str]], trial_name: str
 ) -> None:
@@ -3937,6 +4016,8 @@ def run_verification(
                 loop.recorder.live_session = live_session
 
         state = _TrialState()
+        # Advisory host vitals: sampled while the trial runs, never affecting it.
+        host_health = _start_host_health(output_root)
         try:
             observation, sim_observations = _run_trial(
                 resolved_sim,
@@ -3969,9 +4050,11 @@ def run_verification(
                         timeout_s=live_finish_timeout_s,
                     )
         except BaseException:
+            _stop_host_health(host_health)
             if live_session is not None:
                 live_session.abort_all()
             raise
+        _stop_host_health(host_health)
 
         robot_observations = [observation] if observation is not None else []
         if loop is not None:
@@ -3981,6 +4064,12 @@ def run_verification(
         # The manifest is generated from the config. With a simulator its recorded copy
         # also names the trial this run drove.
         generated = _manifest_with_scenario(manifest_doc, resolved_scenario)
+        host_health_src = _prepare_host_health(
+            host_health, scratch, sim_observations, robot_observations
+        )
+        if host_health_src is not None:
+            # Listed so evaluators given the evidence manifest can find the file.
+            generated = {**generated, "host_health": {"path": HOST_HEALTH_PATH}}
         if sim_observations is None:
             artifact = _record_manifest(writer, scratch, generated)
             evidence_manifest = writer.folder / artifact.path
@@ -4044,6 +4133,8 @@ def run_verification(
                 ),
                 dest=f"observation/{SIM_OBSERVATION_FILE}",
             )
+        if host_health_src is not None:
+            _record_host_health(writer, host_health_src)
         if media_root is not None:
             _record_media(writer, media_root, media_before, trial_name)
         if media_scratch is not None:
