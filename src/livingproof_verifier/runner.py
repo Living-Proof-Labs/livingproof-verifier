@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import importlib
+import inspect
 import json
 import math
 import os
@@ -3216,6 +3217,11 @@ def _check_evaluator_symlinks(
         )
 
 
+def _writer_supports_participation(writer: RunWriter) -> bool:
+    """Whether the installed livingproof-results can record evaluator participation."""
+    return "participation" in inspect.signature(writer.add_evaluator).parameters
+
+
 def _declares_result_format(path: Path) -> bool:
     """Whether a JSON file is an object whose format is livingproof-evaluator-result/*."""
     try:
@@ -4239,14 +4245,25 @@ def run_verification(
         provenance_cfg = _provenance_config(config)
 
         for record in evaluator_records:
+            # ``participation`` is passed only for advisory entries, and ``verdict`` is
+            # omitted for them, so graded entries are written exactly as before.
+            extra: dict[str, Any] = {}
+            if "participation" not in record:
+                extra["verdict"] = record["verdict"]
+            elif _writer_supports_participation(writer):
+                extra["participation"] = record["participation"]
+            else:
+                # livingproof-results before 4.8.0 (still bundled in older livingproof
+                # images) has no participation field and requires a verdict. Record
+                # NONE, which is not INCONCLUSIVE, and still keep it out of the fold.
+                extra["verdict"] = "NONE"
             writer.add_evaluator(
                 record["id"],
                 title=record["title"],
                 version=record["version"],
                 grading=record["grading"],
-                participation=record.get("participation"),
-                verdict=record.get("verdict"),
                 result_format=record["result_format"],
+                **extra,
             )
         provenance = _build_provenance(
             config_ref=loaded_config.config_ref,
