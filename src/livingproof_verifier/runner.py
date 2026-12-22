@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import importlib
+import inspect
 import json
 import math
 import os
@@ -593,6 +594,26 @@ def _extract_verdict(payload: dict[str, Any]) -> str:
     if isinstance(integrity, dict) and isinstance(integrity.get("run"), dict):
         return _integrity_run_verdict(integrity)
     return "INCONCLUSIVE"
+
+
+def _states_verdict(payload: dict[str, Any]) -> bool:
+    """Whether a result payload states a verdict that _extract_verdict reads."""
+    for key in ("verdict", "conclusion", "outcome", "status"):
+        val = payload.get(key)
+        if isinstance(val, str) and val.upper() in ("PASS", "FAIL", "INCONCLUSIVE"):
+            return True
+    for section_key in ("scenario", "integrity"):
+        section = payload.get(section_key)
+        if isinstance(section, dict):
+            for key in ("conclusion", "verdict", "outcome", "status"):
+                val = section.get(key)
+                if isinstance(val, str) and val.upper() in ("PASS", "FAIL", "INCONCLUSIVE"):
+                    return True
+    scenario = payload.get("scenario")
+    if isinstance(scenario, dict) and isinstance(scenario.get("steps"), list):
+        return True
+    integrity = payload.get("integrity")
+    return isinstance(integrity, dict) and isinstance(integrity.get("run"), dict)
 
 
 def _integrity_run_verdict(integrity: dict[str, Any]) -> str:
@@ -3196,6 +3217,21 @@ def _check_evaluator_symlinks(
         )
 
 
+def _writer_supports_participation(writer: RunWriter) -> bool:
+    """Whether the installed livingproof-results can record evaluator participation."""
+    return "participation" in inspect.signature(writer.add_evaluator).parameters
+
+
+def _declares_result_format(path: Path) -> bool:
+    """Whether a JSON file is an object whose format is livingproof-evaluator-result/*."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    fmt = payload.get("format") if isinstance(payload, dict) else None
+    return isinstance(fmt, str) and fmt.startswith("livingproof-evaluator-result/")
+
+
 def _collect_result_sources(
     eval_id: str,
     result_file: Path,
@@ -3203,10 +3239,16 @@ def _collect_result_sources(
 ) -> list[tuple[Path, str | None]]:
     if result_file.is_file():
         return [(result_file, None)]
+    candidates = [
+        path for path in sorted(result_subdir.glob("*.json")) if path.name != THRESHOLDS_FILE
+    ]
+    # When one top-level JSON file declares an evaluator-result format, the other
+    # top-level JSON files (such as health.json) are the evaluator's outputs, not
+    # extra results. Without such a file every top-level JSON file stays a result.
+    declared = [path for path in candidates if _declares_result_format(path)]
+    chosen = declared or candidates
     sources: list[tuple[Path, str | None]] = [
-        (path, f"evaluators/{eval_id}/{path.name}")
-        for path in sorted(result_subdir.glob("*.json"))
-        if path.name != THRESHOLDS_FILE
+        (path, f"evaluators/{eval_id}/{path.name}") for path in chosen
     ]
     if not sources:
         raise VerificationExecutionError(
@@ -4059,6 +4101,7 @@ def run_verification(
             result_sources = _collect_result_sources(eval_id, result_file, result_subdir)
 
             eval_verdicts: list[str] = []
+            stated_verdict = False
             eval_version = "unknown"
             eval_format = spec.get("result", "unknown")
             eval_title: str | None = None
@@ -4070,6 +4113,7 @@ def run_verification(
                         f"Evaluator '{eval_id}' result at {path} must be a JSON object."
                     )
                 eval_verdicts.append(_extract_verdict(payload))
+                stated_verdict = stated_verdict or _states_verdict(payload)
                 if replay_settled_tick is None:
                     replay_settled_tick = extract_settled_tick(payload)
                 if eval_version == "unknown":
@@ -4168,17 +4212,23 @@ def run_verification(
                     )
                 combined_eval_verdict = comparison.verdict_for_fold
 
-            verdicts.append(combined_eval_verdict)
-            evaluator_records.append(
-                {
-                    "id": eval_id,
-                    "title": eval_title or eval_id,
-                    "version": eval_version,
-                    "grading": spec.get("grading", "none"),
-                    "verdict": combined_eval_verdict,
-                    "result_format": eval_format,
-                }
-            )
+            # A grading: none evaluator whose result states no verdict is advisory: it is
+            # recorded with participation "advisory" and no verdict, and never folded
+            # into the overall run verdict.
+            advisory = spec.get("grading", "none") == "none" and not stated_verdict
+            record: dict[str, Any] = {
+                "id": eval_id,
+                "title": eval_title or eval_id,
+                "version": eval_version,
+                "grading": spec.get("grading", "none"),
+                "result_format": eval_format,
+            }
+            if advisory:
+                record["participation"] = "advisory"
+            else:
+                verdicts.append(combined_eval_verdict)
+                record["verdict"] = combined_eval_verdict
+            evaluator_records.append(record)
 
         if live_session is not None and live_entries:
             _record_live(writer, scratch, build_live_record(live_session, live_entries))
@@ -4195,13 +4245,25 @@ def run_verification(
         provenance_cfg = _provenance_config(config)
 
         for record in evaluator_records:
+            # ``participation`` is passed only for advisory entries, and ``verdict`` is
+            # omitted for them, so graded entries are written exactly as before.
+            extra: dict[str, Any] = {}
+            if "participation" not in record:
+                extra["verdict"] = record["verdict"]
+            elif _writer_supports_participation(writer):
+                extra["participation"] = record["participation"]
+            else:
+                # livingproof-results before 4.8.0 (still bundled in older livingproof
+                # images) has no participation field and requires a verdict. Record
+                # NONE, which is not INCONCLUSIVE, and still keep it out of the fold.
+                extra["verdict"] = "NONE"
             writer.add_evaluator(
                 record["id"],
                 title=record["title"],
                 version=record["version"],
                 grading=record["grading"],
-                verdict=record["verdict"],
                 result_format=record["result_format"],
+                **extra,
             )
         provenance = _build_provenance(
             config_ref=loaded_config.config_ref,
