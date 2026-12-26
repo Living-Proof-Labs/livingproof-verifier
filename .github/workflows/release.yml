@@ -21,7 +21,7 @@ jobs:
       vars.RELEASES_ENABLED != 'false' && needs.verify.result == 'success'
     permissions:
       contents: write
-    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release.yml@v1.5.26
+    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release.yml@v1.5.27
     with:
       draft-release: true
   package:
@@ -47,7 +47,7 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Build tagged wheel, source archive, and checksums
         id: package
-        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@512ec546fb39cbc531c3c434bfb83e7ea10f8b01 # v1.4.5
+        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@492b3aa4c86ccf4ce05f16a858315fe24fd12ec3 # v1.4.6
         with:
           out-dir: dist
           smoke-import: livingproof_verifier
@@ -79,7 +79,7 @@ jobs:
         working-directory: dist
         run: sha256sum --strict -c SHA256SUMS
       - name: Attach assets and publish draft release
-        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@66ab77373d36f16fee561e533158ee5815fb4543 # v10.0.55
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@7b207014d819155dd042c92a03f2674a0cce5d09 # v10.0.56
         with:
           asset-policy: strict
           tag: ${{ needs.release.outputs.git-tag }}
@@ -107,7 +107,7 @@ jobs:
       group: queue-pypi-${{ needs.release.outputs.git-tag }}
       cancel-in-progress: false
     steps:
-      - uses: Living-Proof-Labs/pypi-action/.github/actions/dispatch-pypi@512ec546fb39cbc531c3c434bfb83e7ea10f8b01 # v1.4.5
+      - uses: Living-Proof-Labs/pypi-action/.github/actions/dispatch-pypi@492b3aa4c86ccf4ce05f16a858315fe24fd12ec3 # v1.4.6
         with:
           tag: ${{ needs.release.outputs.git-tag }}
           source-sha: ${{ needs.release.outputs.commit }}
