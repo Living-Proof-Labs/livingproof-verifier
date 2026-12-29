@@ -46,7 +46,9 @@ it is omitted when that span has no CPU tick.
 
 Advisory and failure safe: every capture, write and registration failure is caught. A
 failed metric is left out of its sample (the adapter reports it as ``unknown``) and named
-in ``errors``. If nothing could be sampled, ``samples`` is empty and ``errors`` says why,
+in ``errors`` by a stable failure category (``cpu_percent unavailable``,
+``memory_percent unavailable``, ``disk usage unavailable``, ``<phase> sample failed`` or
+``periodic sampling could not start``); exception text is never written. If nothing could be sampled, ``samples`` is empty and ``errors`` says why,
 which the adapter reports as ``unknown``, never healthy. Host vitals never change a
 Scenario or Run verdict.
 """
@@ -77,6 +79,15 @@ MAX_SAMPLES = 7200
 PHASE_START = "start"
 PHASE_PERIODIC = "periodic"
 PHASE_END = "end"
+
+# Stable, shareable failure categories written to errors in host-health.json.
+# Capture failures record only these fixed strings, never exception text, which could
+# disclose local environment details such as paths (livingproof-verifier#163).
+CPU_UNAVAILABLE = "cpu_percent unavailable"
+MEMORY_UNAVAILABLE = "memory_percent unavailable"
+DISK_UNAVAILABLE = "disk usage unavailable"
+SAMPLE_FAILED = "failed"
+PERIODIC_SAMPLING_NOT_STARTED = "periodic sampling could not start"
 
 
 def _cpu_times(proc_stat: Path = Path("/proc/stat")) -> tuple[int, int]:
@@ -183,21 +194,21 @@ class HostHealthSampler:
             cpu = self._cpu_percent()
             if cpu is not None:
                 sample.metrics["cpu_percent"] = cpu
-        except Exception as exc:  # noqa: BLE001
-            failures.append(f"cpu_percent unavailable: {type(exc).__name__}: {exc}")
+        except Exception:  # noqa: BLE001
+            failures.append(CPU_UNAVAILABLE)
         try:
             memory = _finite_percent(_memory_percent())
             if memory is None:
                 raise ValueError("memory_percent is not finite")
             sample.metrics["memory_percent"] = memory
-        except Exception as exc:  # noqa: BLE001
-            failures.append(f"memory_percent unavailable: {type(exc).__name__}: {exc}")
+        except Exception:  # noqa: BLE001
+            failures.append(MEMORY_UNAVAILABLE)
         try:
             percent, free = _disk_usage(self.disk_path)
             sample.metrics["disk_percent"] = percent
             sample.metrics["disk_free_bytes"] = free
-        except Exception as exc:  # noqa: BLE001
-            failures.append(f"disk usage unavailable: {type(exc).__name__}: {exc}")
+        except Exception:  # noqa: BLE001
+            failures.append(DISK_UNAVAILABLE)
         with self._lock:
             self._samples.append(sample)
             for reason in failures:
@@ -206,13 +217,13 @@ class HostHealthSampler:
     def _safe_take(self, phase: str) -> None:
         try:
             self._take(phase)
-        except Exception as exc:  # noqa: BLE001 - advisory capture never raises
+        except Exception:  # noqa: BLE001 - advisory capture never raises
             with self._lock:
                 self._errors.append(
                     (
                         time.monotonic_ns(),
                         time.time_ns(),
-                        f"{phase} sample failed: {type(exc).__name__}: {exc}",
+                        f"{phase} sample {SAMPLE_FAILED}",
                     )
                 )
 
@@ -242,14 +253,14 @@ class HostHealthSampler:
                 target=self._loop, name="livingproof-host-health", daemon=True
             )
             self._thread.start()
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             self._thread = None
             with self._lock:
                 self._errors.append(
                     (
                         time.monotonic_ns(),
                         time.time_ns(),
-                        f"periodic sampling could not start: {type(exc).__name__}: {exc}",
+                        PERIODIC_SAMPLING_NOT_STARTED,
                     )
                 )
 
