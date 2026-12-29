@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
+import pytest
 from livingproof_results import assert_conforms, verify_run
 from mcap.reader import make_reader
 
@@ -244,3 +246,141 @@ def test_document_without_samples_says_so(tmp_path):
     doc = sampler.document([0])
     assert doc["samples"] == []
     assert doc["errors"][0]["reason"] == "no host vitals samples were recorded"
+
+
+# --- privacy: stable failure categories, no exception text (Keel follow-up on #163) ----------
+
+SYNTHETIC_MARKER = "SYNTHETIC_HOST_PATH_/private/secret-marker-42"
+
+
+def _raise_marker(*args, **kwargs):
+    raise OSError(SYNTHETIC_MARKER)
+
+
+def _retained_host_health(run_json: Path) -> tuple[bytes, dict]:
+    raw = (run_json.parent / HOST_PATH).read_bytes()
+    return raw, json.loads(raw.decode("utf-8"))
+
+
+def _assert_marker_absent(raw: bytes) -> None:
+    assert SYNTHETIC_MARKER.encode("utf-8") not in raw
+    assert b"SYNTHETIC_HOST_PATH_" not in raw
+    assert b"secret-marker-42" not in raw
+    assert b"OSError" not in raw
+
+
+def _baseline(workspace, plugins):
+    return _run(workspace, "ctl", "loop", duration_s=1.0)
+
+
+def _assert_same_verdict(outcome, baseline) -> None:
+    assert outcome.verdict == baseline.verdict
+    assert outcome.result["trial"].get("outcome") == baseline.result["trial"].get("outcome")
+
+
+@pytest.mark.parametrize(
+    ("target", "missing", "kept", "category"),
+    [
+        (
+            "_cpu_times",
+            {"cpu_percent"},
+            {"memory_percent", "disk_percent", "disk_free_bytes"},
+            "cpu_percent unavailable",
+        ),
+        (
+            "_memory_percent",
+            {"memory_percent"},
+            {"cpu_percent", "disk_percent", "disk_free_bytes"},
+            "memory_percent unavailable",
+        ),
+        (
+            "_disk_usage",
+            {"disk_percent", "disk_free_bytes"},
+            {"cpu_percent", "memory_percent"},
+            "disk usage unavailable",
+        ),
+    ],
+)
+def test_metric_capture_failure_records_only_a_stable_category(
+    workspace,
+    plugins,
+    monkeypatch,
+    target,
+    missing,
+    kept,
+    category,
+):
+    baseline = _baseline(workspace, plugins)
+    monkeypatch.setattr(host_health, target, _raise_marker)
+    outcome = _run(workspace, "ctl", "loop", duration_s=1.0)
+    raw, doc = _retained_host_health(outcome.result_path)
+    _assert_marker_absent(raw)
+    _assert_schema(doc)
+    assert doc["samples"]
+    for sample in doc["samples"]:
+        assert not missing & set(sample)
+    later = [s for s in doc["samples"] if s["phase"] != "start"]
+    assert later
+    for sample in later:
+        assert kept <= set(sample)
+    reasons = [e["reason"] for e in doc["errors"]]
+    assert reasons
+    phases = {"start", "periodic", "end"}
+    assert all(
+        reason.split(" sample: ", 1)[0] in phases and reason.split(" sample: ", 1)[1] == category
+        for reason in reasons
+    ), reasons
+    for error in doc["errors"]:
+        assert DECIMAL.fullmatch(error["time_ns"])
+    _assert_same_verdict(outcome, baseline)
+    _assert_listed(outcome.result_path)
+
+
+def test_outer_sample_failure_records_only_a_stable_category(workspace, plugins, monkeypatch):
+    baseline = _baseline(workspace, plugins)
+    monkeypatch.setattr(HostHealthSampler, "_take", _raise_marker)
+    outcome = _run(workspace, "ctl", "loop", duration_s=1.0)
+    raw, doc = _retained_host_health(outcome.result_path)
+    _assert_marker_absent(raw)
+    _assert_schema(doc)
+    assert doc["samples"] == []
+    reasons = [e["reason"] for e in doc["errors"]]
+    assert "start sample failed" in reasons
+    assert "end sample failed" in reasons
+    assert set(reasons) <= {
+        "start sample failed",
+        "periodic sample failed",
+        "end sample failed",
+        "no host vitals samples were recorded",
+    }, reasons
+    _assert_same_verdict(outcome, baseline)
+    _assert_listed(outcome.result_path)
+
+
+def test_periodic_thread_start_failure_records_only_a_stable_category(
+    workspace,
+    plugins,
+    monkeypatch,
+):
+    baseline = _baseline(workspace, plugins)
+    original_start = threading.Thread.start
+
+    def start(self, *args, **kwargs):
+        if self.name == "livingproof-host-health":
+            raise RuntimeError(SYNTHETIC_MARKER)
+        return original_start(self, *args, **kwargs)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    outcome = _run(workspace, "ctl", "loop", duration_s=1.0)
+    raw, doc = _retained_host_health(outcome.result_path)
+    _assert_marker_absent(raw)
+    assert b"RuntimeError" not in raw
+    _assert_schema(doc)
+    phases = [s["phase"] for s in doc["samples"]]
+    assert phases[0] == "start" and phases[-1] == "end"
+    assert "periodic" not in phases
+    for sample in doc["samples"]:
+        assert {"memory_percent", "disk_percent", "disk_free_bytes"} <= set(sample)
+    assert [e["reason"] for e in doc["errors"]] == ["periodic sampling could not start"]
+    _assert_same_verdict(outcome, baseline)
+    _assert_listed(outcome.result_path)
