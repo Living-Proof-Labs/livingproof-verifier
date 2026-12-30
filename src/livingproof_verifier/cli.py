@@ -8,6 +8,7 @@ from pathlib import Path
 import click
 
 from . import __version__
+from .demo_distribution import demo_distribution
 from .runner import (
     DEFAULT_ROBOT_CALL_TIMEOUT_S,
     MAX_ROBOT_CALL_TIMEOUT_S,
@@ -550,3 +551,6 @@ def grade_revision_command(previous: Path, bundle: Path, output: Path) -> None:
     click.echo(
         f"Run {run.id} revision {run.manifest['revision']} {run.manifest['verdict']} -> {output}"
     )
+
+
+verify.add_command(demo_distribution)

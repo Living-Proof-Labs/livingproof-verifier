@@ -17,7 +17,12 @@ def test_verify_help_exposes_run_update_evaluator_and_grade_revision():
     result = runner.invoke(verify, ["--help"])
     assert result.exit_code == 0
     assert "run" in result.output
-    assert list(verify.commands) == ["run", "update-evaluator", "grade-revision"]
+    assert list(verify.commands) == [
+        "run",
+        "update-evaluator",
+        "grade-revision",
+        "demo-distribution",
+    ]
 
 
 def test_verify_run_help():

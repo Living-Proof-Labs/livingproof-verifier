@@ -6,6 +6,11 @@ on:
   merge_group:
     types: [checks_requested]
   workflow_call:
+    inputs:
+      pre-release:
+        description: Test the candidate verifier because this verification precedes a release.
+        type: boolean
+        default: false
   workflow_dispatch:
 permissions:
   contents: read
@@ -1329,20 +1334,51 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
       - name: Set up uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Select the verifier distribution
+        id: distribution
+        env:
+          CANDIDATE_VERSION: ${{ needs.package-candidate.outputs.version }}
+          DEMO_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          DEMO_PRE_RELEASE: ${{ inputs.pre-release && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          uv sync --locked --no-python-downloads
+          uv run --locked --no-sync --no-python-downloads livingproof-verifier demo-distribution select \
+            --repository . --candidate-version "$CANDIDATE_VERSION"
       - name: Download candidate distribution
+        if: steps.distribution.outputs.source == 'candidate'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/candidate-dist
+      - name: Download released verifier from PyPI
+        if: steps.distribution.outputs.source == 'released'
+        env:
+          DEMO_VERSION: ${{ steps.distribution.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/candidate-dist"
+          python3 -m pip download --no-deps --only-binary=:all: \
+            --index-url https://pypi.org/simple \
+            --retries 5 --dest "${RUNNER_TEMP}/candidate-dist" \
+            "livingproof-verifier==${DEMO_VERSION}"
+      - name: Check the downloaded verifier version
+        env:
+          DEMO_VERSION: ${{ steps.distribution.outputs.version }}
+        run: >-
+          uv run --locked --no-sync --no-python-downloads livingproof-verifier demo-distribution check
+          --version "$DEMO_VERSION" --distribution-dir "$RUNNER_TEMP/candidate-dist"
       - name: Load pinned Living Proof runtime image
         id: load
         uses: Living-Proof-Labs/livingproof/.github/actions/system-test@f9f231176e0192ceae84a94660b71d45d432cbbb # v17.9.31
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.3@sha256:cae9d26bf9205b892cfc9aaad76d93997c9c0a1ad163c6a9ebe2e66e010a28ad
-      - name: Install candidate verifier and scenario evaluator in image
+      - name: Install selected verifier and scenario evaluator in image
         id: prep
         env:
           BASE_IMAGE: ${{ steps.load.outputs.image }}
@@ -1414,6 +1450,12 @@ jobs:
               echo "outbound connection failed: network disabled"
               PYTHONDONTWRITEBYTECODE=1 /opt/livingproof/bin/python catalog_offline_demo.py run --work .
             '
+      - name: Check recorded verifier version
+        env:
+          DEMO_VERSION: ${{ steps.distribution.outputs.version }}
+        run: >-
+          uv run --locked --no-sync --no-python-downloads livingproof-verifier demo-distribution check
+          --version "$DEMO_VERSION" --output "$RUNNER_TEMP/catalog-offline-preview/out"
       - name: Upload offline run results
         id: upload-results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
