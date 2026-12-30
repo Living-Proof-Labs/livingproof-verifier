@@ -1433,12 +1433,16 @@ jobs:
       - name: Run both scenarios with G1 in MuJoCo and the network disabled
         env:
           IMAGE: ${{ steps.prep.outputs.image }}
+          WORKFLOW_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          WORKFLOW_CI_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           work="${RUNNER_TEMP}/catalog-offline-preview"
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -v "${RUNNER_TEMP}:${RUNNER_TEMP}" \
             -w "$work" \
+            -e "LIVINGPROOF_VERIFIER_COMMIT=${WORKFLOW_COMMIT}" \
+            -e "LIVINGPROOF_VERIFIER_CI_RUN_URL=${WORKFLOW_CI_RUN_URL}" \
             --entrypoint /bin/bash \
             "$IMAGE" \
             -euo pipefail -c '
@@ -1448,7 +1452,9 @@ jobs:
                 exit 1
               fi
               echo "outbound connection failed: network disabled"
-              PYTHONDONTWRITEBYTECODE=1 /opt/livingproof/bin/python catalog_offline_demo.py run --work .
+              PYTHONDONTWRITEBYTECODE=1 /opt/livingproof/bin/python catalog_offline_demo.py run --work . \
+                --commit "$LIVINGPROOF_VERIFIER_COMMIT" \
+                --ci-run-url "$LIVINGPROOF_VERIFIER_CI_RUN_URL"
             '
       - name: Check recorded verifier version
         env:
