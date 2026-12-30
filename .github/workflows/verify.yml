@@ -1477,6 +1477,9 @@ jobs:
           artifact-name: catalog-offline-report
           output: ${{ runner.temp }}/catalog-offline-report
           image: ghcr.io/living-proof-labs/livingproof:17.9.31@sha256:90a9205cf9ea87b10c3b130a1e66af0e8ca93791c2c07ca31d6cc7fe8e9aaf92
+          # Skip print/index.json requests without printable pages (livingproof-verifier#188).
+          # Remove once the pinned livingproof image bundles livingproof-reporter >= 5.16.13.
+          reporter-version: '5.16.13'
 
   verification-gate:
     name: Repository verification gate
