@@ -129,7 +129,7 @@ jobs:
           ref: ${{ needs.release.outputs.git-tag }}
           persist-credentials: false
       - id: build
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@37c3ee136592e4c90a84a5059c25f2008efd2008 # v2.9.7
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@36dd25ae1ed1e57febd5d06eb1d7dedfc2239dd4 # v2.10.0
         with:
           mode: release
           version: ${{ needs.release.outputs.version }}
@@ -213,7 +213,7 @@ jobs:
           tar -xf "${{ steps.pages-id-first.outcome == 'success' && steps.pages-id-first.outputs.download-path || steps.pages-id-retry.outputs.download-path }}/${{ needs.build-manual.outputs.artifact-name }}/artifact.tar" -C "${{ runner.temp }}/release-manual"
           test -f "${{ runner.temp }}/release-manual/index.html"
       - name: Assemble open PR previews
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@37c3ee136592e4c90a84a5059c25f2008efd2008 # v2.9.7
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@36dd25ae1ed1e57febd5d06eb1d7dedfc2239dd4 # v2.10.0
         with:
           main-dir: ${{ runner.temp }}/release-manual
           preview-workflow: verify.yml
@@ -265,6 +265,6 @@ jobs:
       - name: Deploy manual
         if: steps.freshness.outputs.current == 'true'
         id: deployment
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@37c3ee136592e4c90a84a5059c25f2008efd2008 # v2.9.7
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@36dd25ae1ed1e57febd5d06eb1d7dedfc2239dd4 # v2.10.0
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
