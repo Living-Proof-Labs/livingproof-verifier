@@ -1317,113 +1317,109 @@ jobs:
     needs: [package-candidate]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Set up uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Download candidate distribution
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
-          path: candidate-dist
-      - name: Install candidate verifier
-        run: |
-          uv venv --python 3.12 .venv-catalog
-          wheel=(candidate-dist/livingproof_verifier-*.whl)
-          test -f "${wheel[0]}"
-          uv pip install --python .venv-catalog/bin/python "${wheel[0]}" ./tests/fixtures/evaluator
-          .venv-catalog/bin/python -c "from importlib.metadata import version; print('livingproof-verifier', version('livingproof-verifier'))"
-      - name: Write delivered catalog configs
-        run: |
-          .venv-catalog/bin/python - <<'PY'
-          import json
-          import shutil
-          from pathlib import Path
-
-          root = Path("/opt/customer-catalog")
-          # The runner user may not write /opt; fall back to a fixed absolute path under the workspace parent.
-          try:
-              root.mkdir(parents=True, exist_ok=True)
-          except PermissionError:
-              root = Path("/tmp/customer-catalog")
-              root.mkdir(parents=True, exist_ok=True)
-          shutil.copytree("fixtures/catalog-demo/scenarios", root / "scenarios", dirs_exist_ok=True)
-          shutil.copytree("fixtures/catalog-demo/worlds", root / "worlds", dirs_exist_ok=True)
-          work = Path("catalog-demo-work")
-          work.mkdir(exist_ok=True)
-          for name in ("robot-profile.json", "configuration-profile.json"):
-              shutil.copy(Path("tests/fixtures/scenario") / name, work / name)
-          shutil.copy("fixtures/local/evaluator.json", work / "evaluator.json")
-          catalog = {"scenarios": [str(root / "scenarios")], "worlds": [str(root / "worlds")]}
-          profiles = {
-              "robot_profile": "robot-profile.json",
-              "configuration_profile": "configuration-profile.json",
-          }
-          private = {
-              "format": "livingproof-verifier-config/2.0.0",
-              "catalog": catalog,
-              "trial": {
-                  "name": "offline-private-customer-doorway-80cm-fixture-evaluator",
-                  "scenario": "customer-doorway-80cm@0.1.0",
-                  "world": {"id": "customer-doorway-80cm", "version": "0.1.0"},
-                  **profiles,
-              },
-              "evaluators": [{"descriptor": "evaluator.json"}],
-          }
-          builtin = {
-              "format": "livingproof-verifier-config/2.0.0",
-              "catalog": catalog,
-              "trial": {
-                  "name": "offline-builtin-walk-hallway-fixture-evaluator",
-                  "scenario": "walk-hallway@0.2.0",
-                  "world": {"id": "hallway-open", "version": "0.2.0"},
-                  **profiles,
-              },
-              "evaluators": [{"descriptor": "evaluator.json"}],
-          }
-          (work / "private-config.json").write_text(json.dumps(private, indent=2) + "\n")
-          (work / "builtin-config.json").write_text(json.dumps(builtin, indent=2) + "\n")
-          print("catalog root", root)
-          PY
-      - name: Run both configurations with the network disabled
+          path: ${{ runner.temp }}/candidate-dist
+      - name: Load pinned Living Proof runtime image
+        id: load
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@f9f231176e0192ceae84a94660b71d45d432cbbb # v17.9.31
+        with:
+          step: load-image
+          image-ref: ghcr.io/living-proof-labs/livingproof:17.3.3@sha256:cae9d26bf9205b892cfc9aaad76d93997c9c0a1ad163c6a9ebe2e66e010a28ad
+      - name: Install candidate verifier and scenario evaluator in image
+        id: prep
+        env:
+          BASE_IMAGE: ${{ steps.load.outputs.image }}
+          SCENARIO_EVALUATOR_VERSION: 2.8.4
+          TARGET_IMAGE: verifier-catalog-offline:${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          sudo PYTHONDONTWRITEBYTECODE=1 unshare -n bash -c '
-            set -euo pipefail
-            echo "network interfaces in the namespace:"
-            ls /sys/class/net
-            if ip route | grep -q default; then echo "default route present" >&2; exit 1; fi
-            if python3 -c "import socket; socket.create_connection((\"1.1.1.1\", 443), 3)"; then
-              echo "network reachable" >&2
-              exit 1
-            else
+          cid="scenario-recorded-copies-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker rm -f "$cid" >/dev/null 2>&1 || true
+          docker create --name "$cid" --user 0:0 \
+            -e "SCENARIO_EVALUATOR_VERSION=${SCENARIO_EVALUATOR_VERSION}" \
+            --entrypoint /bin/bash \
+            "$BASE_IMAGE" \
+            -euo pipefail -c '
+              /tmp/uv pip install --offline --no-cache --python /opt/livingproof/bin/python \
+                --no-deps --force-reinstall \
+                /tmp/candidate/livingproof_verifier-*.whl
+              # livingproof-sim-mujoco 9.6.0 builds any valid livingproof-world/0.4 spec, such as
+              # the delivered customer doorway world, without a per-version realization file.
+              /tmp/uv pip install --no-cache --python /opt/livingproof/bin/python \
+                "livingproof-sim-mujoco==9.6.0" \
+                "livingproof-evaluator-scenario==${SCENARIO_EVALUATOR_VERSION}"
+              # The candidate evaluator imports livingproof_worlds.geometry, which the 2.2.7 in the image lacks.
+              /tmp/uv pip install --no-cache --python /opt/livingproof/bin/python \
+                "livingproof-worlds>=2.3.0"
+              # Verifier 20.21.0 records live.json under the live-record role, added in results 4.10.0.
+              /tmp/uv pip install --no-cache --python /opt/livingproof/bin/python \
+                "livingproof-results>=4.10.0" "livingproof-robot>=4.1.1"
+              chmod -R a+rX /opt/livingproof
+              rm -rf /tmp/uv /tmp/candidate
+            '
+          docker cp "$(command -v uv)" "$cid:/tmp/uv"
+          docker cp "${RUNNER_TEMP}/candidate-dist" "$cid:/tmp/candidate"
+          docker start -a "$cid"
+          docker commit \
+            --change 'ENTRYPOINT ["livingproof"]' \
+            --change 'CMD ["--help"]' \
+            "$cid" "$TARGET_IMAGE" >/dev/null
+          docker rm -f "$cid" >/dev/null
+          echo "image=${TARGET_IMAGE}" >> "$GITHUB_OUTPUT"
+      - name: Write delivered catalog configs
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/catalog-offline-preview"
+          rm -rf "$work"
+          mkdir -p "$work"
+          python3 tools/catalog_offline_demo.py prepare \
+            --repository . --work "$work" --catalog "${RUNNER_TEMP}/customer-catalog" \
+            --evaluator-version 2.8.4
+          cp tools/catalog_offline_demo.py "$work/"
+          chmod -R a+rwX "$work" "${RUNNER_TEMP}/customer-catalog"
+      - name: Run both scenarios with G1 in MuJoCo and the network disabled
+        env:
+          IMAGE: ${{ steps.prep.outputs.image }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/catalog-offline-preview"
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "${RUNNER_TEMP}:${RUNNER_TEMP}" \
+            -w "$work" \
+            --entrypoint /bin/bash \
+            "$IMAGE" \
+            -euo pipefail -c '
+              ls /sys/class/net
+              if /opt/livingproof/bin/python -c "import socket; socket.create_connection((\"1.1.1.1\", 443), 3)"; then
+                echo "network reachable" >&2
+                exit 1
+              fi
               echo "outbound connection failed: network disabled"
-            fi
-            cd catalog-demo-work
-            ../.venv-catalog/bin/livingproof-verifier run --config private-config.json --output out --robot mock --sim mock
-            ../.venv-catalog/bin/livingproof-verifier run --config builtin-config.json --output out --robot mock --sim mock
-            chown -R "$(stat -c %u:%g ..)" out
-          '
-          python3 - <<'PY'
-          import hashlib, json
-          from pathlib import Path
-          runs = sorted(Path("catalog-demo-work/out").rglob("run.json"))
-          assert runs, "no runs"
-          for run in runs:
-              doc = json.loads(run.read_text())
-              print(run, doc.get("verdict"), doc.get("scenario"), doc.get("world"))
-          PY
+              PYTHONDONTWRITEBYTECODE=1 /opt/livingproof/bin/python catalog_offline_demo.py run --work .
+            '
       - name: Upload offline run results
         id: upload-results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: catalog-offline-results
-          path: catalog-demo-work/out
+          path: ${{ runner.temp }}/catalog-offline-preview/out
           if-no-files-found: error
           retention-days: 14
       - name: Render the offline preview report
@@ -1432,7 +1428,7 @@ jobs:
           target: ${{ github.repository }}#${{ steps.upload-results.outputs.artifact-id }}
           artifact-name: catalog-offline-report
           output: ${{ runner.temp }}/catalog-offline-report
-          image: ghcr.io/living-proof-labs/livingproof:17.3.1
+          image: ghcr.io/living-proof-labs/livingproof:17.9.31@sha256:90a9205cf9ea87b10c3b130a1e66af0e8ca93791c2c07ca31d6cc7fe8e9aaf92
 
   verification-gate:
     name: Repository verification gate
