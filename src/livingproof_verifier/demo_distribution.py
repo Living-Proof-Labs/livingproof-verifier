@@ -9,6 +9,7 @@ demo, so it uses the released verifier from PyPI.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -30,6 +31,7 @@ DEFAULT_INDEX_URL = "https://pypi.org/simple"
 DEFAULT_WAIT_SECONDS = 300.0
 DEFAULT_POLL_INTERVAL = 15.0
 RETRYABLE_HTTP_STATUS = frozenset({404, 408, 429, 500, 502, 503, 504})
+ALLOWED_URL_SCHEMES = frozenset({"http", "https"})
 SIMPLE_ACCEPT = (
     "application/vnd.pypi.simple.v1+json, "
     "application/vnd.pypi.simple.v1+html;q=0.9, "
@@ -50,6 +52,13 @@ def wheel_filename(version: str) -> str:
             f"Invalid verifier version {version!r}. Pass a released version such as 20.22.1."
         )
     return f"livingproof_verifier-{version}-py3-none-any.whl"
+
+
+def _validate_http_url(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme.lower() not in ALLOWED_URL_SCHEMES or not parts.netloc:
+        raise ValueError(f"Expected an http or https URL, got {url!r}.")
+    return url
 
 
 class _SimpleLinkParser(HTMLParser):
@@ -83,7 +92,7 @@ def _split_url_and_sha256(raw_url: str, base_url: str) -> tuple[str, str | None]
     sha256: str | None = None
     for item in parts.fragment.split("&"):
         if item.startswith("sha256="):
-            sha256 = item.removeprefix("sha256=")
+            sha256 = item.removeprefix("sha256=") or None
             break
     clean = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
     return clean, sha256
@@ -95,7 +104,19 @@ def _find_wheel_in_index(
     text = body.decode("utf-8", errors="replace")
     if "json" in content_type.lower():
         payload = json.loads(text)
-        for entry in payload.get("files", []):
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"Expected a JSON object from {base_url}, got {type(payload).__name__}."
+            )
+        files = payload.get("files")
+        if files is None:
+            return None
+        if not isinstance(files, list):
+            raise ValueError(
+                f"Expected a list for 'files' in JSON response from {base_url}, "
+                f"got {type(files).__name__}."
+            )
+        for entry in files:
             if isinstance(entry, dict) and entry.get("filename") == filename and entry.get("url"):
                 wheel_url, fragment_sha = _split_url_and_sha256(str(entry["url"]), base_url)
                 hashes = entry.get("hashes") if isinstance(entry.get("hashes"), dict) else {}
@@ -113,16 +134,37 @@ def _find_wheel_in_index(
     return None
 
 
+class _HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        _validate_http_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_URL_OPENER = urllib.request.build_opener(_HttpOnlyRedirectHandler())
+
+
 def _default_fetch_index(url: str) -> tuple[str, str, bytes]:
+    _validate_http_url(url)
     request = urllib.request.Request(url, headers={"Accept": SIMPLE_ACCEPT})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.geturl(), response.headers.get("Content-Type", ""), response.read()
+    try:
+        with _URL_OPENER.open(request, timeout=30) as response:
+            return response.geturl(), response.headers.get("Content-Type", ""), response.read()
+    except urllib.error.URLError:
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        raise urllib.error.URLError(exc) from exc
 
 
 def _default_fetch_wheel(url: str) -> bytes:
+    _validate_http_url(url)
     request = urllib.request.Request(url)
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read()
+    try:
+        with _URL_OPENER.open(request, timeout=60) as response:
+            return response.read()
+    except urllib.error.URLError:
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        raise urllib.error.URLError(exc) from exc
 
 
 def released_version(repository: Path) -> str:
@@ -189,7 +231,7 @@ def download_distribution(
     if poll_interval <= 0:
         raise ValueError(f"--poll-interval must be > 0, got {poll_interval}.")
     filename = wheel_filename(version)
-    project_url = f"{index_url.rstrip('/')}/{PACKAGE_NAME}/"
+    project_url = _validate_http_url(f"{index_url.rstrip('/')}/{PACKAGE_NAME}/")
     index_fetcher = fetch_index or _default_fetch_index
     wheel_fetcher = fetch_wheel or _default_fetch_wheel
 
@@ -202,34 +244,42 @@ def download_distribution(
     while True:
         attempt += 1
         last_reason = f"{filename} is not yet listed"
+        wheel_bytes: bytes | None = None
         try:
             final_url, content_type, index_body = index_fetcher(project_url)
             found = _find_wheel_in_index(index_body, content_type, final_url, filename)
             if found is not None:
                 wheel_url, expected_sha256 = found
-                wheel_bytes = wheel_fetcher(wheel_url)
+                _validate_http_url(wheel_url)
+                fetched_bytes = wheel_fetcher(wheel_url)
                 if expected_sha256 is not None:
-                    actual_sha256 = hashlib.sha256(wheel_bytes).hexdigest()
+                    actual_sha256 = hashlib.sha256(fetched_bytes).hexdigest()
                     if actual_sha256.lower() != expected_sha256.lower():
                         raise ValueError(
                             f"SHA-256 mismatch for {filename} from {wheel_url}: "
                             f"expected {expected_sha256}, got {actual_sha256}."
                         )
-                part.write_bytes(wheel_bytes)
-                part.replace(target)
-                return target
+                wheel_bytes = fetched_bytes
         except urllib.error.HTTPError as exc:
             if exc.code not in RETRYABLE_HTTP_STATUS:
                 raise ValueError(
-                    f"Failed to download {filename} from {project_url}: "
+                    f"Failed to download {filename} from {exc.url or project_url}: "
                     f"HTTP {exc.code} {exc.reason}."
                 ) from exc
             last_reason = f"HTTP {exc.code} {exc.reason}"
         except urllib.error.URLError as exc:
             last_reason = f"network error: {exc.reason}"
-        finally:
-            if part.exists():
-                part.unlink()
+        except (TimeoutError, ConnectionError, http.client.HTTPException) as exc:
+            last_reason = f"network error: {exc}"
+
+        if wheel_bytes is not None:
+            try:
+                part.write_bytes(wheel_bytes)
+                part.replace(target)
+                return target
+            finally:
+                if part.exists():
+                    part.unlink()
 
         remaining = deadline - monotonic()
         if remaining <= 0:

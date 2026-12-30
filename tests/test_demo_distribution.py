@@ -2,6 +2,7 @@
 """The published main demo installs the released verifier; other demos test the candidate (#180)."""
 
 import hashlib
+import http.client
 import json
 import subprocess
 import urllib.error
@@ -12,7 +13,11 @@ import pytest
 from click.testing import CliRunner
 
 from livingproof_verifier.cli import verify
-from livingproof_verifier.demo_distribution import download_distribution
+from livingproof_verifier.demo_distribution import (
+    _default_fetch_index,
+    _default_fetch_wheel,
+    download_distribution,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -400,6 +405,117 @@ def test_download_cli_surfaces_downloaded_wheel_and_timeout(
     )
     assert failed.exit_code == 1
     assert "Timed out waiting for release" in failed.output
+
+
+def test_download_retries_timeout_and_incomplete_read_errors(tmp_path: Path) -> None:
+    wheel_bytes = b"wheel-after-transient-read-errors"
+    wheel_sha = hashlib.sha256(wheel_bytes).hexdigest()
+    index_body = json.dumps(
+        {
+            "files": [
+                {
+                    "filename": "livingproof_verifier-20.22.1-py3-none-any.whl",
+                    "url": "https://files.example.test/livingproof_verifier-20.22.1-py3-none-any.whl",
+                    "hashes": {"sha256": wheel_sha},
+                }
+            ]
+        }
+    ).encode()
+
+    index_calls = [0]
+    wheel_calls = [0]
+    clock = [0.0]
+
+    def fetch_index(url: str) -> tuple[str, str, bytes]:
+        index_calls[0] += 1
+        if index_calls[0] == 1:
+            raise TimeoutError("timed out reading simple index")
+        return url, "application/vnd.pypi.simple.v1+json", index_body
+
+    def fetch_wheel(url: str) -> bytes:
+        wheel_calls[0] += 1
+        if wheel_calls[0] == 1:
+            raise http.client.IncompleteRead(b"partial", 10)
+        return wheel_bytes
+
+    def sleep(delay: float) -> None:
+        clock[0] += delay
+
+    downloaded = download_distribution(
+        "20.22.1",
+        tmp_path / "dist",
+        wait_seconds=30.0,
+        poll_interval=5.0,
+        fetch_index=fetch_index,
+        fetch_wheel=fetch_wheel,
+        monotonic=lambda: clock[0],
+        sleep=sleep,
+    )
+    assert index_calls[0] == 3
+    assert wheel_calls[0] == 2
+    assert downloaded.read_bytes() == wheel_bytes
+
+
+def test_default_fetchers_wrap_read_errors_and_reject_non_http_urls(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="Expected an http or https URL"):
+        download_distribution(
+            "20.22.1",
+            tmp_path / "dist",
+            index_url="file:///etc",
+            sleep=lambda _: pytest.fail("Should not sleep on invalid URL"),
+        )
+
+    bad_scheme_index = json.dumps(
+        {
+            "files": [
+                {
+                    "filename": "livingproof_verifier-20.22.1-py3-none-any.whl",
+                    "url": "file:///etc/passwd",
+                }
+            ]
+        }
+    ).encode()
+    with pytest.raises(ValueError, match="Expected an http or https URL"):
+        download_distribution(
+            "20.22.1",
+            tmp_path / "dist",
+            fetch_index=lambda url: (url, "application/vnd.pypi.simple.v1+json", bad_scheme_index),
+            sleep=lambda _: pytest.fail("Should not sleep on invalid wheel URL"),
+        )
+
+    def raise_incomplete(*args: object, **kwargs: object) -> object:
+        raise http.client.IncompleteRead(b"", 5)
+
+    monkeypatch.setattr("livingproof_verifier.demo_distribution._URL_OPENER.open", raise_incomplete)
+    with pytest.raises(urllib.error.URLError):
+        _default_fetch_index("https://pypi.org/simple/livingproof-verifier/")
+    with pytest.raises(urllib.error.URLError):
+        _default_fetch_wheel("https://files.example.test/wheel.whl")
+
+
+def test_download_normalizes_empty_sha256_fragment_and_rejects_malformed_json(
+    tmp_path: Path,
+) -> None:
+    html = (
+        b'<a href="https://files.example.test/livingproof_verifier-20.22.1-py3-none-any.whl#sha256=">'
+        b"livingproof_verifier-20.22.1-py3-none-any.whl</a>"
+    )
+    downloaded = download_distribution(
+        "20.22.1",
+        tmp_path / "dist",
+        fetch_index=lambda url: (url, "text/html", html),
+        fetch_wheel=lambda url: b"wheel-no-hash",
+    )
+    assert downloaded.read_bytes() == b"wheel-no-hash"
+
+    with pytest.raises(ValueError, match="Expected a JSON object"):
+        download_distribution(
+            "20.22.1",
+            tmp_path / "dist2",
+            fetch_index=lambda url: (url, "application/vnd.pypi.simple.v1+json", b"[]"),
+        )
 
 
 def test_workflow_downloads_selected_verifier_and_checks_before_publishing() -> None:
