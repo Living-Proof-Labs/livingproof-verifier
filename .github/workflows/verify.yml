@@ -1368,9 +1368,9 @@ jobs:
               "format": "livingproof-verifier-config/2.0.0",
               "catalog": catalog,
               "trial": {
-                  "name": "offline-private-accessible-doorway-ada",
-                  "scenario": "accessible-doorway-ada@0.1.0",
-                  "world": {"id": "customer-accessible-doorway", "version": "0.1.0"},
+                  "name": "offline-private-customer-doorway-80cm-fixture-evaluator",
+                  "scenario": "customer-doorway-80cm@0.1.0",
+                  "world": {"id": "customer-doorway-80cm", "version": "0.1.0"},
                   **profiles,
               },
               "evaluators": [{"descriptor": "evaluator.json"}],
@@ -1379,7 +1379,7 @@ jobs:
               "format": "livingproof-verifier-config/2.0.0",
               "catalog": catalog,
               "trial": {
-                  "name": "offline-builtin-walk-hallway",
+                  "name": "offline-builtin-walk-hallway-fixture-evaluator",
                   "scenario": "walk-hallway@0.2.0",
                   "world": {"id": "hallway-open", "version": "0.2.0"},
                   **profiles,

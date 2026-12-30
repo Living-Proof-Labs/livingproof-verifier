@@ -1,8 +1,8 @@
 {
-  "$comment": "Description for walk-hallway-doorway-80cm 0.1.0 on hallway-open 0.7.0. world-source.json identifies the pinned world draft. Text only; README.md stays normative.",
+  "$comment": "Description for the customer doorway scenario customer-doorway-80cm 0.1.0 on customer-doorway-80cm 0.1.0, adapted from walk-hallway-doorway-80cm 0.1.0. Text only.",
   "format": "livingproof-scenario-description/0.1",
   "scenario": {
-    "id": "walk-hallway-doorway-80cm",
+    "id": "customer-doorway-80cm",
     "revision": "0.1.0"
   },
   "mission": {
@@ -34,8 +34,8 @@
     "time_limit_explained": "49 s is four times the route time at the reference speed of 0.5 m/s, plus 5 s (4 × 5.5 m ÷ 0.5 m/s + 5 s), giving headroom for slowing down, stepping over or lining up with the doorway."
   },
   "world": {
-    "id": "hallway-open",
-    "content_version": "0.7.0",
+    "id": "customer-doorway-80cm",
+    "content_version": "0.1.0",
     "title": "Open straight hallway with 0.8 m doorway",
     "description": "One straight hallway 1.50 m wide between the side walls, 6.00 m long, with 2.50 m-high walls and open floor edges at entrance and exit, with a doorway of 0.80 m clear width formed by two jambs (role obstacle, 2.49 m tall, 0.15 m thick along the hallway).",
     "dimensions": {

@@ -1,12 +1,12 @@
 {
-  "$comment": "Machine-readable acceptance for walk-hallway-doorway-80cm 0.1.0 on hallway-open 0.7.0 (specs #222). The README Acceptance table states the same rules; the catalog tests keep them equal.",
+  "$comment": "Machine-readable acceptance for the customer doorway scenario customer-doorway-80cm 0.1.0 on customer-doorway-80cm 0.1.0, adapted from walk-hallway-doorway-80cm 0.1.0. The doorway clear width is 0.80 m.",
   "format": "livingproof-scenario-parameters/0.1",
   "scenario": {
-    "id": "accessible-doorway-ada",
+    "id": "customer-doorway-80cm",
     "revision": "0.1.0"
   },
   "world": {
-    "id": "customer-accessible-doorway",
+    "id": "customer-doorway-80cm",
     "content_version": "0.1.0"
   },
   "places": {

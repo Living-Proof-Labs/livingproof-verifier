@@ -280,3 +280,30 @@ def test_loading_uses_no_network_or_git(workspace, monkeypatch):
     assert json.loads((_run_dir(outcome) / "run.json").read_text())["scenario"]["id"] == (
         "accessible-doorway-ada"
     )
+
+
+def test_catalog_demo_fixture_records_its_own_scenario_and_world(workspace):
+    """The offline demo fixture is recorded under the ids its own files declare."""
+    demo = Path(__file__).resolve().parents[1] / "fixtures" / "catalog-demo"
+    delivered = workspace["root"] / "delivered"
+    shutil.copytree(demo, delivered)
+    scenarios = delivered / "scenarios"
+    worlds = delivered / "worlds"
+    outcome = _run(
+        workspace,
+        "customer-doorway-80cm@0.1.0",
+        {"scenarios": [str(scenarios)], "worlds": [str(worlds)]},
+        world={"id": "customer-doorway-80cm", "version": "0.1.0"},
+    )
+    run_dir = _run_dir(outcome)
+    spec = json.loads((run_dir / "scenario" / "parameters.json").read_text(encoding="utf-8"))
+    description = json.loads(
+        (run_dir / "scenario" / "description.json").read_text(encoding="utf-8")
+    )
+    world = json.loads((run_dir / "world" / "world.json").read_text(encoding="utf-8"))
+    assert spec["scenario"]["id"] == "customer-doorway-80cm"
+    assert description["scenario"]["id"] == spec["scenario"]["id"]
+    assert description["scenario"]["revision"] == spec["scenario"]["revision"]
+    assert description["world"]["id"] == world["id"] == spec["world"]["id"]
+    assert description["world"]["content_version"] == world["content_version"]
+    assert spec["parameters"]["doorway_clear_width"]["value"] == 0.8
