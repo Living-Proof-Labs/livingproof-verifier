@@ -1,0 +1,36 @@
+{
+  "format": "livingproof-hallway-evidence/2.0.0",
+  "id": "offline-builtin-walk-hallway",
+  "scenario": "walk-hallway@0.2.0",
+  "parameters": {
+    "command_speed": 0.5,
+    "wall_clearance": 0.05,
+    "route_length": 5.5,
+    "clear_width": 1.5,
+    "robot_width": 0.52,
+    "robot_class": "humanoid",
+    "fall_base_height": 0.5,
+    "time_limit": 27.0,
+    "lateral_limit": 0.49,
+    "exit_segment": 0.75,
+    "fall_height": 0.5,
+    "fits_width": true
+  },
+  "world": {
+    "id": "hallway-open",
+    "version": "0.2.0",
+    "sha256": "fe8c81dc891c91f5793529eccd4604e18dc3fdd817293416287e133bb8a7db61"
+  },
+  "scenario_spec": {
+    "sha256": "8df74d25bc723a54dba7931c14e011649d01c403b975a3b70c2e5c43b9dc1d10"
+  },
+  "host_health": {
+    "path": "observation/host-health.json"
+  },
+  "trial": {
+    "name": "offline-builtin-walk-hallway",
+    "path": "trials/offline-builtin-walk-hallway/trial.json",
+    "sha256": "c3e20e0de444f641bda3bcf314ba4b50462799f3c7600482b990cd15fa968067",
+    "outcome": "PASS"
+  }
+}

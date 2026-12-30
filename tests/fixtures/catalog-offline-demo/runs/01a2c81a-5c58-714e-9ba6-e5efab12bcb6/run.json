@@ -1,0 +1,238 @@
+{
+  "format": "livingproof-run-result/2.0.0",
+  "id": "01a2c81a-5c58-714e-9ba6-e5efab12bcb6",
+  "trial": {
+    "name": "offline-private-customer-doorway-80cm"
+  },
+  "scenario": {
+    "id": "customer-doorway-80cm",
+    "version": "0.1.0",
+    "sha256": "c2458a2dd14eea33843a20c630fbfbe86c6383140a293115c7c4f23ac8ab6efb"
+  },
+  "world": {
+    "id": "customer-doorway-80cm",
+    "version": "0.1.0",
+    "sha256": "7123de323f7f2540b50cd1c60341743aa71e375fb611d206c9abc71d82baaf07"
+  },
+  "verdict": "PASS",
+  "started_at": "2026-12-30T17:58:20Z",
+  "provenance": {
+    "verifier_version": "20.20.3",
+    "config_ref": "private-config.json",
+    "config_sha256": "edb1c61c1ea39e3edcf02d6ef063f2575240c5190908716e3b7eee792c52ab1f",
+    "commit": null,
+    "completed_at": "2026-12-30T17:58:23Z",
+    "ci_run_url": null,
+    "robot": {
+      "name": "g1",
+      "entry_point": "lpl_g1.robot:make_robot",
+      "distribution": "livingproof-unitree-g1",
+      "version": "5.6.13"
+    },
+    "simulator": {
+      "name": "mujoco",
+      "distribution": "livingproof-sim-mujoco",
+      "version": "9.6.0",
+      "entry_point": "livingproof_sim_mujoco.simulator:MujocoSimulator"
+    },
+    "packages": [
+      {
+        "distribution": "livingproof-common",
+        "version": "1.2.43",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-evaluator-scenario",
+        "version": "2.8.4",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-health",
+        "version": "1.8.8",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-results",
+        "version": "4.10.18",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-robot",
+        "version": "4.1.13",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-scenario-parameters",
+        "version": "5.6.13",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-sim",
+        "version": "5.1.36",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-sim-mujoco",
+        "version": "9.6.0",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-unitree-g1",
+        "version": "5.6.13",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-verifier",
+        "version": "20.20.3",
+        "source": "installed"
+      },
+      {
+        "distribution": "livingproof-worlds",
+        "version": "2.5.12",
+        "source": "installed"
+      }
+    ]
+  },
+  "evaluators": [
+    {
+      "id": "livingproof-scenario",
+      "title": "Scenario",
+      "version": "2.8.4",
+      "grading": "robot",
+      "verdict": "PASS",
+      "result_format": "livingproof-evaluator-result/1.1.0"
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "evidence-manifest/manifest.json",
+      "sha256": "dad5db714eb5588cf020a74be2949eac55e083bd88de6b670665ad5d3ccccb74",
+      "media_type": "application/json",
+      "size_bytes": 1092,
+      "title": "Evidence manifest",
+      "description": "The manifest the evaluators were given, as JSON: the trial, and the scenario and world it resolved. Deprecated: run.json carries the same facts.",
+      "role": "evidence-manifest",
+      "producer": "verifier"
+    },
+    {
+      "path": "evidence-manifest/trials/offline-private-customer-doorway-80cm/trial.json",
+      "sha256": "97d32c75e356d30cea08e48b76683b17ac8fee80e0296edea509f226bd3a1684",
+      "media_type": "application/json",
+      "size_bytes": 2869346,
+      "title": "Simulator trial record",
+      "description": "The simulator's observations for the trial, as JSON, which the evidence manifest points to.",
+      "role": "file",
+      "producer": "verifier"
+    },
+    {
+      "path": "scenario/parameters.json",
+      "sha256": "c2458a2dd14eea33843a20c630fbfbe86c6383140a293115c7c4f23ac8ab6efb",
+      "media_type": "application/json",
+      "size_bytes": 5526,
+      "title": "Scenario spec",
+      "description": "The scenario spec the run resolved, as JSON, copied byte for byte from the installed scenario catalog.",
+      "role": "x-scenario-spec",
+      "producer": "verifier"
+    },
+    {
+      "path": "scenario/description.json",
+      "sha256": "d3405d60ea0e9f389fa968214e75748a5008ed61c66e35dec14a469805a06328",
+      "media_type": "application/json",
+      "size_bytes": 4999,
+      "title": "Scenario description",
+      "description": "The human-readable mission and world description for the scenario, as JSON, copied byte for byte from the installed scenario catalog.",
+      "role": "x-scenario-description",
+      "producer": "verifier"
+    },
+    {
+      "path": "world/world.json",
+      "sha256": "7123de323f7f2540b50cd1c60341743aa71e375fb611d206c9abc71d82baaf07",
+      "media_type": "application/json",
+      "size_bytes": 4650,
+      "title": "World document",
+      "description": "The world document the trial read, as JSON, copied byte for byte.",
+      "role": "x-world",
+      "producer": "verifier"
+    },
+    {
+      "path": "observation/observations.mcap",
+      "sha256": "467b5dca17f9246e86bff3703fff079a342901c22b8034798cb5157518212727",
+      "media_type": "application/x-mcap",
+      "size_bytes": 198741,
+      "title": "Robot observations",
+      "description": "Robot observations recorded during the trial, as an MCAP file readable with the mcap Python package.",
+      "role": "observation",
+      "producer": "verifier"
+    },
+    {
+      "path": "observation/sim-observations.mcap",
+      "sha256": "ac6a5cc9606e90970e940074c811b4daaa7248ef461f8dee2ce5497fc35cda32",
+      "media_type": "application/x-mcap",
+      "size_bytes": 490407,
+      "title": "Simulator observations",
+      "description": "Simulator observations recorded during the trial, one message each, as an MCAP file readable with the mcap Python package.",
+      "role": "observation",
+      "producer": "verifier"
+    },
+    {
+      "path": "observation/host-health.json",
+      "sha256": "4fa2e816583feb6e23f036c4d357356fca95bbfe04ea773278908d2a5dcbd040",
+      "media_type": "application/json",
+      "size_bytes": 1528,
+      "title": "Host health",
+      "description": "Host/runtime vitals (CPU, memory and disk) sampled at the start, every 0.5 s during the trial, and at the end, as livingproof-host-health/1 JSON. Advisory only: it never changes a verdict.",
+      "role": "file",
+      "producer": "verifier"
+    },
+    {
+      "path": "boundary-check.json",
+      "sha256": "5aa65caca81186bd4f9d2fcb4a827ca8991e03976868f8c21133d0db79943e9e",
+      "media_type": "application/json",
+      "size_bytes": 44,
+      "title": "Boundary check",
+      "description": "How the world boundary check applied to the trial, as JSON: its status and the reason.",
+      "role": "x-boundary-check",
+      "producer": "verifier"
+    },
+    {
+      "path": "evaluators/livingproof-scenario/offline-private-customer-doorway-80cm.json",
+      "sha256": "5f1e293b3ce694d997a0868c2c95e69ed74ee4d01f1621630ac67e448c9d87e1",
+      "media_type": "application/json",
+      "size_bytes": 4453,
+      "title": "Evaluator result",
+      "description": "The result of evaluator 'livingproof-scenario', as JSON: its verdict and the checks behind it.",
+      "role": "evaluator-result",
+      "producer": "livingproof-scenario"
+    },
+    {
+      "path": "evaluators/livingproof-scenario/output/path-map.svg",
+      "sha256": "1401a0d296f7bb2b2984fb8af21445a893e5253369e493a8861a6ddc9e0d3636",
+      "media_type": "image/svg+xml",
+      "size_bytes": 10706,
+      "title": "Path over the open hallway with a doorway of 0.80 m clear width formed by two full-height jambs",
+      "description": "Top-down path from (-2.50, 0.00) m to (3.01, -0.03) m over 9.46 s; Crossed exit (9.46 s). All 5 scenario checks passed.",
+      "role": "evaluator-output",
+      "producer": "livingproof-scenario"
+    },
+    {
+      "path": "evaluators/livingproof-scenario/thresholds/thresholds.json",
+      "sha256": "5b16b4e63450a496040f91ad98f813a9614270c0c7b4e976b50a740eac795cff",
+      "media_type": "application/json",
+      "size_bytes": 181,
+      "title": "Thresholds",
+      "description": "The limits evaluator 'livingproof-scenario' graded the trial against, as JSON.",
+      "role": "thresholds",
+      "producer": "livingproof-scenario"
+    },
+    {
+      "path": "live.json",
+      "sha256": "a8aacc8277555c5da3262e1eaa0a60d7f8b21e67178bb9cc288f24461ed2f23e",
+      "media_type": "application/json",
+      "size_bytes": 47054,
+      "title": "Live evaluator record",
+      "description": "What each live evaluator saw, reported, and settled during the trial, and its live-vs-replay comparison, as JSON.",
+      "role": "live-record",
+      "producer": "verifier"
+    }
+  ]
+}

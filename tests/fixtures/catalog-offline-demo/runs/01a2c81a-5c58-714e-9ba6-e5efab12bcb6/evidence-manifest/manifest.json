@@ -1,0 +1,37 @@
+{
+  "format": "livingproof-hallway-evidence/2.0.0",
+  "id": "offline-private-customer-doorway-80cm",
+  "scenario": "customer-doorway-80cm@0.1.0",
+  "parameters": {
+    "command_speed": 0.5,
+    "wall_clearance": 0.05,
+    "doorway_clear_width": 0.8,
+    "route_length": 5.5,
+    "clear_width": 1.5,
+    "robot_width": 0.52,
+    "robot_class": "humanoid",
+    "fall_base_height": 0.5,
+    "time_limit": 49.0,
+    "lateral_limit": 0.49,
+    "exit_segment": 0.75,
+    "fall_height": 0.5,
+    "fits_width": true
+  },
+  "world": {
+    "id": "customer-doorway-80cm",
+    "version": "0.1.0",
+    "sha256": "7123de323f7f2540b50cd1c60341743aa71e375fb611d206c9abc71d82baaf07"
+  },
+  "scenario_spec": {
+    "sha256": "c2458a2dd14eea33843a20c630fbfbe86c6383140a293115c7c4f23ac8ab6efb"
+  },
+  "host_health": {
+    "path": "observation/host-health.json"
+  },
+  "trial": {
+    "name": "offline-private-customer-doorway-80cm",
+    "path": "trials/offline-private-customer-doorway-80cm/trial.json",
+    "sha256": "c209460740f50c0e1105064cb7309ecae000565485b106c93f1f8cdfbe94f28a",
+    "outcome": "PASS"
+  }
+}
