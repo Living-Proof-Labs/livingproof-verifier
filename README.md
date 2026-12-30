@@ -71,7 +71,7 @@ Extra entries add to the built-in catalog, so one configuration can run built-in
 
 A relative path, a missing path, or an invalid file is exit `1` with a message naming the `catalog` entry, and no run folder is written. The run records the exact scenario and world bytes it resolved, with their SHA-256, whichever catalog they came from. Loading reads only local files: no repository checkout and no network.
 
-`livingproof-worlds` is an optional dependency (extra `catalog`). When it is not installed, worlds from `trial.world.document` or from `catalog.worlds` still load. `livingproof-scenario-parameters` stays required because it provides the shared resolver that turns a scenario spec into limits.
+Customer scenario and world files are plain files and need no Python package of their own. If `livingproof-worlds` is not installed, worlds from `trial.world.document` or from `catalog.worlds` still load. `livingproof-scenario-parameters` stays required because it provides the shared resolver that turns a scenario spec into limits.
 
 ## Run the mock system test
 
