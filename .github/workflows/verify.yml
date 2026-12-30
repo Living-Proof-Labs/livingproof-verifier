@@ -283,7 +283,7 @@ jobs:
           Path("mismatch-config.json").write_text(
               json.dumps(mismatch, indent=2) + "\n", encoding="utf-8"
           )
-          PY
+          PYTHON
       - name: Run verify-action on minimal mock config
         id: verify
         uses: Living-Proof-Labs/verify-action@80ac831721c681141a7945124279a0f14a41d5ad # v2.0.24
@@ -333,7 +333,7 @@ jobs:
           assert mismatch.returncode == 1, mismatch.stdout + mismatch.stderr
           assert "not 0.0.0" in mismatch.stderr
           assert not Path("mismatch-results").exists()
-          PY
+          PYTHON
   system-test-g1-profiles:
     name: system-test (verify-action G1 walk-hallway with packaged profiles)
     needs: [package-candidate]

@@ -221,5 +221,13 @@
       "fail_when": "less-than-limit",
       "limit": "fall_height"
     }
-  ]
+  ],
+  "command": {
+    "mode": "constant",
+    "forward": {
+      "parameter": "command_speed"
+    },
+    "sideways": 0,
+    "turn_rate": 0
+  }
 }
