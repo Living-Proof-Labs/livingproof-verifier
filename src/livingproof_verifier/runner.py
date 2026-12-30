@@ -2848,6 +2848,12 @@ def _manifest_with_scenario(
     recorded["scenario"] = fields["scenario"]
     recorded["parameters"] = fields["parameters"]
     recorded["world"] = fields["world"]
+    # The sha256 of the scenario spec copy recorded in the run (scenario/parameters.json), so an
+    # evaluator grading while the run is written, before run.json exists, can check that copy
+    # (livingproof-evaluator-scenario#276).
+    recorded["scenario_spec"] = {
+        "sha256": hashlib.sha256(scenario.spec or spec_bytes(fields["scenario"])).hexdigest()
+    }
     return recorded
 
 
@@ -3114,6 +3120,46 @@ def _check(schema: str, record: dict[str, Any]) -> None:
         check_record(schema, record)
     except RecordSchemaError as exc:
         raise VerificationExecutionError(f"Cannot record {exc.schema}: {exc}") from exc
+
+
+def _stage_recorded_inputs(
+    scratch: Path,
+    resolved_scenario: ResolvedScenario | None,
+    world_source: Path | None,
+    world_sha256: str | None,
+    world_bytes: bytes | None,
+) -> dict[str, dict[str, str]] | None:
+    """Write the scenario spec and world copies for live evaluators, before the trial runs.
+
+    The files are the bytes the run records later as scenario/parameters.json and
+    world/world.json, and each is returned with its absolute path and sha256. None when the
+    trial has no scenario.
+    """
+    if resolved_scenario is None:
+        return None
+    scenario_ref = resolved_scenario.record()["scenario"]
+    staged = scratch / "recorded-inputs"
+    spec = staged / "scenario" / SCENARIO_SPEC_FILE
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    spec.write_bytes(resolved_scenario.spec or spec_bytes(scenario_ref))
+    inputs: dict[str, dict[str, str]] = {
+        "scenario": {"path": str(spec), "sha256": _sha256_file(spec)}
+    }
+    if world_source is not None or world_bytes is not None:
+        world = staged / "world" / WORLD_FILE
+        world.parent.mkdir(parents=True, exist_ok=True)
+        if world_source is not None:
+            shutil.copyfile(world_source, world)
+        else:
+            assert world_bytes is not None
+            world.write_bytes(world_bytes)
+        if _sha256_file(world) != world_sha256:
+            label = world_source if world_source is not None else "installed world"
+            raise VerificationExecutionError(
+                f"World document {label} changed while the run was starting."
+            )
+        inputs["world"] = {"path": str(world), "sha256": _sha256_file(world)}
+    return inputs
 
 
 def _record_scenario_inputs(
@@ -4015,6 +4061,16 @@ def run_verification(
         live_finished: dict[str, LiveFinishedEvaluator] = {}
         live_entries: list[dict[str, Any]] = []
         if loop is not None:
+            # Live evaluators start before the run folder is written, so the scenario and world
+            # copies are written now, to the same bytes the run records later, and named in begin
+            # (livingproof-evaluator-scenario#276).
+            recorded_inputs = _stage_recorded_inputs(
+                scratch,
+                resolved_scenario,
+                world_source,
+                world_sha256,
+                world_bytes,
+            )
             begin_payload = {
                 "trial": {
                     "name": trial_name,
@@ -4030,6 +4086,7 @@ def run_verification(
                 "thresholds": optional_paths["thresholds"],
                 "robot": robot_name,
                 "simulator": sim_name,
+                "recorded_inputs": recorded_inputs,
             }
             live_session = start_live_session(
                 specs=specs,
