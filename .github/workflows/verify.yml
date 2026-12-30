@@ -1311,6 +1311,128 @@ jobs:
           check_refusal "$inputs/unknown-world-id.json" "no-such-world"
           check_refusal "$inputs/unknown-world-version.json" "9.9.9"
 
+  catalog-offline-preview:
+    name: offline preview (extra absolute catalog paths)
+    needs: [package-candidate]
+    if: ${{ !cancelled() && needs.package-candidate.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - name: Download candidate distribution
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: verifier-candidate-dist-${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate-dist
+      - name: Install candidate verifier
+        run: |
+          uv venv --python 3.12 .venv-catalog
+          wheel=(candidate-dist/livingproof_verifier-*.whl)
+          test -f "${wheel[0]}"
+          uv pip install --python .venv-catalog/bin/python "${wheel[0]}" ./tests/fixtures/evaluator
+          .venv-catalog/bin/python -c "from importlib.metadata import version; print('livingproof-verifier', version('livingproof-verifier'))"
+      - name: Write delivered catalog configs
+        run: |
+          .venv-catalog/bin/python - <<'PY'
+          import json
+          import shutil
+          from pathlib import Path
+
+          root = Path("/opt/customer-catalog")
+          # The runner user may not write /opt; fall back to a fixed absolute path under the workspace parent.
+          try:
+              root.mkdir(parents=True, exist_ok=True)
+          except PermissionError:
+              root = Path("/tmp/customer-catalog")
+              root.mkdir(parents=True, exist_ok=True)
+          shutil.copytree("fixtures/catalog-demo/scenarios", root / "scenarios", dirs_exist_ok=True)
+          shutil.copytree("fixtures/catalog-demo/worlds", root / "worlds", dirs_exist_ok=True)
+          work = Path("catalog-demo-work")
+          work.mkdir(exist_ok=True)
+          for name in ("robot-profile.json", "configuration-profile.json"):
+              shutil.copy(Path("tests/fixtures/scenario") / name, work / name)
+          shutil.copy("fixtures/local/evaluator.json", work / "evaluator.json")
+          catalog = {"scenarios": [str(root / "scenarios")], "worlds": [str(root / "worlds")]}
+          profiles = {
+              "robot_profile": "robot-profile.json",
+              "configuration_profile": "configuration-profile.json",
+          }
+          private = {
+              "format": "livingproof-verifier-config/2.0.0",
+              "catalog": catalog,
+              "trial": {
+                  "name": "offline-private-accessible-doorway-ada",
+                  "scenario": "accessible-doorway-ada@0.1.0",
+                  "world": {"id": "customer-accessible-doorway", "version": "0.1.0"},
+                  **profiles,
+              },
+              "evaluators": [{"descriptor": "evaluator.json"}],
+          }
+          builtin = {
+              "format": "livingproof-verifier-config/2.0.0",
+              "catalog": catalog,
+              "trial": {
+                  "name": "offline-builtin-walk-hallway",
+                  "scenario": "walk-hallway@0.2.0",
+                  "world": {"id": "hallway-open", "version": "0.2.0"},
+                  **profiles,
+              },
+              "evaluators": [{"descriptor": "evaluator.json"}],
+          }
+          (work / "private-config.json").write_text(json.dumps(private, indent=2) + "\n")
+          (work / "builtin-config.json").write_text(json.dumps(builtin, indent=2) + "\n")
+          print("catalog root", root)
+          PY
+      - name: Run both configurations with the network disabled
+        run: |
+          set -euo pipefail
+          sudo PYTHONDONTWRITEBYTECODE=1 unshare -n bash -c '
+            set -euo pipefail
+            echo "network interfaces in the namespace:"
+            ls /sys/class/net
+            if ip route | grep -q default; then echo "default route present" >&2; exit 1; fi
+            if python3 -c "import socket; socket.create_connection((\"1.1.1.1\", 443), 3)"; then
+              echo "network reachable" >&2
+              exit 1
+            else
+              echo "outbound connection failed: network disabled"
+            fi
+            cd catalog-demo-work
+            ../.venv-catalog/bin/livingproof-verifier run --config private-config.json --output out --robot mock --sim mock
+            ../.venv-catalog/bin/livingproof-verifier run --config builtin-config.json --output out --robot mock --sim mock
+            chown -R "$(stat -c %u:%g ..)" out
+          '
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          runs = sorted(Path("catalog-demo-work/out").rglob("run.json"))
+          assert runs, "no runs"
+          for run in runs:
+              doc = json.loads(run.read_text())
+              print(run, doc.get("verdict"), doc.get("scenario"), doc.get("world"))
+          PY
+      - name: Upload offline run results
+        id: upload-results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: catalog-offline-results
+          path: catalog-demo-work/out
+          if-no-files-found: error
+          retention-days: 14
+      - name: Render the offline preview report
+        uses: Living-Proof-Labs/report-action@10d18ce64b24ab76542a3ca64db9d0eaac82f75d # v1.10.19
+        with:
+          target: ${{ github.repository }}#${{ steps.upload-results.outputs.artifact-id }}
+          artifact-name: catalog-offline-report
+          output: ${{ runner.temp }}/catalog-offline-report
+          image: ghcr.io/living-proof-labs/livingproof:17.3.1
+
   verification-gate:
     name: Repository verification gate
     if: always()

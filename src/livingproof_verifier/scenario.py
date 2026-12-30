@@ -19,10 +19,16 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from importlib.resources import files
 from typing import Any
 
-from livingproof_scenario_parameters import ScenarioParameterError, evaluate, read_inputs, resolve
+from .catalog import (
+    Catalog,
+    CatalogError,
+    ScenarioEntry,
+    builtin_scenario_names,
+    builtin_scenario_revision,
+    find_scenario,
+)
 
 SCENARIO_REF = re.compile(r"[a-z0-9-]+@[0-9]+\.[0-9]+\.[0-9]+")
 # The document each input source is read from, as the trial configuration names it.
@@ -53,6 +59,9 @@ class ResolvedScenario:
     exit: str | None = None
     start: str | None = None
     requires_scenario_supported: bool = False
+    spec: bytes = b""
+    description: bytes | None = None
+    source: str = "builtin"
 
     def record(self) -> dict[str, Any]:
         """The fields the run's evidence manifest gains: ``scenario``, ``parameters``, ``world``.
@@ -68,57 +77,80 @@ class ResolvedScenario:
         }
 
 
-def _installed() -> list[str]:
-    root = files("livingproof_scenario_parameters").joinpath("scenarios")
-    found = [
-        f"{entry.name}" for entry in root.iterdir() if entry.joinpath("parameters.json").is_file()
-    ]
-    return sorted(found)
+def _resolver():
+    """The shared parameter resolver, imported lazily so the package can be optional."""
+    try:
+        from livingproof_scenario_parameters import (
+            ScenarioParameterError,
+            evaluate,
+            read_inputs,
+            resolve,
+        )
+    except ModuleNotFoundError as exc:
+        if exc.name == "livingproof_scenario_parameters":
+            raise ScenarioError(
+                "cannot import livingproof-scenario-parameters, which resolves scenario "
+                "parameters; install livingproof-scenario-parameters"
+            ) from exc
+        raise
+    return ScenarioParameterError, evaluate, read_inputs, resolve
+
+
+def _entry(ref: str, catalog: Catalog | None):
+    """The scenario entry for ref from the extra catalog paths, else the built-in catalog."""
+    if not isinstance(ref, str) or SCENARIO_REF.fullmatch(ref) is None:
+        raise ScenarioError(
+            f"scenario {ref!r} must look like <id>@<major.minor.patch>, such as walk-hallway@0.1.0"
+        )
+    catalog = catalog if catalog is not None else Catalog()
+    try:
+        entry = find_scenario(catalog, ref)
+    except CatalogError as exc:
+        raise ScenarioError(str(exc)) from exc
+    if entry is None:
+        name, revision = ref.split("@", 1)
+        installed_revision = builtin_scenario_revision(name)
+        if installed_revision is not None:
+            raise ScenarioError(
+                f"scenario {name!r} is installed at revision {installed_revision}, not {revision}; "
+                "the verifier does not look up or download another revision"
+            )
+        extra = sorted(catalog.scenarios)
+        installed = ", ".join(builtin_scenario_names()) or "none"
+        detail = f"; catalog scenarios: {', '.join(extra)}" if extra else ""
+        raise ScenarioError(f"unknown scenario {name!r}; installed scenarios: {installed}{detail}")
+    return entry
 
 
 def _scenario_dir(ref: str):
-    """The installed scenario directory for ``ref``, once validated to hold ``parameters.json``."""
+    """The built-in scenario directory for ref (kept for callers that inspect the package)."""
+    from importlib.resources import files
+
     if not isinstance(ref, str) or SCENARIO_REF.fullmatch(ref) is None:
         raise ScenarioError(
             f"scenario {ref!r} must look like <id>@<major.minor.patch>, such as walk-hallway@0.1.0"
         )
     name = ref.split("@", 1)[0]
-    directory = files("livingproof_scenario_parameters").joinpath("scenarios", name)
-    if not directory.joinpath("parameters.json").is_file():
-        installed = ", ".join(_installed()) or "none"
-        raise ScenarioError(f"unknown scenario {name!r}; installed scenarios: {installed}")
-    return directory
+    return files("livingproof_scenario_parameters").joinpath("scenarios", name)
 
 
-def _spec_path(ref: str):
-    """The installed scenario parameter file for ``ref``, once the reference is well formed."""
-    return _scenario_dir(ref).joinpath("parameters.json")
+def spec_bytes(ref: str, catalog: Catalog | None = None) -> bytes:
+    """The bytes of the scenario parameter file for ref, from the catalog that holds it."""
+    return _entry(ref, catalog).spec
 
 
-def spec_bytes(ref: str) -> bytes:
-    """The bytes of the scenario parameter file for ``ref``, as the installed package ships it."""
-    return _spec_path(ref).read_bytes()
+def description_bytes(ref: str, catalog: Catalog | None = None) -> bytes | None:
+    """The bytes of the scenario description file for ref, or None if absent."""
+    if catalog is None or ref not in catalog.scenarios:
+        directory = _scenario_dir(ref)
+        path = directory.joinpath("description.json")
+        return path.read_bytes() if path.is_file() else None
+    return _entry(ref, catalog).description
 
 
-def description_bytes(ref: str) -> bytes | None:
-    """The bytes of the scenario description file for ``ref``, or ``None`` if absent."""
-    path = _scenario_dir(ref).joinpath("description.json")
-    if not path.is_file():
-        return None
-    return path.read_bytes()
-
-
-def load_spec(ref: str) -> dict[str, Any]:
-    """The scenario parameter file for ``ref``, from the installed package."""
-    spec = json.loads(_spec_path(ref).read_bytes())
-    name, revision = ref.split("@", 1)
-    have = spec.get("scenario", {}).get("revision")
-    if have != revision:
-        raise ScenarioError(
-            f"scenario {name!r} is installed at revision {have}, not {revision}; "
-            "the verifier does not look up or download another revision"
-        )
-    return spec
+def load_spec(ref: str, catalog: Catalog | None = None) -> dict[str, Any]:
+    """The scenario parameter file for ref, from the extra catalog paths or the built-in one."""
+    return json.loads(_entry(ref, catalog).spec)
 
 
 def _numeric_parameters(spec: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
@@ -128,10 +160,13 @@ def _numeric_parameters(spec: dict[str, Any], inputs: dict[str, Any]) -> dict[st
     recorded. ``resolve`` has already refused a chosen parameter it cannot give.
     """
     values: dict[str, Any] = {}
+    _, evaluate, _, _ = _resolver()
     for name in spec["parameters"]:
         try:
             values[name] = evaluate({"parameter": name}, spec, inputs)
-        except ScenarioParameterError:
+        except Exception as exc:
+            if type(exc).__name__ != "ScenarioParameterError":
+                raise
             continue
     return values
 
@@ -140,6 +175,7 @@ def _command(spec: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
     command = spec.get("command")
     if command is None:
         return {}
+    _, evaluate, _, _ = _resolver()
     if command.get("mode") != "constant":
         raise ScenarioError(f"scenario command mode {command.get('mode')!r} is not supported")
     values = [
@@ -247,13 +283,24 @@ def resolve_scenario(
     world: dict[str, Any] | None,
     robot_profile: dict[str, Any] | None,
     configuration_profile: dict[str, Any] | None,
+    catalog: Catalog | None = None,
 ) -> ResolvedScenario:
     """Resolve ``ref`` against the world document and the two profiles.
 
     ``world`` is ``{"spec": <world document>, "sha256": <hex>}``. A document the spec reads an
     input from, and the configuration did not supply, is an error that names the setting.
     """
-    spec = load_spec(ref)
+    spec = load_spec(ref) if catalog is None else load_spec(ref, catalog)
+    try:
+        entry = _entry(ref, catalog)
+    except ScenarioError:
+        # load_spec was substituted (tests) or the spec has no catalog file of its own.
+        entry = ScenarioEntry(
+            ref=ref,
+            spec=json.dumps(spec).encode("utf-8"),
+            description=None,
+            source="load_spec",
+        )
     wanted = spec["world"]
     document = world["spec"] if world is not None else None
     if document is not None and (
@@ -275,6 +322,7 @@ def resolve_scenario(
     for source in sorted({entry["source"] for entry in spec["inputs"].values()}):
         if supplied.get(source) is None:
             raise ScenarioError(f"scenario {ref} reads {source}; set {SOURCE_KEYS[source]}")
+    ScenarioParameterError, _evaluate, read_inputs, resolve = _resolver()
     try:
         raw = read_inputs(
             spec,
@@ -299,6 +347,11 @@ def resolve_scenario(
         exit=_exit_place(spec),
         start=_start_place(spec),
         requires_scenario_supported=requires_scenario_supported(spec),
+        spec=entry.spec,
+        description=entry.description,
+        source="extra"
+        if entry.source not in ("livingproof-scenario-parameters", "load_spec")
+        else "builtin",
     )
 
 

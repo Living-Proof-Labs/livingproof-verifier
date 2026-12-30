@@ -1,0 +1,260 @@
+{
+  "format": "livingproof-world/0.4",
+  "id": "customer-accessible-doorway",
+  "content_version": "0.1.0",
+  "title": "Open hallway with a doorway of 0.80 m clear width formed by two full-height jambs",
+  "description": "Straight hallway with a floor and two side walls, open at both ends, with a doorway of 0.80 m clear width formed by two full-height jambs. Floor, side walls, open ends and named places are unchanged from hallway-open 0.2.0.",
+  "specification": {
+    "repository": "Living-Proof-Labs/robot-capability-specs",
+    "path": "specs/worlds/README.md",
+    "tag": "v5.4.8",
+    "commit": "224e71b04ac93c467d0604180e0a5be2572c1ebf",
+    "document_revision": "0.5.0",
+    "world_contract_revision": "0.5.0"
+  },
+  "units": "m",
+  "frame": {
+    "handedness": "right",
+    "origin": "centre of the floor top surface",
+    "axes": {
+      "x": "along the hallway from entrance to exit",
+      "y": "across the hallway",
+      "z": "up"
+    },
+    "pose": "position (x, y, z) plus yaw in degrees, positive about +z"
+  },
+  "dimensions": {
+    "clear_width": 1.5,
+    "wall_height": 2.5,
+    "wall_thickness": 0.15,
+    "floor_thickness": 0.1
+  },
+  "geometry": [
+    {
+      "name": "floor",
+      "type": "box",
+      "role": "floor",
+      "centre": [
+        0.0,
+        0.0,
+        -0.05
+      ],
+      "size": [
+        6.0,
+        1.8,
+        0.1
+      ]
+    },
+    {
+      "name": "wall-left",
+      "type": "box",
+      "role": "wall",
+      "centre": [
+        0.0,
+        0.825,
+        1.25
+      ],
+      "size": [
+        6.0,
+        0.15,
+        2.5
+      ]
+    },
+    {
+      "name": "wall-right",
+      "type": "box",
+      "role": "wall",
+      "centre": [
+        0.0,
+        -0.825,
+        1.25
+      ],
+      "size": [
+        6.0,
+        0.15,
+        2.5
+      ]
+    },
+    {
+      "name": "jamb-left",
+      "type": "box",
+      "role": "obstacle",
+      "centre": [
+        0.0,
+        0.575,
+        1.245
+      ],
+      "size": [
+        0.15,
+        0.35,
+        2.49
+      ]
+    },
+    {
+      "name": "jamb-right",
+      "type": "box",
+      "role": "obstacle",
+      "centre": [
+        0.0,
+        -0.575,
+        1.245
+      ],
+      "size": [
+        0.15,
+        0.35,
+        2.49
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "entrance",
+      "type": "segment",
+      "points": [
+        [
+          -3.0,
+          -0.75,
+          0.0
+        ],
+        [
+          -3.0,
+          0.75,
+          0.0
+        ]
+      ],
+      "reference": [
+        -3.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "exit",
+      "type": "segment",
+      "points": [
+        [
+          3.0,
+          -0.75,
+          0.0
+        ],
+        [
+          3.0,
+          0.75,
+          0.0
+        ]
+      ],
+      "reference": [
+        3.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "passage",
+      "type": "region",
+      "x": [
+        -3.0,
+        3.0
+      ],
+      "y": [
+        -0.5,
+        0.5
+      ]
+    },
+    {
+      "name": "passage-centreline",
+      "type": "polyline",
+      "points": [
+        [
+          -3.0,
+          0.0,
+          0.0
+        ],
+        [
+          3.0,
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "name": "spawn-entrance",
+      "type": "pose",
+      "position": [
+        -2.5,
+        0.0,
+        0.0
+      ],
+      "yaw_deg": 0.0
+    },
+    {
+      "name": "spawn-exit",
+      "type": "pose",
+      "position": [
+        2.5,
+        0.0,
+        0.0
+      ],
+      "yaw_deg": 180.0
+    }
+  ],
+  "boundaries": {
+    "vertices": [
+      [
+        -3.0,
+        -0.75
+      ],
+      [
+        3.0,
+        -0.75
+      ],
+      [
+        3.0,
+        0.75
+      ],
+      [
+        -3.0,
+        0.75
+      ]
+    ],
+    "edges": [
+      {
+        "name": "wall-right",
+        "kind": "wall"
+      },
+      {
+        "name": "exit",
+        "kind": "floor-edge"
+      },
+      {
+        "name": "wall-left",
+        "kind": "wall"
+      },
+      {
+        "name": "entrance",
+        "kind": "floor-edge"
+      }
+    ]
+  },
+  "tolerances": {
+    "distance_m": 0.01,
+    "angle_deg": 0.5
+  },
+  "provenance": {
+    "authors": [
+      "Living Proof Labs contributors"
+    ],
+    "method": "hallway-open 0.2.0 floor, side walls, boundaries and named places retained; doorway and threshold geometry authored by hand for robot-capability-specs #222. No third-party assets.",
+    "assets": []
+  },
+  "license": "Apache-2.0",
+  "traversals": [
+    {
+      "name": "forward",
+      "from": "entrance",
+      "start": "spawn-entrance",
+      "route": "passage-centreline",
+      "finish": "exit"
+    }
+  ]
+}
