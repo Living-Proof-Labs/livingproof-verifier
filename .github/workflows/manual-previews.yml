@@ -2,6 +2,7 @@
 name: Repository manual PR previews
 
 on:
+  workflow_dispatch:
   workflow_run:
     workflows:
       - Verify
@@ -14,7 +15,7 @@ permissions:
 
 jobs:
   publish-previews:
-    if: github.event.workflow_run.event == 'pull_request'
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -36,6 +37,11 @@ jobs:
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@37c3ee136592e4c90a84a5059c25f2008efd2008 # v2.9.7
         with:
           preview-workflow: verify.yml
+          overlay-workflow: verify.yml
+          overlay-artifact: catalog-offline-report
+          overlay-subdir: reports
+          overlay-default-branch: 'true'
+          overlay-missing-message: The offline catalog report is not published for this revision yet.
           release-workflow: release.yml
           release-tag: ${{ steps.release.outputs.tag }}
           release-commit: ${{ steps.release.outputs.commit }}
