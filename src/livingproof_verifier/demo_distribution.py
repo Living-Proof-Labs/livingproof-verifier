@@ -8,22 +8,121 @@ demo, so it uses the released verifier from PyPI.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 
 import click
 
 STABLE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+PACKAGE_NAME = "livingproof-verifier"
+DEFAULT_INDEX_URL = "https://pypi.org/simple"
+DEFAULT_WAIT_SECONDS = 300.0
+DEFAULT_POLL_INTERVAL = 15.0
+RETRYABLE_HTTP_STATUS = frozenset({404, 408, 429, 500, 502, 503, 504})
+SIMPLE_ACCEPT = (
+    "application/vnd.pypi.simple.v1+json, "
+    "application/vnd.pypi.simple.v1+html;q=0.9, "
+    "text/html;q=0.8"
+)
 
 
 @dataclass(frozen=True)
 class Distribution:
     source: str
     version: str
+
+
+def wheel_filename(version: str) -> str:
+    """Return the expected wheel filename for a released verifier version."""
+    if not version or "/" in version or "\\" in version or ".." in version:
+        raise ValueError(
+            f"Invalid verifier version {version!r}. Pass a released version such as 20.22.1."
+        )
+    return f"livingproof_verifier-{version}-py3-none-any.whl"
+
+
+class _SimpleLinkParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._current_href: str | None = None
+        self._current_text: list[str] = []
+        self.links: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "a":
+            href = dict(attrs).get("href")
+            if href is not None:
+                self._current_href = href
+                self._current_text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._current_href is not None:
+            self._current_text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._current_href is not None:
+            self.links.append((self._current_href, "".join(self._current_text).strip()))
+            self._current_href = None
+            self._current_text = []
+
+
+def _split_url_and_sha256(raw_url: str, base_url: str) -> tuple[str, str | None]:
+    resolved = urllib.parse.urljoin(base_url, raw_url)
+    parts = urllib.parse.urlsplit(resolved)
+    sha256: str | None = None
+    for item in parts.fragment.split("&"):
+        if item.startswith("sha256="):
+            sha256 = item.removeprefix("sha256=")
+            break
+    clean = urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
+    return clean, sha256
+
+
+def _find_wheel_in_index(
+    body: bytes, content_type: str, base_url: str, filename: str
+) -> tuple[str, str | None] | None:
+    text = body.decode("utf-8", errors="replace")
+    if "json" in content_type.lower():
+        payload = json.loads(text)
+        for entry in payload.get("files", []):
+            if isinstance(entry, dict) and entry.get("filename") == filename and entry.get("url"):
+                wheel_url, fragment_sha = _split_url_and_sha256(str(entry["url"]), base_url)
+                hashes = entry.get("hashes") if isinstance(entry.get("hashes"), dict) else {}
+                sha256 = hashes.get("sha256") or fragment_sha
+                return wheel_url, (str(sha256) if sha256 else None)
+        return None
+
+    parser = _SimpleLinkParser()
+    parser.feed(text)
+    for href, link_text in parser.links:
+        clean_url, fragment_sha = _split_url_and_sha256(href, base_url)
+        link_name = link_text or Path(urllib.parse.urlsplit(clean_url).path).name
+        if link_name == filename or Path(urllib.parse.urlsplit(clean_url).path).name == filename:
+            return clean_url, fragment_sha
+    return None
+
+
+def _default_fetch_index(url: str) -> tuple[str, str, bytes]:
+    request = urllib.request.Request(url, headers={"Accept": SIMPLE_ACCEPT})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.geturl(), response.headers.get("Content-Type", ""), response.read()
+
+
+def _default_fetch_wheel(url: str) -> bytes:
+    request = urllib.request.Request(url)
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return response.read()
 
 
 def released_version(repository: Path) -> str:
@@ -71,10 +170,83 @@ def select_distribution(
     return Distribution("candidate", candidate_version)
 
 
+def download_distribution(
+    version: str,
+    destination_dir: Path,
+    *,
+    index_url: str = DEFAULT_INDEX_URL,
+    wait_seconds: float = DEFAULT_WAIT_SECONDS,
+    poll_interval: float = DEFAULT_POLL_INTERVAL,
+    fetch_index: Callable[[str], tuple[str, str, bytes]] | None = None,
+    fetch_wheel: Callable[[str], bytes] | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    on_retry: Callable[[int, str, float], None] | None = None,
+) -> Path:
+    """Download the exact released verifier wheel, waiting within bounds for index propagation."""
+    if wait_seconds < 0:
+        raise ValueError(f"--wait-seconds must be >= 0, got {wait_seconds}.")
+    if poll_interval <= 0:
+        raise ValueError(f"--poll-interval must be > 0, got {poll_interval}.")
+    filename = wheel_filename(version)
+    project_url = f"{index_url.rstrip('/')}/{PACKAGE_NAME}/"
+    index_fetcher = fetch_index or _default_fetch_index
+    wheel_fetcher = fetch_wheel or _default_fetch_wheel
+
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    target = destination_dir / filename
+    part = destination_dir / f".{filename}.part"
+    deadline = monotonic() + wait_seconds
+    attempt = 0
+
+    while True:
+        attempt += 1
+        last_reason = f"{filename} is not yet listed"
+        try:
+            final_url, content_type, index_body = index_fetcher(project_url)
+            found = _find_wheel_in_index(index_body, content_type, final_url, filename)
+            if found is not None:
+                wheel_url, expected_sha256 = found
+                wheel_bytes = wheel_fetcher(wheel_url)
+                if expected_sha256 is not None:
+                    actual_sha256 = hashlib.sha256(wheel_bytes).hexdigest()
+                    if actual_sha256.lower() != expected_sha256.lower():
+                        raise ValueError(
+                            f"SHA-256 mismatch for {filename} from {wheel_url}: "
+                            f"expected {expected_sha256}, got {actual_sha256}."
+                        )
+                part.write_bytes(wheel_bytes)
+                part.replace(target)
+                return target
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP_STATUS:
+                raise ValueError(
+                    f"Failed to download {filename} from {project_url}: "
+                    f"HTTP {exc.code} {exc.reason}."
+                ) from exc
+            last_reason = f"HTTP {exc.code} {exc.reason}"
+        except urllib.error.URLError as exc:
+            last_reason = f"network error: {exc.reason}"
+        finally:
+            if part.exists():
+                part.unlink()
+
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise ValueError(
+                f"Timed out after {wait_seconds:g}s waiting for {filename} at {project_url} "
+                f"({last_reason}). Wait for PyPI index propagation and retry the demo."
+            )
+        delay = min(poll_interval, remaining)
+        if on_retry is not None:
+            on_retry(attempt, last_reason, delay)
+        sleep(delay)
+
+
 def check_distribution(distribution_dir: Path, expected: str) -> Path:
     """Require exactly one verifier wheel, at the selected version."""
     wheels = sorted(distribution_dir.glob("livingproof_verifier-*.whl"))
-    wanted = distribution_dir / f"livingproof_verifier-{expected}-py3-none-any.whl"
+    wanted = distribution_dir / wheel_filename(expected)
     if wheels != [wanted]:
         raise ValueError(
             f"Expected only {wanted.name} in {distribution_dir}, found "
@@ -155,6 +327,75 @@ def select_command(
         if github_output:
             with open(github_output, "a", encoding="utf-8") as handle:
                 handle.write(f"source={selected.source}\nversion={selected.version}\n")
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+@demo_distribution.command("download")
+@click.option(
+    "--version",
+    "expected",
+    required=True,
+    help="Exact released verifier version to download.",
+)
+@click.option(
+    "--dest",
+    "destination_dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    required=True,
+    help="Destination folder for the downloaded verifier wheel.",
+)
+@click.option(
+    "--index-url",
+    default=DEFAULT_INDEX_URL,
+    show_default=True,
+    help="Simple package index URL.",
+)
+@click.option(
+    "--wait-seconds",
+    type=click.FloatRange(min=0.0),
+    default=DEFAULT_WAIT_SECONDS,
+    show_default=True,
+    help="Maximum seconds to wait for the exact release to appear on the index.",
+)
+@click.option(
+    "--poll-interval",
+    type=click.FloatRange(min=0.01),
+    default=DEFAULT_POLL_INTERVAL,
+    show_default=True,
+    help="Seconds to sleep between download attempts.",
+)
+def download_command(
+    expected: str,
+    destination_dir: Path,
+    index_url: str,
+    wait_seconds: float,
+    poll_interval: float,
+) -> None:
+    """Download the exact released verifier wheel with a bounded propagation wait.
+
+    \b
+    Example:
+      livingproof-verifier demo-distribution download --version 20.22.1 --dest dist/
+    """
+
+    def _log_retry(attempt: int, reason: str, delay: float) -> None:
+        click.echo(
+            f"Attempt {attempt}: {wheel_filename(expected)} unavailable ({reason}); "
+            f"retrying in {delay:g}s...",
+            err=True,
+        )
+
+    try:
+        wheel = download_distribution(
+            expected,
+            destination_dir,
+            index_url=index_url,
+            wait_seconds=wait_seconds,
+            poll_interval=poll_interval,
+            on_retry=_log_retry,
+        )
+        click.echo(f"Downloaded verifier distribution: {wheel}")
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 

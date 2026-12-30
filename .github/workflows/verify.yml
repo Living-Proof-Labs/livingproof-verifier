@@ -1362,10 +1362,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/candidate-dist"
-          python3 -m pip download --no-deps --only-binary=:all: \
-            --index-url https://pypi.org/simple \
-            --retries 5 --dest "${RUNNER_TEMP}/candidate-dist" \
-            "livingproof-verifier==${DEMO_VERSION}"
+          uv run --locked --no-sync --no-python-downloads livingproof-verifier demo-distribution download \
+            --version "$DEMO_VERSION" \
+            --dest "${RUNNER_TEMP}/candidate-dist" \
+            --index-url https://pypi.org/simple
       - name: Check the downloaded verifier version
         env:
           DEMO_VERSION: ${{ steps.distribution.outputs.version }}
