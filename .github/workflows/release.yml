@@ -217,6 +217,11 @@ jobs:
         with:
           main-dir: ${{ runner.temp }}/release-manual
           preview-workflow: verify.yml
+          overlay-workflow: verify.yml
+          overlay-artifact: catalog-offline-report
+          overlay-subdir: reports
+          overlay-default-branch: 'true'
+          overlay-missing-message: The offline catalog report is not published for this revision yet.
           output-dir: ${{ runner.temp }}/combined-site
           artifact-name: github-pages-${{ github.run_attempt }}
       - name: Check deployment freshness
