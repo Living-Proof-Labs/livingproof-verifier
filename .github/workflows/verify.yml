@@ -283,7 +283,7 @@ jobs:
           Path("mismatch-config.json").write_text(
               json.dumps(mismatch, indent=2) + "\n", encoding="utf-8"
           )
-          PYTHON
+          PY
       - name: Run verify-action on minimal mock config
         id: verify
         uses: Living-Proof-Labs/verify-action@80ac831721c681141a7945124279a0f14a41d5ad # v2.0.24
@@ -333,7 +333,7 @@ jobs:
           assert mismatch.returncode == 1, mismatch.stdout + mismatch.stderr
           assert "not 0.0.0" in mismatch.stderr
           assert not Path("mismatch-results").exists()
-          PYTHON
+          PY
   system-test-g1-profiles:
     name: system-test (verify-action G1 walk-hallway with packaged profiles)
     needs: [package-candidate]
@@ -1339,7 +1339,7 @@ jobs:
           .venv-catalog/bin/python -c "from importlib.metadata import version; print('livingproof-verifier', version('livingproof-verifier'))"
       - name: Write delivered catalog configs
         run: |
-          .venv-catalog/bin/python - <<'PYTHON'
+          .venv-catalog/bin/python - <<'PY'
           import json
           import shutil
           from pathlib import Path
@@ -1388,11 +1388,11 @@ jobs:
           (work / "private-config.json").write_text(json.dumps(private, indent=2) + "\n")
           (work / "builtin-config.json").write_text(json.dumps(builtin, indent=2) + "\n")
           print("catalog root", root)
-          PYTHON
+          PY
       - name: Run both configurations with the network disabled
         run: |
           set -euo pipefail
-          unshare -rn bash -c '
+          sudo PYTHONDONTWRITEBYTECODE=1 unshare -n bash -c '
             set -euo pipefail
             echo "network interfaces in the namespace:"
             ls /sys/class/net
@@ -1406,8 +1406,9 @@ jobs:
             cd catalog-demo-work
             ../.venv-catalog/bin/livingproof-verifier run --config private-config.json --output out --robot mock --sim mock
             ../.venv-catalog/bin/livingproof-verifier run --config builtin-config.json --output out --robot mock --sim mock
+            chown -R "$(stat -c %u:%g ..)" out
           '
-          python3 - <<'PYTHON'
+          python3 - <<'PY'
           import hashlib, json
           from pathlib import Path
           runs = sorted(Path("catalog-demo-work/out").rglob("run.json"))
@@ -1415,7 +1416,7 @@ jobs:
           for run in runs:
               doc = json.loads(run.read_text())
               print(run, doc.get("verdict"), doc.get("scenario"), doc.get("world"))
-          PYTHON
+          PY
       - name: Upload offline run results
         id: upload-results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
