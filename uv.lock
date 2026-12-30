@@ -168,8 +168,12 @@ dependencies = [
     { name = "livingproof-robot" },
     { name = "livingproof-scenario-parameters" },
     { name = "livingproof-sim" },
-    { name = "livingproof-worlds" },
     { name = "mcap" },
+]
+
+[package.optional-dependencies]
+catalog = [
+    { name = "livingproof-worlds" },
 ]
 
 [package.dev-dependencies]
@@ -177,6 +181,7 @@ dev = [
     { name = "build" },
     { name = "hatch-vcs" },
     { name = "hatchling" },
+    { name = "livingproof-worlds" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -189,15 +194,17 @@ requires-dist = [
     { name = "livingproof-robot", specifier = ">=4.1.1" },
     { name = "livingproof-scenario-parameters", specifier = ">=3.4.0" },
     { name = "livingproof-sim", specifier = ">=5.1.0" },
-    { name = "livingproof-worlds", specifier = ">=2.2.0" },
+    { name = "livingproof-worlds", marker = "extra == 'catalog'", specifier = ">=2.2.0" },
     { name = "mcap", specifier = ">=0.0.15" },
 ]
+provides-extras = ["catalog"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "build", specifier = ">=1.6.1" },
     { name = "hatch-vcs", specifier = ">=0.5.0" },
     { name = "hatchling", specifier = ">=1.27.0" },
+    { name = "livingproof-worlds", specifier = ">=2.2.0" },
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "ruff", specifier = ">=0.14.2" },
 ]

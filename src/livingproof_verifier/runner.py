@@ -95,6 +95,7 @@ from .boundaries import (
     end_word,
     plan_boundary,
 )
+from .catalog import Catalog, CatalogError, find_world, load_catalog
 from .host_health import (
     HOST_HEALTH_PATH,
     HostHealthSampler,
@@ -1722,7 +1723,10 @@ class _ResolvedWorld:
 
 
 def _resolve_trial_world(
-    trial: dict[str, Any], context: str, base_dir: Path | None
+    trial: dict[str, Any],
+    context: str,
+    base_dir: Path | None,
+    catalog: Catalog | None = None,
 ) -> _ResolvedWorld:
     """Resolve ``trial.world`` and keep its source path or exact bytes for run recording."""
     if "world" not in trial or trial["world"] is None:
@@ -1732,7 +1736,7 @@ def _resolve_trial_world(
     if problem is not None:
         raise _world_problem(context, problem)
     if "document" not in world:
-        raw, passed = _load_installed_world(world, context)
+        raw, passed = _load_installed_world(world, context, catalog)
         return _ResolvedWorld(passed, raw_bytes=raw)
     path, raw, passed = _load_world_document_with_bytes(world, context, base_dir)
     return _ResolvedWorld(passed, source_path=path, raw_bytes=raw)
@@ -1804,8 +1808,22 @@ def _parse_world_bytes(
     return passed
 
 
-def _load_installed_world(world: dict[str, Any], context: str) -> tuple[bytes, dict[str, Any]]:
+def _load_installed_world(
+    world: dict[str, Any], context: str, catalog: Catalog | None = None
+) -> tuple[bytes, dict[str, Any]]:
     """Read ``world`` (``{id, version}``) from the installed ``livingproof-worlds`` catalog."""
+    if catalog is not None:
+        extra = find_world(catalog, world["id"], world["version"])
+        if extra is not None:
+            raw_bytes = extra.raw
+            passed = _parse_world_bytes(
+                raw_bytes,
+                world,
+                context,
+                f"world {world['id']}@{world['version']} from catalog path {extra.source}",
+                key="trial.world",
+            )
+            return raw_bytes, passed
     try:
         worlds_pkg = importlib.import_module("livingproof_worlds")
     except ModuleNotFoundError as exc:
@@ -1980,6 +1998,7 @@ def _resolve_trial_scenario(
     *,
     robot_profile: dict[str, Any] | None = None,
     configuration_profile: dict[str, Any] | None = None,
+    catalog: Catalog | None = None,
 ) -> tuple[ResolvedScenario, _ResolvedWorld]:
     """Resolve the scenario from the configured world document and robot and configuration profiles.
 
@@ -1988,7 +2007,7 @@ def _resolve_trial_scenario(
     given.
     """
     context = f"Cannot resolve scenario {reference!r}"
-    resolved_world = _resolve_trial_world(trial, context, base_dir)
+    resolved_world = _resolve_trial_world(trial, context, base_dir, catalog)
     try:
         resolved = resolve_scenario(
             reference,
@@ -2003,6 +2022,7 @@ def _resolve_trial_scenario(
                 if configuration_profile is not None
                 else _trial_profile(trial, "configuration_profile", base_dir)
             ),
+            catalog=catalog,
         )
     except ScenarioError as exc:
         raise VerificationExecutionError(f"Cannot resolve scenario {reference!r}: {exc}") from exc
@@ -3123,7 +3143,7 @@ def _record_scenario_inputs(
         scenario_ref = resolved_scenario.record()["scenario"]
         spec = scratch / "scenario-spec" / SCENARIO_SPEC_FILE
         spec.parent.mkdir(parents=True, exist_ok=True)
-        spec.write_bytes(spec_bytes(scenario_ref))
+        spec.write_bytes(resolved_scenario.spec or spec_bytes(scenario_ref))
         spec_artifact = _add(
             writer,
             spec,
@@ -3135,7 +3155,10 @@ def _record_scenario_inputs(
             ),
             dest=f"scenario/{SCENARIO_SPEC_FILE}",
         )
-        raw_description = description_bytes(scenario_ref)
+        if resolved_scenario.source == "extra":
+            raw_description = resolved_scenario.description
+        else:
+            raw_description = description_bytes(scenario_ref)
         if raw_description is not None:
             desc = scratch / "scenario-spec" / SCENARIO_DESCRIPTION_FILE
             desc.write_bytes(raw_description)
@@ -3784,6 +3807,10 @@ def run_verification(
         raise VerificationExecutionError("live_finish_timeout_s must be a positive finite number.")
 
     base_dir = loaded_config.base_dir
+    try:
+        catalog = load_catalog(config.get("catalog"))
+    except CatalogError as exc:
+        raise VerificationExecutionError(f"Cannot load catalog: {exc}") from exc
 
     optional_paths: dict[str, str | None] = {
         "media_dir": None,
@@ -3858,6 +3885,7 @@ def run_verification(
             base_dir,
             robot_profile=robot_profile,
             configuration_profile=configuration_profile,
+            catalog=catalog,
         )
         # The spec supplies the trial's command and time limit unless the configuration sets them.
         if trial.get("duration_s") is None and resolved_scenario.time_limit_s is not None:
@@ -3933,7 +3961,7 @@ def run_verification(
         sim_world = (
             scenario_world
             if resolved_scenario is not None
-            else _resolve_trial_world(trial, _sim_context(sim_name), base_dir)
+            else _resolve_trial_world(trial, _sim_context(sim_name), base_dir, catalog)
         )
         setup_config = {
             "trial": trial_name,
