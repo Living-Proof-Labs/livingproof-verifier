@@ -214,6 +214,27 @@ jobs:
           mkdir -p "${{ runner.temp }}/release-manual"
           tar -xf "${{ steps.pages-id-first.outcome == 'success' && steps.pages-id-first.outputs.download-path || steps.pages-id-retry.outputs.download-path }}/${{ needs.build-manual.outputs.artifact-name }}/artifact.tar" -C "${{ runner.temp }}/release-manual"
           test -f "${{ runner.temp }}/release-manual/index.html"
+      - name: Download offline catalog preview report
+        id: download-report
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: catalog-offline-report
+          path: ${{ runner.temp }}/verifier-release-viewer
+      # One-time bootstrap cutover from legacy unversioned /reports/index.json (report-action#76):
+      # omit previous-site so this release seeds the v2 versioned catalog; the follow-up PR enables
+      # previous-site carry-forward and preserve-previous fallback.
+      - name: Publish initial versioned release reports
+        if: steps.download-report.outcome == 'success'
+        uses: Living-Proof-Labs/report-action@8bd5b5bf79a805428958d18b1650336489341a07 # v1.13.0
+        with:
+          viewer-dir: ${{ runner.temp }}/verifier-release-viewer
+          report-version: ${{ needs.release.outputs.version }}
+          output: ${{ runner.temp }}/release-manual/reports
+          upload-artifact: 'false'
+          image: ghcr.io/living-proof-labs/livingproof:17.9.36@sha256:4f11954dba220fd7c687505776359d7bf507995265c1e865d1965ee2182c21a8
+          reporter-version: '5.23.0'
+          results-version: '4.11.3'
       - name: Assemble open PR previews
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
         with:
@@ -221,7 +242,7 @@ jobs:
           preview-workflow: verify.yml
           overlay-workflow: verify.yml
           overlay-artifact: catalog-offline-report
-          overlay-subdir: reports
+          overlay-subdir: docs/reports
           overlay-default-branch: 'true'
           overlay-missing-message: The offline catalog report is not published for this revision yet.
           output-dir: ${{ runner.temp }}/combined-site

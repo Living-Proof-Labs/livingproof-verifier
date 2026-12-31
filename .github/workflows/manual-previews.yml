@@ -53,6 +53,18 @@ jobs:
           release-tag: ${{ steps.release.outputs.tag }}
           source-commit: ${{ steps.release.outputs.commit }}
 
+      - name: Preserve published versioned reports
+        if: steps.release.outputs.has-release == 'true'
+        uses: Living-Proof-Labs/report-action@8bd5b5bf79a805428958d18b1650336489341a07 # v1.13.0
+        with:
+          preserve-previous: 'true'
+          previous-site: https://docs.livingprooflabs.com/livingproof-verifier/
+          output: ${{ github.workspace }}/artifacts/manual/html/reports
+          upload-artifact: 'false'
+          image: ghcr.io/living-proof-labs/livingproof:17.9.36@sha256:4f11954dba220fd7c687505776359d7bf507995265c1e865d1965ee2182c21a8
+          reporter-version: '5.23.0'
+          results-version: '4.11.3'
+
       - name: Assemble open PR previews over latest release
         id: assemble
         if: steps.release.outputs.has-release == 'true'
@@ -62,7 +74,7 @@ jobs:
           preview-workflow: verify.yml
           overlay-workflow: verify.yml
           overlay-artifact: catalog-offline-report
-          overlay-subdir: reports
+          overlay-subdir: docs/reports
           overlay-default-branch: 'true'
           overlay-missing-message: The offline catalog report is not published for this revision yet.
           output-dir: ${{ runner.temp }}/combined-site
