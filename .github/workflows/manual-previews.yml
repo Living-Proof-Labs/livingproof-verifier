@@ -32,25 +32,44 @@ jobs:
       - name: Resolve latest released manual
         id: release
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@9134867a005009d3e222af7819d2f437d55e8757 # v2.13.0
+      - name: Check out verified release tag
+        if: steps.release.outputs.has-release == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release commit
+        if: steps.release.outputs.has-release == 'true'
+        env:
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+      - name: Build released manual from verified tag
+        if: steps.release.outputs.has-release == 'true'
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@9134867a005009d3e222af7819d2f437d55e8757 # v2.13.0
+        with:
+          mode: release
+          version: ${{ steps.release.outputs.version }}
+          release-tag: ${{ steps.release.outputs.tag }}
+          source-commit: ${{ steps.release.outputs.commit }}
 
       - name: Assemble open PR previews over latest release
+        id: assemble
+        if: steps.release.outputs.has-release == 'true'
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@9134867a005009d3e222af7819d2f437d55e8757 # v2.13.0
         with:
+          main-dir: artifacts/manual/html
           preview-workflow: verify.yml
           overlay-workflow: verify.yml
           overlay-artifact: catalog-offline-report
           overlay-subdir: reports
           overlay-default-branch: 'true'
           overlay-missing-message: The offline catalog report is not published for this revision yet.
-          release-workflow: release.yml
-          release-tag: ${{ steps.release.outputs.tag }}
-          release-commit: ${{ steps.release.outputs.commit }}
-          release-bundle-wait-seconds: '300'
-          rebuild-missing-release-bundle: 'true'
           output-dir: ${{ runner.temp }}/combined-site
           artifact-name: github-pages-${{ github.run_attempt }}
 
       - name: Deploy Pages
+        if: steps.release.outputs.has-release == 'true' && steps.assemble.outputs.published == 'true'
         id: deployment
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@9134867a005009d3e222af7819d2f437d55e8757 # v2.13.0
         with:
