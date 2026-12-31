@@ -59,9 +59,14 @@ unprotected versions and the 950 MB site size guard. Releases without that
 artifact and pull request preview deployments preserve the published versioned
 reports directory.
 
-First versioned release report:
-[v20.24.0](https://docs.livingprooflabs.com/livingproof-verifier/reports/20.24.0/index.html)
-(published by [Release run 52977590506](https://github.com/Living-Proof-Labs/livingproof-verifier/actions/runs/52977590506)).
+Retained versioned release reports:
+[v20.24.1](https://docs.livingprooflabs.com/livingproof-verifier/reports/20.24.1/index.html)
+(published by [Release run 52978873986](https://github.com/Living-Proof-Labs/livingproof-verifier/actions/runs/52978873986),
+which replaced the initial `v20.24.0` bootstrap before carry-forward was enabled)
+and
+[v20.25.0](https://docs.livingprooflabs.com/livingproof-verifier/reports/20.25.0/index.html)
+(published by [Release run 52979674574](https://github.com/Living-Proof-Labs/livingproof-verifier/actions/runs/52979674574)
+with `previous-site` carry-forward enabled).
 
 - [Documentation home](https://docs.livingprooflabs.com/)
 - [Repository overview](../README.md)
