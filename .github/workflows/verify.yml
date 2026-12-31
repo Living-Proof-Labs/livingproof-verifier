@@ -116,7 +116,7 @@ jobs:
     name: system-test (verifier candidate)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
     permissions:
       contents: read
       actions: read
@@ -182,7 +182,7 @@ jobs:
     name: system-test (verifier candidate, bounded closed-loop world)
     needs: [package-candidate, system-test-inputs]
     if: ${{ !cancelled() && needs.package-candidate.result == 'success' && needs.system-test-inputs.result == 'success' }}
-    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+    uses: Living-Proof-Labs/livingproof/.github/workflows/system-test.yml@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
     permissions:
       contents: read
       actions: read
@@ -361,7 +361,7 @@ jobs:
           path: ${{ runner.temp }}/candidate-dist
       - name: Pull pinned Living Proof image
         id: load-image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
@@ -405,7 +405,7 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
       - name: Put the tested image command first on PATH
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: setup-shim
           image: ${{ steps.candidate-image.outputs.image }}
@@ -662,7 +662,7 @@ jobs:
           path: ${{ runner.temp }}/candidate-dist
       - name: Pull pinned Living Proof image
         id: load-image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
@@ -706,7 +706,7 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
       - name: Put the tested image command first on PATH
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: setup-shim
           image: ${{ steps.candidate-image.outputs.image }}
@@ -995,7 +995,7 @@ jobs:
           docker rm -f eval-pkgs-parity >/dev/null
           echo "image=$PARITY_IMAGE" >> "$GITHUB_OUTPUT"
       - name: Switch shim to parity image
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: setup-shim
           image: ${{ steps.parity-image.outputs.image }}
@@ -1099,7 +1099,7 @@ jobs:
 
       - name: Load pinned runtime image
         id: load
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
@@ -1137,7 +1137,7 @@ jobs:
           echo "image=${image}" >> "$GITHUB_OUTPUT"
 
       - name: Install livingproof image CLI shim
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: setup-shim
           image: ${{ steps.prep.outputs.image }}
@@ -1374,7 +1374,7 @@ jobs:
           --version "$DEMO_VERSION" --distribution-dir "$RUNNER_TEMP/candidate-dist"
       - name: Load pinned Living Proof runtime image
         id: load
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.3@sha256:cae9d26bf9205b892cfc9aaad76d93997c9c0a1ad163c6a9ebe2e66e010a28ad
@@ -1471,7 +1471,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Render the offline preview report
-        uses: Living-Proof-Labs/report-action@ada72b381a1933eac04a137e4b9a16392692a2c1 # v1.11.2
+        uses: Living-Proof-Labs/report-action@8bd5b5bf79a805428958d18b1650336489341a07 # v1.13.0
         with:
           target: ${{ github.repository }}#${{ steps.upload-results.outputs.artifact-id }}
           artifact-name: catalog-offline-report
@@ -1525,7 +1525,7 @@ jobs:
 
       - name: Load pinned runtime image
         id: load
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: load-image
           image-ref: ghcr.io/living-proof-labs/livingproof:17.3.1@sha256:b5d48041b2f1ed5d26a7ba62931313d90dc745a329749f26aaee42dc5dea846a
@@ -1564,7 +1564,7 @@ jobs:
           echo "image=${image}" >> "$GITHUB_OUTPUT"
 
       - name: Install livingproof image CLI shim
-        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3d2d028d9c0c33eba488dcec636a975c88d7c4e2 # v17.9.34
+        uses: Living-Proof-Labs/livingproof/.github/actions/system-test@3f0c79773a04ed235a42c9d6c4a6885099ace003 # v17.9.37
         with:
           step: setup-shim
           image: ${{ steps.prep.outputs.image }}
