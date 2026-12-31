@@ -41,7 +41,6 @@ from livingproof_results import (
     ROLE_EVIDENCE_MANIFEST,
     ROLE_FILE,
     ROLE_OBSERVATION,
-    ROLE_REVIEW_INSTRUCTIONS,
     ROLE_STOP_RECORD,
     ROLE_THRESHOLDS,
     ROLE_VIDEO,
@@ -50,6 +49,14 @@ from livingproof_results import (
     save_run,
 )
 from livingproof_results.run import default_layout, media_type_for
+
+try:
+    from livingproof_results import ROLE_REVIEW_INSTRUCTIONS
+
+    _HAS_REVIEW_INSTRUCTIONS_ROLE = True
+except ImportError:  # pragma: no cover - legacy --no-deps image without review-instructions role
+    ROLE_REVIEW_INSTRUCTIONS = "review-instructions"
+    _HAS_REVIEW_INSTRUCTIONS_ROLE = False
 from livingproof_robot import (
     ControllableRobot,
     Robot,
@@ -3285,23 +3292,17 @@ def _md_code(value: str) -> str:
 
 def _describe_command(command: Mapping[str, Any]) -> str:
     """Summarize a validated robot command object without inventing criteria."""
-    if not command:
+    if not command or "velocity_command" not in command:
         return (
             "empty command ({}; the robot command schema treats an absent velocity_command "
             "as [0, 0, 0] in m/s and rad/s)"
         )
-    parts: list[str] = []
-    if "velocity_command" in command:
-        vx, vy, wz = command["velocity_command"]
-        fx, fy, fw = _format_number(vx), _format_number(vy), _format_number(wz)
-        parts.append(
-            f"velocity_command [{fx}, {fy}, {fw}] "
-            f"(forward {fx} m/s, sideways {fy} m/s, turn rate {fw} rad/s in the robot base frame)"
-        )
-    extra = {key: value for key, value in command.items() if key != "velocity_command"}
-    if extra:
-        parts.append(json.dumps(extra, sort_keys=True))
-    return "; ".join(parts)
+    vx, vy, wz = command["velocity_command"]
+    fx, fy, fw = _format_number(vx), _format_number(vy), _format_number(wz)
+    return (
+        f"velocity_command [{fx}, {fy}, {fw}] "
+        f"(forward {fx} m/s, sideways {fy} m/s, turn rate {fw} rad/s in the robot base frame)"
+    )
 
 
 def _direct_command_description(
@@ -3408,10 +3409,10 @@ def _direct_command_review_instructions(
                 "for falls, unintended contacts, unexpected turns, or stalls."
             ),
             (
-                "3. Inspect the recorded robot and simulator observation files (MCAP) to compare "
-                "actual motion, timing, and contacts against the requested command. A commanded "
-                "velocity is an input request, not a pass/fail requirement unless an evaluator "
-                "explicitly grades it."
+                "3. Inspect the recorded robot and simulator observation files (MCAP, when "
+                "recorded) to compare actual motion, timing, and contacts against the requested "
+                "command. A commanded velocity is an input request, not a pass/fail requirement "
+                "unless an evaluator explicitly grades it."
             ),
             (
                 "4. Review each evaluator result separately and note which checks ran, which checks "
@@ -3466,6 +3467,8 @@ def _record_direct_command_context(
         ),
         dest=f"scenario/{SCENARIO_DESCRIPTION_FILE}",
     )
+    if not _HAS_REVIEW_INSTRUCTIONS_ROLE:
+        return
     guide_text = _direct_command_review_instructions(
         trial_name=trial_name,
         command=command,
@@ -4408,11 +4411,7 @@ def run_verification(
             run_world.get("spec") if isinstance(run_world, dict) else None,
             world_bytes=world_bytes,
         )
-        if (
-            resolved_scenario is None
-            and sim_name is not None
-            and (bool(loop_command) or loop is not None)
-        ):
+        if resolved_scenario is None and sim_name is not None and loop is not None:
             _record_direct_command_context(
                 writer,
                 scratch,
@@ -4422,8 +4421,8 @@ def run_verification(
                 world_name=named_inputs.get("world"),
                 robot_name=robot_name,
                 sim_name=sim_name,
-                closed_loop_steps=loop.steps if loop is not None else None,
-                control_dt_s=loop.control_dt_s if loop is not None else None,
+                closed_loop_steps=loop.steps,
+                control_dt_s=loop.control_dt_s,
             )
         if robot_observations:
             mcap_path = scratch / "observations" / trial_name / "observations.mcap"

@@ -1167,7 +1167,7 @@ def test_direct_command_closed_loop_records_description_and_review_instructions(
     assert "Planned duration: `2` s" in guide_text
     assert "Planned control loop: `100` calls at `0.02` s period" in guide_text
     assert "World: `hallway-open@0.2.0`" in guide_text
-    assert "MCAP" in guide_text
+    assert "MCAP, when recorded" in guide_text
     assert "livingproof-evaluator-" not in guide_text
     assert "Run Integrity" not in guide_text
     assert "ai-agent" not in guide_text
@@ -1189,23 +1189,31 @@ def test_direct_command_closed_loop_with_empty_command_records_default_semantics
     assert_conforms(workspace["out"])
 
 
-def test_direct_command_open_loop_omits_closed_loop_plan(workspace):
+def test_open_loop_run_with_command_does_not_record_direct_command_context(workspace):
     outcome = _run(
         workspace,
         name="open-loop-cmd",
         scenario=None,
         command={"velocity_command": [0.2, 0.0, 0.0]},
     )
-    folder = outcome.result_path.parent
-    (desc_entry,) = _artifacts_by_role(outcome, "x-scenario-description")
-    desc_doc = json.loads((folder / desc_entry["path"]).read_text(encoding="utf-8"))
-    assert "Planned closed-loop control" not in desc_doc["mission"]["description"]
-    assert "Planned duration" not in desc_doc["mission"]["description"]
-    (guide_entry,) = _artifacts_by_role(outcome, "review-instructions")
-    guide_text = (folder / guide_entry["path"]).read_text(encoding="utf-8")
-    assert "Planned duration: not specified" in guide_text
-    assert "Planned control loop" not in guide_text
-    verify_run(folder)
+    assert _artifacts_by_role(outcome, "x-scenario-description") == []
+    assert _artifacts_by_role(outcome, "review-instructions") == []
+    verify_run(outcome.result_path.parent)
+    assert_conforms(workspace["out"])
+
+
+def test_open_loop_run_without_robot_does_not_record_direct_command_context(workspace):
+    outcome = _run(
+        workspace,
+        name="open-loop-no-robot",
+        scenario=None,
+        robot=None,
+        duration_s=1,
+        command={"velocity_command": [0.2, 0.0, 0.0]},
+    )
+    assert _artifacts_by_role(outcome, "x-scenario-description") == []
+    assert _artifacts_by_role(outcome, "review-instructions") == []
+    verify_run(outcome.result_path.parent)
     assert_conforms(workspace["out"])
 
 
@@ -1290,12 +1298,16 @@ def test_direct_command_review_instructions_coexist_with_update_evaluators(works
 def test_direct_command_stopped_trial_still_records_planned_context(workspace):
     # Patch spy simulator's run_with_robot to fail after setup.
     spy_path = workspace["plugin"] / "spy_sim.py"
+    original = spy_path.read_text(encoding="utf-8")
+    target = "    def run_with_robot(self, trial, robot):"
+    assert target in original
     spy_path.write_text(
-        spy_path.read_text(encoding="utf-8").replace(
-            "def run_with_robot(self, trial, robot):",
-            "def run_with_robot(self, trial, robot):\n"
-            "            raise RuntimeError('boom during trial')\n"
+        original.replace(
+            target,
+            "    def run_with_robot(self, trial, robot):\n"
+            "        raise RuntimeError('boom during trial')\n"
             "    def _unused(self, trial, robot):",
+            1,
         ),
         encoding="utf-8",
     )
@@ -1321,10 +1333,41 @@ def test_direct_command_stopped_trial_still_records_planned_context(workspace):
     verify_run(failed.result_path.parent)
 
 
-def test_direct_command_md_code_handles_backticks_and_edge_spaces():
-    from livingproof_verifier.runner import _md_code
+def test_direct_command_helpers_handle_absent_optional_fields_and_backticks():
+    from livingproof_verifier.runner import (
+        _direct_command_description,
+        _direct_command_review_instructions,
+        _md_code,
+    )
 
     assert _md_code("drive-hallway") == "`drive-hallway`"
     assert _md_code("a`b") == "``a`b``"
     assert _md_code("`lead") == "`` `lead ``"
     assert _md_code("line1\nline2") == "`line1 line2`"
+
+    desc = _direct_command_description(
+        trial_name="a`b",
+        command={"velocity_command": [0.18, -0.0, 0.0]},
+        duration_s=None,
+        world_name=None,
+        robot_name=None,
+        sim_name="spy",
+        closed_loop_steps=None,
+        control_dt_s=None,
+    )
+    assert "World:" not in desc["mission"]["description"]
+    assert "Robot:" not in desc["mission"]["description"]
+    guide = _direct_command_review_instructions(
+        trial_name="a`b",
+        command={"velocity_command": [0.18, -0.0, 0.0]},
+        duration_s=None,
+        world_name=None,
+        robot_name=None,
+        sim_name="spy",
+        closed_loop_steps=None,
+        control_dt_s=None,
+    )
+    assert "- Trial: ``a`b``" in guide
+    assert "- World:" not in guide
+    assert "- Robot:" not in guide
+    assert "- Planned duration: not specified" in guide
