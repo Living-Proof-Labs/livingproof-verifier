@@ -1113,3 +1113,218 @@ def test_no_trial_name_and_no_scenario_is_a_typed_refusal_with_nothing_written(w
 def test_a_trial_name_without_a_scenario_still_runs_as_before(workspace):
     outcome = _run(workspace, name="named-only", scenario=None)
     assert outcome.result["trial"]["name"] == "named-only"
+
+
+# --- direct-command description and review instructions (#199) --------------------------------
+
+
+def _artifacts_by_role(outcome, role: str) -> list[dict]:
+    return [item for item in outcome.result["artifacts"] if item["role"] == role]
+
+
+def test_direct_command_closed_loop_records_description_and_review_instructions(workspace):
+    outcome = _run(
+        workspace,
+        name="drive-hallway-direct",
+        scenario=None,
+        duration_s=2.0,
+        command={"velocity_command": [0.18, -0.0, 0.5]},
+    )
+    folder = outcome.result_path.parent
+    assert "scenario" not in outcome.result
+    assert _artifacts_by_role(outcome, "x-scenario-spec") == []
+
+    (desc_entry,) = _artifacts_by_role(outcome, "x-scenario-description")
+    assert desc_entry["path"] == "scenario/description.json"
+    assert desc_entry["producer"] == "verifier"
+    assert desc_entry["title"] == "Scenario description"
+    desc_doc = json.loads((folder / desc_entry["path"]).read_text(encoding="utf-8"))
+    assert desc_doc["format"] == "livingproof-direct-command-description/0.1"
+    assert "scenario" not in desc_doc
+    assert "world" not in desc_doc
+    assert desc_doc["mission"]["title"] == "Direct command trial: drive-hallway-direct"
+    assert "success_criteria" not in desc_doc["mission"]
+    mission_text = desc_doc["mission"]["description"]
+    assert "No named scenario was selected." in mission_text
+    assert "drive-hallway-direct" in mission_text
+    assert "velocity_command [0.18, 0, 0.5]" in mission_text
+    assert "forward 0.18 m/s, sideways 0 m/s, turn rate 0.5 rad/s" in mission_text
+    assert "Planned duration: 2 s." in mission_text
+    assert "Planned closed-loop control: 100 calls at 0.02 s period." in mission_text
+    assert "World: hallway-open@0.2.0." in mission_text
+    assert "Robot: mock." in mission_text
+    assert "Simulator: spy." in mission_text
+    assert "not a measured speed or pass/fail criterion" in mission_text
+
+    (guide_entry,) = _artifacts_by_role(outcome, "review-instructions")
+    assert guide_entry["path"] == "review-instructions/direct-command.md"
+    assert guide_entry["producer"] == "verifier"
+    assert guide_entry["media_type"] == "text/markdown"
+    assert guide_entry["title"] == "Direct-command review instructions"
+    guide_text = (folder / guide_entry["path"]).read_text(encoding="utf-8")
+    assert "# Review instructions for direct-command trial: drive-hallway-direct" in guide_text
+    assert "velocity_command [0.18, 0, 0.5]" in guide_text
+    assert "Planned duration: `2` s" in guide_text
+    assert "Planned control loop: `100` calls at `0.02` s period" in guide_text
+    assert "World: `hallway-open@0.2.0`" in guide_text
+    assert "MCAP" in guide_text
+    assert "livingproof-evaluator-" not in guide_text
+    assert "Run Integrity" not in guide_text
+    assert "ai-agent" not in guide_text
+    verify_run(folder)
+    assert_conforms(workspace["out"])
+
+
+def test_direct_command_closed_loop_with_empty_command_records_default_semantics(workspace):
+    outcome = _run(workspace, name="hold-still", scenario=None, duration_s=1)
+    folder = outcome.result_path.parent
+    (desc_entry,) = _artifacts_by_role(outcome, "x-scenario-description")
+    desc_doc = json.loads((folder / desc_entry["path"]).read_text(encoding="utf-8"))
+    assert "empty command ({}" in desc_doc["mission"]["description"]
+    assert "[0, 0, 0]" in desc_doc["mission"]["description"]
+    (guide_entry,) = _artifacts_by_role(outcome, "review-instructions")
+    guide_text = (folder / guide_entry["path"]).read_text(encoding="utf-8")
+    assert "Planned control loop: `50` calls at `0.02` s period" in guide_text
+    verify_run(folder)
+    assert_conforms(workspace["out"])
+
+
+def test_direct_command_open_loop_omits_closed_loop_plan(workspace):
+    outcome = _run(
+        workspace,
+        name="open-loop-cmd",
+        scenario=None,
+        command={"velocity_command": [0.2, 0.0, 0.0]},
+    )
+    folder = outcome.result_path.parent
+    (desc_entry,) = _artifacts_by_role(outcome, "x-scenario-description")
+    desc_doc = json.loads((folder / desc_entry["path"]).read_text(encoding="utf-8"))
+    assert "Planned closed-loop control" not in desc_doc["mission"]["description"]
+    assert "Planned duration" not in desc_doc["mission"]["description"]
+    (guide_entry,) = _artifacts_by_role(outcome, "review-instructions")
+    guide_text = (folder / guide_entry["path"]).read_text(encoding="utf-8")
+    assert "Planned duration: not specified" in guide_text
+    assert "Planned control loop" not in guide_text
+    verify_run(folder)
+    assert_conforms(workspace["out"])
+
+
+def test_named_scenario_run_keeps_catalog_description_without_direct_command_guide(workspace):
+    outcome = _run(workspace)
+    assert _artifacts_by_role(outcome, "review-instructions") == []
+    (desc_entry,) = _artifacts_by_role(outcome, "x-scenario-description")
+    assert desc_entry["sha256"] == _catalog_description_sha256()
+
+
+def test_direct_command_no_simulator_writes_no_context_artifacts(workspace):
+    outcome = _run(
+        workspace,
+        name="no-sim-cmd",
+        scenario=None,
+        sim="",
+        command={"velocity_command": [0.2, 0.0, 0.0]},
+    )
+    assert _artifacts_by_role(outcome, "x-scenario-description") == []
+    assert _artifacts_by_role(outcome, "review-instructions") == []
+
+
+def test_direct_command_review_instructions_coexist_with_update_evaluators(workspace, tmp_path):
+    from livingproof_verifier.update_evaluator import update_evaluators
+
+    outcome = _run(
+        workspace,
+        name="with-later-review",
+        scenario=None,
+        duration_s=1,
+        command={"velocity_command": [0.18, 0.0, 0.0]},
+    )
+    bundle_dir = tmp_path / "bundle"
+    eval_dir = bundle_dir / "evaluators" / "reviewer"
+    (eval_dir / "output").mkdir(parents=True)
+    (eval_dir / "result.json").write_text(json.dumps({"verdict": "PASS"}), encoding="utf-8")
+    (eval_dir / "output" / "guide.md").write_text("# Reviewer guide\n", encoding="utf-8")
+    bundle_path = bundle_dir / "bundle.json"
+    bundle_path.write_text(
+        json.dumps(
+            [
+                {
+                    "evaluator": {
+                        "id": "reviewer",
+                        "title": "Reviewer",
+                        "version": "1.0.0",
+                        "verdict": "PASS",
+                        "participation": "advisory",
+                    },
+                    "files": [
+                        {
+                            "path": "evaluators/reviewer/result.json",
+                            "role": "evaluator-result",
+                            "title": "Result",
+                            "description": "Result JSON.",
+                        },
+                        {
+                            "path": "evaluators/reviewer/output/guide.md",
+                            "role": "review-instructions",
+                            "title": "Reviewer instructions",
+                            "description": "Additional instructions.",
+                        },
+                    ],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    updated = update_evaluators(outcome.result_path.parent, bundle_path, tmp_path / "updated")
+    guide_paths = [
+        item["path"]
+        for item in updated.manifest["artifacts"]
+        if item["role"] == "review-instructions"
+    ]
+    assert guide_paths == [
+        "review-instructions/direct-command.md",
+        "evaluators/reviewer/output/guide.md",
+    ]
+    verify_run(tmp_path / "updated")
+
+
+def test_direct_command_stopped_trial_still_records_planned_context(workspace):
+    # Patch spy simulator's run_with_robot to fail after setup.
+    spy_path = workspace["plugin"] / "spy_sim.py"
+    spy_path.write_text(
+        spy_path.read_text(encoding="utf-8").replace(
+            "def run_with_robot(self, trial, robot):",
+            "def run_with_robot(self, trial, robot):\n"
+            "            raise RuntimeError('boom during trial')\n"
+            "    def _unused(self, trial, robot):",
+        ),
+        encoding="utf-8",
+    )
+    sys.modules.pop("spy_sim", None)
+    with pytest.raises(VerificationExecutionError) as exc_info:
+        _run(
+            workspace,
+            name="stopped-direct-fail",
+            scenario=None,
+            duration_s=1,
+            command={"velocity_command": [0.18, 0.0, 0.0]},
+        )
+    failed = exc_info.value.outcome
+    assert failed is not None
+    assert failed.result["verdict"] == "INCONCLUSIVE"
+    assert _artifacts_by_role(failed, "stop-record")
+    (desc_entry,) = _artifacts_by_role(failed, "x-scenario-description")
+    desc_doc = json.loads((failed.result_path.parent / desc_entry["path"]).read_text("utf-8"))
+    assert "Planned duration: 1 s." in desc_doc["mission"]["description"]
+    (guide_entry,) = _artifacts_by_role(failed, "review-instructions")
+    guide_text = (failed.result_path.parent / guide_entry["path"]).read_text("utf-8")
+    assert "Planned duration: `1` s" in guide_text
+    verify_run(failed.result_path.parent)
+
+
+def test_direct_command_md_code_handles_backticks_and_edge_spaces():
+    from livingproof_verifier.runner import _md_code
+
+    assert _md_code("drive-hallway") == "`drive-hallway`"
+    assert _md_code("a`b") == "``a`b``"
+    assert _md_code("`lead") == "`` `lead ``"
+    assert _md_code("line1\nline2") == "`line1 line2`"
