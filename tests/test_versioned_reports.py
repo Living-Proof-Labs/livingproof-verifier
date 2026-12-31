@@ -6,56 +6,63 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
+def _step_block(text: str, name: str) -> str:
+    match = re.search(
+        rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |\Z)",
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, f"missing step: {name}"
+    return match.group(1)
+
+
+def _job_block(text: str, job: str) -> str:
+    match = re.search(
+        rf"^  {re.escape(job)}:\n(.*?)(?=^  [a-z0-9-]+:|\Z)",
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, f"missing job: {job}"
+    return match.group(1)
+
+
 def test_versioned_reports_cutover_and_preserve_previous() -> None:
     report_prefix = "Living-Proof-Labs/report-action@"
-    release = yaml.safe_load((WORKFLOWS / "release.yml").read_text())
-    deploy_steps = release["jobs"]["deploy-docs"]["steps"]
-    publish = next(
-        s for s in deploy_steps if s.get("name") == "Publish initial versioned release reports"
-    )
-    assert publish["uses"].startswith(report_prefix)
-    pin = publish["uses"].removeprefix(report_prefix)
-    assert re.fullmatch(r"[0-9a-f]{40}", pin)
-    assert publish["with"]["viewer-dir"] == "${{ runner.temp }}/verifier-release-viewer"
-    assert publish["with"]["report-version"] == "${{ needs.release.outputs.version }}"
-    assert publish["with"]["output"] == "${{ runner.temp }}/release-manual/reports"
-    assert publish["with"]["upload-artifact"] == "false"
-    assert publish["with"]["reporter-version"] == "5.23.0"
-    assert publish["with"]["results-version"] == "4.11.3"
-    assert "previous-site" not in publish["with"]
+    deploy_text = _job_block((WORKFLOWS / "release.yml").read_text(), "deploy-docs")
+    publish = _step_block(deploy_text, "Publish initial versioned release reports")
+    pin_match = re.search(rf"uses:\s+{re.escape(report_prefix)}([0-9a-f]{{40}})\b", publish)
+    assert pin_match is not None
+    pin = pin_match.group(1)
+    assert "viewer-dir: ${{ runner.temp }}/verifier-release-viewer" in publish
+    assert "report-version: ${{ needs.release.outputs.version }}" in publish
+    assert "output: ${{ runner.temp }}/release-manual/reports" in publish
+    assert "upload-artifact: 'false'" in publish
+    assert "reporter-version: '5.23.0'" in publish
+    assert "results-version: '4.11.3'" in publish
+    assert "previous-site:" not in publish
 
-    assemble = next(s for s in deploy_steps if s.get("name") == "Assemble open PR previews")
-    assert assemble["with"]["overlay-subdir"] == "docs/reports"
-    deploy_names = [s.get("name") for s in deploy_steps]
-    assert deploy_names.index("Publish initial versioned release reports") < deploy_names.index(
-        "Assemble open PR previews"
+    assemble = _step_block(deploy_text, "Assemble open PR previews")
+    assert "overlay-subdir: docs/reports" in assemble
+    assert deploy_text.index("- name: Publish initial versioned release reports") < (
+        deploy_text.index("- name: Assemble open PR previews")
     )
 
-    previews = yaml.safe_load((WORKFLOWS / "manual-previews.yml").read_text())
-    preview_steps = previews["jobs"]["publish-previews"]["steps"]
-    preserve = next(
-        s for s in preview_steps if s.get("name") == "Preserve published versioned reports"
-    )
-    assert preserve["uses"] == f"{report_prefix}{pin}"
-    assert preserve["with"]["preserve-previous"] == "true"
-    assert (
-        preserve["with"]["previous-site"]
-        == "https://docs.livingprooflabs.com/livingproof-verifier/"
-    )
-    assert preserve["with"]["output"] == "${{ github.workspace }}/artifacts/manual/html/reports"
-    assert preserve["with"]["upload-artifact"] == "false"
-    assert preserve["with"]["reporter-version"] == "5.23.0"
-    assert preserve["with"]["results-version"] == "4.11.3"
+    previews_text = (WORKFLOWS / "manual-previews.yml").read_text()
+    preserve = _step_block(previews_text, "Preserve published versioned reports")
+    assert f"uses: {report_prefix}{pin}" in preserve
+    assert "preserve-previous: 'true'" in preserve
+    assert "previous-site: https://docs.livingprooflabs.com/livingproof-verifier/" in preserve
+    assert "output: ${{ github.workspace }}/artifacts/manual/html/reports" in preserve
+    assert "upload-artifact: 'false'" in preserve
+    assert "reporter-version: '5.23.0'" in preserve
+    assert "results-version: '4.11.3'" in preserve
 
-    preview_assemble = next(s for s in preview_steps if s.get("id") == "assemble")
-    assert preview_assemble["with"]["overlay-subdir"] == "docs/reports"
-    preview_names = [s.get("name") for s in preview_steps]
-    assert preview_names.index("Preserve published versioned reports") < preview_names.index(
-        "Assemble open PR previews over latest release"
+    preview_assemble = _step_block(previews_text, "Assemble open PR previews over latest release")
+    assert "overlay-subdir: docs/reports" in preview_assemble
+    assert previews_text.index("- name: Preserve published versioned reports") < (
+        previews_text.index("- name: Assemble open PR previews over latest release")
     )
