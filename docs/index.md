@@ -46,6 +46,23 @@ livingproof verifier run --config verifier.json --output results/
 Every command and option is on the [Commands](../commands.md) page. What the
 verifier writes is on [Contracts](../contracts.md).
 
+## Versioned reports
+
+Each release with an available `catalog-offline-report` artifact publishes
+the offline catalog demo report at
+[Reports by version](https://docs.livingprooflabs.com/livingproof-verifier/reports/),
+with stable per-version links (while retained) at
+`/livingproof-verifier/reports/<version>/index.html#run=<uuid>` alongside the
+rolling overlay at `/livingproof-verifier/docs/reports/`. Earlier versions are
+carried forward from the live site using the default retention limit of 10
+unprotected versions and the 950 MB site size guard. Releases without that
+artifact and pull request preview deployments preserve the published versioned
+reports directory.
+
+First versioned release report:
+[v20.24.0](https://docs.livingprooflabs.com/livingproof-verifier/reports/20.24.0/index.html)
+(published by [Release run 52977590506](https://github.com/Living-Proof-Labs/livingproof-verifier/actions/runs/52977590506)).
+
 - [Documentation home](https://docs.livingprooflabs.com/)
 - [Repository overview](../README.md)
 - [Contribute](contribute.md)
