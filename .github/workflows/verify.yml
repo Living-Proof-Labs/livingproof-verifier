@@ -100,7 +100,7 @@ jobs:
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
       - name: Build candidate wheel, source archive, and checksums
         id: package
-        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@69f16ab7687c9876f852408ebda34790c08775af # v1.4.13
+        uses: Living-Proof-Labs/pypi-action/.github/actions/package-python@d3254ba995c77f2e0a1729170e87933ac422144e # v1.4.14
         with:
           version: ${{ needs.release-candidate.outputs.pep440-version }}
           out-dir: dist
