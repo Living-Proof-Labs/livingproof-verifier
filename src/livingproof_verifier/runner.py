@@ -519,13 +519,13 @@ def _validate_evaluator_spec(spec: Any) -> dict[str, Any]:
     return spec
 
 
-def _load_evaluator_spec(entry: Any, base_dir: Path | None) -> dict[str, Any]:
+def _load_evaluator_entry(entry: Any, base_dir: Path | None) -> tuple[dict[str, Any], str | None]:
     if isinstance(entry, str):
         package_name, expected_version, selected_id = _parse_evaluator_package_ref(entry)
-        return _load_package_evaluator_spec(package_name, expected_version, selected_id)
+        return _resolve_package_evaluator_spec(package_name, expected_version, selected_id)
     if not isinstance(entry, dict):
         raise VerificationExecutionError(
-            "Each evaluator entry must be a JSON object or '<package>@<version>'."
+            "Each evaluator entry must be a JSON object, '<package>', or '<package>@<version>'."
         )
     if "descriptor" in entry:
         if "package" in entry:
@@ -538,11 +538,16 @@ def _load_evaluator_spec(entry: Any, base_dir: Path | None) -> dict[str, Any]:
         spec = _load_json(desc_path, "evaluator descriptor")
     elif "package" in entry and not (isinstance(entry["package"], dict) and "entrypoint" in entry):
         package_name, expected_version, selected_id = _parse_evaluator_package_ref(entry)
-        return _load_package_evaluator_spec(package_name, expected_version, selected_id)
+        return _resolve_package_evaluator_spec(package_name, expected_version, selected_id)
     else:
         spec = entry
 
-    return _validate_evaluator_spec(spec)
+    return _validate_evaluator_spec(spec), None
+
+
+def _load_evaluator_spec(entry: Any, base_dir: Path | None) -> dict[str, Any]:
+    spec, _ = _load_evaluator_entry(entry, base_dir)
+    return spec
 
 
 def _expand_arguments(
@@ -809,22 +814,24 @@ _EVALUATOR_PACKAGE_SCAN_SKIP_DIRS = frozenset(
 )
 
 
-def _parse_evaluator_package_ref(entry: str | dict[str, Any]) -> tuple[str, str, str | None]:
-    """Parse ``<package>@<version>`` or ``{"package", "version", optional "id"}``."""
+def _parse_evaluator_package_ref(entry: str | dict[str, Any]) -> tuple[str, str | None, str | None]:
+    """Parse ``<package>[@<version>]`` or ``{"package", optional "version", optional "id"}``."""
     if isinstance(entry, str):
         if "@" not in entry:
-            raise VerificationExecutionError(
-                f"Evaluator reference {entry!r} must look like <package>@<version>, "
-                'or use {"descriptor": "..."}.'
-            )
+            if _EVALUATOR_PACKAGE_NAME.fullmatch(entry) is None:
+                raise VerificationExecutionError(
+                    f"Evaluator reference {entry!r} must look like <package> or "
+                    '<package>@<version>, or use {"descriptor": "..."}.'
+                )
+            return entry, None, None
         pkg_name, version = entry.split("@", 1)
         if (
             _EVALUATOR_PACKAGE_NAME.fullmatch(pkg_name) is None
             or _PROVIDER_VERSION.fullmatch(version) is None
         ):
             raise VerificationExecutionError(
-                f"Evaluator reference {entry!r} must look like <package>@<version>, "
-                'or use {"descriptor": "..."}.'
+                f"Evaluator reference {entry!r} must look like <package> or "
+                '<package>@<version>, or use {"descriptor": "..."}.'
             )
         return pkg_name, version, None
 
@@ -841,6 +848,7 @@ def _parse_evaluator_package_ref(entry: str | dict[str, Any]) -> tuple[str, str,
             "Evaluator 'package' must be a non-empty distribution name or '<package>@<version>'."
         )
 
+    version: str | None
     if "@" in raw_pkg:
         if "version" in entry:
             raise VerificationExecutionError(
@@ -860,12 +868,15 @@ def _parse_evaluator_package_ref(entry: str | dict[str, Any]) -> tuple[str, str,
                 f"Evaluator package name {raw_pkg!r} is not a valid distribution name."
             )
         pkg_name = raw_pkg
-        raw_version = entry.get("version")
-        if not isinstance(raw_version, str) or _PROVIDER_VERSION.fullmatch(raw_version) is None:
-            raise VerificationExecutionError(
-                f"Evaluator package {pkg_name!r} requires a valid 'version' string."
-            )
-        version = raw_version
+        if "version" in entry:
+            raw_version = entry["version"]
+            if not isinstance(raw_version, str) or _PROVIDER_VERSION.fullmatch(raw_version) is None:
+                raise VerificationExecutionError(
+                    f"Evaluator package {pkg_name!r} requires a valid 'version' string."
+                )
+            version = raw_version
+        else:
+            version = None
 
     selected_id: str | None = None
     if "id" in entry:
@@ -1145,10 +1156,10 @@ def _read_package_descriptor_candidate(
     return is_primary, _validate_evaluator_spec(doc)
 
 
-def _load_package_evaluator_spec(
-    package_name: str, expected_version: str, selected_id: str | None
-) -> dict[str, Any]:
-    """Resolve and load an evaluator descriptor from an installed Python package."""
+def _resolve_package_evaluator_spec(
+    package_name: str, expected_version: str | None, selected_id: str | None
+) -> tuple[dict[str, Any], str]:
+    """Resolve and load an evaluator descriptor and version from an installed Python package."""
     try:
         dist = distribution(package_name)
     except PackageNotFoundError as exc:
@@ -1157,11 +1168,17 @@ def _load_package_evaluator_spec(
         ) from exc
 
     installed = dist.version
-    if not installed or installed != expected_version:
+    if expected_version is not None:
+        if not installed or installed != expected_version:
+            raise VerificationExecutionError(
+                f"Evaluator package {dist.name!r} is installed at version "
+                f"{installed or 'unknown'}, not {expected_version}."
+            )
+    elif not installed:
         raise VerificationExecutionError(
-            f"Evaluator package {dist.name!r} is installed at version "
-            f"{installed or 'unknown'}, not {expected_version}."
+            f"Evaluator package {dist.name!r} has no installed version."
         )
+    pkg_label = f"{dist.name!r}@{installed}"
 
     descriptors: list[tuple[bool, dict[str, Any]]] = []
     for candidate_path, containment_root in _evaluator_descriptor_candidates(dist):
@@ -1172,42 +1189,48 @@ def _load_package_evaluator_spec(
     if selected_id is not None:
         matches = [spec for _, spec in descriptors if spec["id"] == selected_id]
         if len(matches) == 1:
-            return matches[0]
+            return matches[0], installed
         if len(matches) > 1:
             raise VerificationExecutionError(
-                f"Evaluator id {selected_id!r} matched multiple descriptors in package "
-                f"{dist.name!r}@{expected_version}."
+                f"Evaluator id {selected_id!r} matched multiple descriptors in package {pkg_label}."
             )
         available = ", ".join(sorted({spec["id"] for _, spec in descriptors})) or "none"
         raise VerificationExecutionError(
             f"Evaluator id {selected_id!r} was not found in package "
-            f"{dist.name!r}@{expected_version}; available descriptors: {available}."
+            f"{pkg_label}; available descriptors: {available}."
         )
 
     primary = [spec for is_primary, spec in descriptors if is_primary]
     if len(primary) == 1:
-        return primary[0]
+        return primary[0], installed
     if len(primary) > 1:
         ids = ", ".join(sorted(spec["id"] for spec in primary))
         raise VerificationExecutionError(
-            f"Evaluator package {dist.name!r}@{expected_version} provides multiple "
+            f"Evaluator package {pkg_label} provides multiple "
             f"'{EVALUATOR_DESCRIPTOR_FILE}' descriptors ({ids}); specify 'id' to select one."
         )
 
     all_specs = [spec for _, spec in descriptors]
     if len(all_specs) == 1:
-        return all_specs[0]
+        return all_specs[0], installed
     if len(all_specs) > 1:
         ids = ", ".join(sorted(spec["id"] for spec in all_specs))
         raise VerificationExecutionError(
-            f"Evaluator package {dist.name!r}@{expected_version} provides multiple "
+            f"Evaluator package {pkg_label} provides multiple "
             f"descriptors ({ids}); specify 'id' in the evaluator entry to select one."
         )
 
     raise VerificationExecutionError(
-        f"Evaluator package {dist.name!r}@{expected_version} does not ship "
+        f"Evaluator package {pkg_label} does not ship "
         f"'{EVALUATOR_DESCRIPTOR_FILE}' or a matching implementation descriptor."
     )
+
+
+def _load_package_evaluator_spec(
+    package_name: str, expected_version: str | None, selected_id: str | None
+) -> dict[str, Any]:
+    spec, _ = _resolve_package_evaluator_spec(package_name, expected_version, selected_id)
+    return spec
 
 
 def _parse_provider_ref(raw: str, *, source: str, require_version: bool) -> tuple[str, str | None]:
@@ -4111,7 +4134,9 @@ def run_verification(
     if not isinstance(raw_evaluators, list) or not raw_evaluators:
         raise VerificationExecutionError("Configuration requires at least one evaluator.")
 
-    specs = [_load_evaluator_spec(entry, base_dir) for entry in raw_evaluators]
+    loaded_evaluators = [_load_evaluator_entry(entry, base_dir) for entry in raw_evaluators]
+    specs = [spec for spec, _ in loaded_evaluators]
+    evaluator_package_versions = [pkg_version for _, pkg_version in loaded_evaluators]
     seen_eval_ids: set[str] = set()
     for spec in specs:
         eval_id = spec["id"]
@@ -4557,6 +4582,9 @@ def run_verification(
                     producer=eval_id,
                     dest=result_dest,
                 )
+
+            if eval_version == "unknown" and evaluator_package_versions[position] is not None:
+                eval_version = evaluator_package_versions[position]
 
             recorded = {path for path, _ in result_sources}
             for extra in sorted(p for p in result_subdir.rglob("*") if p.is_file()):

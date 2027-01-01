@@ -32,7 +32,12 @@ def _write_json(path: Path, data: Any) -> Path:
 
 
 def _write_eval_module(
-    root: Path, pkg_mod: str, *, verdict: str = "PASS", fail_import: bool = False
+    root: Path,
+    pkg_mod: str,
+    *,
+    verdict: str = "PASS",
+    fail_import: bool = False,
+    result_version: str | None = "1.2.3",
 ) -> None:
     mod_dir = root / pkg_mod
     mod_dir.mkdir(parents=True, exist_ok=True)
@@ -56,9 +61,12 @@ def main() -> None:
     args = parser.parse_args()
     out = Path(args.result_out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    eval_block = {{"id": args.eval_id, "title": args.eval_id}}
+    if {result_version!r} is not None:
+        eval_block["version"] = {result_version!r}
     payload = {{
         "format": "livingproof-evaluator-result/1",
-        "evaluator": {{"id": args.eval_id, "version": "1.2.3", "title": args.eval_id}},
+        "evaluator": eval_block,
         "verdict": {verdict!r},
     }}
     out.write_text(json.dumps(payload), encoding="utf-8")
@@ -853,9 +861,13 @@ def test_security_corruption_duplicates_and_malformed_entry_refusals(
             "Duplicate evaluator id 'good-id'",
         ),
         ([{"package": "empty-mod-pkg", "version": "1.0.0"}], "requires entrypoint.module"),
-        (["bare-package-name"], "must look like <package>@<version>"),
-        (["/some/path.json"], "must look like <package>@<version>"),
-        ([{"package": "good-pkg"}], "requires a valid 'version'"),
+        (["/some/path.json"], "must look like <package> or <package>@<version>"),
+        (["bad name"], "must look like <package> or <package>@<version>"),
+        (["good-pkg@"], "must look like <package> or <package>@<version>"),
+        (["@1.0.0"], "must look like <package> or <package>@<version>"),
+        ([{"package": "good-pkg", "version": None}], "requires a valid 'version'"),
+        ([{"package": "good-pkg", "version": ""}], "requires a valid 'version'"),
+        ([{"package": "good-pkg", "version": "bad/ver"}], "requires a valid 'version'"),
         ([{"package": "good-pkg@1.0.0", "version": "1.0.0"}], "cannot specify both"),
         (
             [{"package": "good-pkg", "version": "1.0.0", "descriptor": "a.json"}],
@@ -868,6 +880,131 @@ def test_security_corruption_duplicates_and_malformed_entry_refusals(
     for idx, (evaluators, expected_msg) in enumerate(cases):
         out = tmp_path / f"bad_out_{idx}"
         cfg = _write_config(tmp_path, evaluators, name=f"bad_{idx}.json")
+        res = CliRunner().invoke(verify, ["run", "--config", str(cfg), "--output", str(out)])
+        assert res.exit_code == 1, f"case {idx} output: {res.output}"
+        assert expected_msg in res.output, f"case {idx}: {res.output}"
+        assert not out.exists()
+
+
+def test_unversioned_package_refs_resolve_and_record_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    _install_site_packages(monkeypatch, site)
+
+    _write_eval_module(site, "eval_bare", result_version=None)
+    _write_eval_module(site, "eval_dict", result_version="2.5.0")
+    _write_eval_module(site, "eval_multi")
+
+    _write_json(
+        site / "eval_bare" / "livingproof-evaluator.json",
+        _descriptor("bare-eval", "eval_bare", package_name="livingproof-eval-bare"),
+    )
+    _write_json(
+        site / "eval_dict" / "descriptors" / "only.json",
+        _descriptor("dict-eval", "eval_dict", package_name="livingproof-eval-dict"),
+    )
+    _write_json(
+        site / "eval_multi" / "livingproof-evaluator.json",
+        _descriptor("multi-default", "eval_multi", package_name="combo-unver-eval"),
+    )
+    _write_json(
+        site / "eval_multi" / "variants" / "strict.json",
+        _descriptor("multi-strict", "eval_multi", package_name="combo-unver-eval"),
+    )
+
+    _create_dist_info(
+        site,
+        "livingproof-eval-bare",
+        "2.4.0",
+        [
+            "eval_bare/__init__.py,,",
+            "eval_bare/__main__.py,,",
+            "eval_bare/livingproof-evaluator.json,,",
+        ],
+    )
+    _create_dist_info(
+        site,
+        "livingproof-eval-dict",
+        "2.5.0",
+        [
+            "eval_dict/__init__.py,,",
+            "eval_dict/__main__.py,,",
+            "eval_dict/descriptors/only.json,,",
+        ],
+    )
+    _create_dist_info(
+        site,
+        "combo-unver-eval",
+        "3.0.1",
+        [
+            "eval_multi/__init__.py,,",
+            "eval_multi/__main__.py,,",
+            "eval_multi/livingproof-evaluator.json,,",
+            "eval_multi/variants/strict.json,,",
+        ],
+    )
+
+    cfg = _write_config(
+        tmp_path,
+        [
+            "livingproof-eval-bare",
+            {"package": "livingproof-eval-dict"},
+            {"package": "combo-unver-eval", "id": "multi-strict"},
+        ],
+    )
+    outcome = run_verification(cfg, tmp_path / "results")
+    assert outcome.verdict == "PASS"
+    run_doc = json.loads(outcome.result_path.read_text(encoding="utf-8"))
+    assert [(e["id"], e["version"]) for e in run_doc["evaluators"]] == [
+        ("bare-eval", "2.4.0"),
+        ("dict-eval", "2.5.0"),
+        ("multi-strict", "1.2.3"),
+    ]
+    recorded_pkgs = {
+        pkg["distribution"]: pkg["version"] for pkg in run_doc["provenance"]["packages"]
+    }
+    assert recorded_pkgs["livingproof-eval-bare"] == "2.4.0"
+    assert recorded_pkgs["livingproof-eval-dict"] == "2.5.0"
+
+
+def test_unversioned_package_ref_missing_and_ambiguous_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site = tmp_path / "site"
+    _install_site_packages(monkeypatch, site)
+    _write_eval_module(site, "ambig_unver")
+    _write_json(
+        site / "ambig_unver" / "descriptors" / "one.json",
+        _descriptor("one-eval", "ambig_unver", package_name="ambig-unver-pkg"),
+    )
+    _write_json(
+        site / "ambig_unver" / "descriptors" / "two.json",
+        _descriptor("two-eval", "ambig_unver", package_name="ambig-unver-pkg"),
+    )
+    _create_dist_info(
+        site,
+        "ambig-unver-pkg",
+        "1.4.0",
+        [
+            "ambig_unver/__init__.py,,",
+            "ambig_unver/__main__.py,,",
+            "ambig_unver/descriptors/one.json,,",
+            "ambig_unver/descriptors/two.json,,",
+        ],
+    )
+
+    _forbid_robot_and_sim_calls(monkeypatch)
+    cases: list[tuple[list[Any], str]] = [
+        (["missing-unver-pkg"], "not installed"),
+        ([{"package": "missing-unver-pkg"}], "not installed"),
+        (["ambig-unver-pkg"], "specify 'id'"),
+        ([{"package": "ambig-unver-pkg"}], "one-eval, two-eval"),
+        ([{"package": "ambig-unver-pkg", "id": "unknown-id"}], "not found in package"),
+    ]
+    for idx, (evaluators, expected_msg) in enumerate(cases):
+        out = tmp_path / f"unver_err_{idx}"
+        cfg = _write_config(tmp_path, evaluators, name=f"unver_err_{idx}.json")
         res = CliRunner().invoke(verify, ["run", "--config", str(cfg), "--output", str(out)])
         assert res.exit_code == 1, f"case {idx} output: {res.output}"
         assert expected_msg in res.output, f"case {idx}: {res.output}"

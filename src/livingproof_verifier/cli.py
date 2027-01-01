@@ -42,13 +42,14 @@ LIVINGPROOF_VERIFIER_EVALUATOR takes space-separated paths.
 
 \b
 Each entry in the config's evaluators list may reference an installed evaluator
-package as {"package": "<name>", "version": "<version>"} (with optional "id" when a
-package bundles more than one descriptor), "<package>@<version>", a descriptor file
-{"descriptor": "<path>"}, or an inline descriptor object. Packaged evaluators are
-resolved from installed package metadata without importing the package, using
-livingproof-evaluator.json or a packaged implementation descriptor; a missing package,
-version mismatch, missing descriptor, or ambiguous multi-descriptor package without
-"id" is exit 1 and writes no run folder.
+package as {"package": "<name>"} or {"package": "<name>", "version": "<version>"}
+(with optional "id" when a package bundles more than one descriptor), "<package>",
+"<package>@<version>", a descriptor file {"descriptor": "<path>"}, or an inline
+descriptor object. Packaged evaluators are resolved from installed package metadata
+without importing the package, using livingproof-evaluator.json or a packaged
+implementation descriptor; a missing package, version mismatch, missing descriptor,
+or ambiguous multi-descriptor package without "id" is exit 1 and writes no run
+folder.
 
 \b
 With --sim NAME (or trial.sim "<id>@<version>" in the config) the simulator is set up with the trial name, the config's optional
