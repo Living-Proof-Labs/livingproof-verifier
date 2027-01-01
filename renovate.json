@@ -12,5 +12,36 @@
     "pip-compile",
     "custom.regex",
     "pep621"
+  ],
+  "packageRules": [
+    {
+      "description": "Keep custom-tracked Living Proof runtime images on stable, full release tags while -development continues to track its -development tag.",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/living-proof-labs/livingproof"
+      ],
+      "allowedVersions": "/^[0-9]+\\.[0-9]+\\.[0-9]+$/"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Track the digest-pinned Living Proof runtime image used by versioned report publishing workflows",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github\\/workflows\\/release\\.yml$/",
+        "/^\\.github\\/workflows\\/manual-previews\\.yml$/"
+      ],
+      "matchStrings": [
+        "(?:^|\\r?\\n)[ \\t]+image:[ \\t]+ghcr\\.io/living-proof-labs/livingproof:(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[0-9a-f]{64})[ \\t]*(?:\\r?\\n|$)"
+      ],
+      "depNameTemplate": "ghcr.io/living-proof-labs/livingproof",
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    }
   ]
 }
