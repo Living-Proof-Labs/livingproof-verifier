@@ -52,24 +52,24 @@ Unless the config sets them, `trial.duration_s` is the scenario's `time_limit` a
 
 With no extra configuration, scenarios come from the installed `livingproof-scenario-parameters` package and a `trial.world` of `{"id", "version"}` comes from the installed `livingproof-worlds` package, as before.
 
-A configuration can add plain files copied to absolute paths, for example inside a Docker image, with a top-level `catalog` object:
+A configuration can add plain files with a top-level `catalog` object, using either absolute paths (for example inside a Docker image) or paths relative to the configuration file's directory (the same way as `trial.world.document`, profile paths, and evaluator descriptors):
 
 ```json
 {
   "format": "livingproof-verifier-config/2.0.0",
   "catalog": {
-    "scenarios": ["/opt/customer/scenarios"],
-    "worlds": ["/opt/customer/worlds"]
+    "scenarios": ["catalog/scenarios"],
+    "worlds": ["catalog/worlds"]
   },
   "trial": {"scenario": "accessible-doorway-ada@0.1.0", "world": {"id": "customer-hallway", "version": "0.1.0"}}
 }
 ```
 
-Each list entry is an absolute file or directory path, or `{"path": "<absolute path>", "override": true}`. A scenario path is a `parameters.json` file, a directory holding one, or a directory whose subdirectories (one or two levels down, so `<id>/parameters.json` or a namespaced `<namespace>/<id>/parameters.json`) hold them. A world path is a `world.json` file, a directory holding one, or a directory of `<id>/<version>/world.json`. Several scenario files can be supplied. The files need no Python package.
+Each list entry is a file or directory path (absolute, or relative to the configuration file's directory), or `{"path": "<path>", "override": true}`. A scenario path is a `parameters.json` file, a directory holding one, or a directory whose subdirectories (one or two levels down, so `<id>/parameters.json` or a namespaced `<namespace>/<id>/parameters.json`) hold them. A world path is a `world.json` file, a directory holding one, or a directory of `<id>/<version>/world.json`. Several scenario files can be supplied. The files need no Python package.
 
 Extra entries add to the built-in catalog, so one configuration can run built-in scenarios and scenarios from extra paths, and a scenario from an extra path can name either a built-in world or a world from an extra path. An extra scenario `<id>@<revision>` or world `<id>@<content_version>` that repeats a built-in one is refused, unless its entry sets `"override": true`, which replaces the built-in entry explicitly. The same id from two extra paths is always refused. Scenario ids keep the form `[a-z0-9-]+`, so a namespace is part of the id itself (for example `anybotics-doorway`).
 
-A relative path, a missing path, or an invalid file is exit `1` with a message naming the `catalog` entry, and no run folder is written. The run records the exact scenario and world bytes it resolved, with their SHA-256, whichever catalog they came from. Loading reads only local files: no repository checkout and no network.
+A relative path in a packaged configuration (`packaged:<robot>/<scenario>`, which has no configuration file directory), a missing path, or an invalid file is exit `1` with a message naming the `catalog` entry, and no run folder is written. The run records the exact scenario and world bytes it resolved, with their SHA-256, whichever catalog they came from. Loading reads only local files: no repository checkout and no network.
 
 Customer scenario and world files are plain files and need no Python package of their own. If `livingproof-worlds` is not installed, worlds from `trial.world.document` or from `catalog.worlds` still load. `livingproof-scenario-parameters` stays required because it provides the shared resolver that turns a scenario spec into limits.
 

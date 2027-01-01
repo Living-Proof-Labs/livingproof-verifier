@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Scenario specs and worlds load from extra absolute catalog paths beside the built-in catalog (#176)."""
+"""Scenario specs and worlds load from extra catalog paths beside the built-in catalog (#176, #200)."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -160,11 +161,118 @@ def test_several_scenario_files_in_one_directory_and_namespaced_layout(workspace
         )
 
 
+def test_relative_catalog_paths_resolve_against_config_dir_not_cwd(workspace, monkeypatch):
+    # Place private catalog beside config.json and a parent-relative sibling above it.
+    scenarios = workspace["dir"] / "catalog" / "private-hallway"
+    folder = _private_scenario(scenarios, "accessible-doorway-ada", "customer-hallway")
+    desc_bytes = json.dumps(
+        {
+            "scenario": {"id": "accessible-doorway-ada", "revision": "0.2.0"},
+            "world": {"id": "customer-hallway", "content_version": "0.2.0"},
+            "mission": {"title": "Relative scenario", "description": "Loaded relative to config."},
+        }
+    ).encode("utf-8")
+    (folder / "description.json").write_bytes(desc_bytes)
+    worlds = workspace["root"] / "shared-worlds"
+    _private_world(worlds, "customer-hallway")
+
+    # Place cwd one level deeper so ../shared-worlds does not alias the real worlds dir;
+    # resolving either scenarios or worlds against cwd would load the wrong files.
+    decoy_cwd = workspace["root"] / "other" / "cwd"
+    decoy_folder = _private_scenario(
+        decoy_cwd / "catalog" / "private-hallway", "accessible-doorway-ada", "customer-hallway"
+    )
+    decoy_spec = json.loads((decoy_folder / "parameters.json").read_text(encoding="utf-8"))
+    decoy_spec["parameters"]["command_speed"]["value"] = 0.9
+    (decoy_folder / "parameters.json").write_text(json.dumps(decoy_spec), encoding="utf-8")
+    decoy_worlds = workspace["root"] / "other" / "shared-worlds"
+    decoy_world_dir = _private_world(decoy_worlds, "customer-hallway")
+    decoy_world = json.loads((decoy_world_dir / "world.json").read_text(encoding="utf-8"))
+    decoy_world["$comment"] = "decoy"
+    (decoy_world_dir / "world.json").write_text(json.dumps(decoy_world), encoding="utf-8")
+    monkeypatch.chdir(decoy_cwd)
+
+    outcome = _run(
+        workspace,
+        "accessible-doorway-ada@0.2.0",
+        {
+            "scenarios": ["catalog/private-hallway/accessible-doorway-ada/parameters.json"],
+            "worlds": ["../shared-worlds"],
+        },
+        world={"id": "customer-hallway", "version": "0.2.0"},
+    )
+    run_dir = _run_dir(outcome)
+    spec = (folder / "parameters.json").read_bytes()
+    world = (worlds / "customer-hallway" / "0.2.0" / "world.json").read_bytes()
+    assert (run_dir / "scenario" / "parameters.json").read_bytes() == spec
+    assert (run_dir / "scenario" / "description.json").read_bytes() == desc_bytes
+    assert (run_dir / "world" / "world.json").read_bytes() == world
+    run_doc = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert run_doc["scenario"]["id"] == "accessible-doorway-ada"
+    assert run_doc["scenario"]["sha256"] == hashlib.sha256(spec).hexdigest()
+    assert run_doc["world"]["id"] == "customer-hallway"
+    assert run_doc["world"]["sha256"] == hashlib.sha256(world).hexdigest()
+
+
+def test_relative_catalog_override_object_replaces_builtin(workspace):
+    scenarios = workspace["dir"] / "overrides"
+    folder = scenarios / "walk-hallway"
+    folder.mkdir(parents=True)
+    spec = json.loads(_builtin_spec())
+    spec["parameters"]["command_speed"]["value"] = 0.3
+    (folder / "parameters.json").write_text(json.dumps(spec), encoding="utf-8")
+    with pytest.raises(VerificationExecutionError, match="repeats a built-in scenario"):
+        _run(workspace, BUILTIN, {"scenarios": ["overrides"]})
+    outcome = _run(workspace, BUILTIN, {"scenarios": [{"path": "overrides", "override": True}]})
+    recorded = (_run_dir(outcome) / "scenario" / "parameters.json").read_bytes()
+    assert recorded == (folder / "parameters.json").read_bytes()
+    assert recorded != _builtin_spec()
+
+
+def test_relative_and_absolute_paths_defining_same_scenario_are_refused(workspace):
+    scenarios = workspace["dir"] / "customer"
+    _private_scenario(scenarios, "accessible-doorway-ada")
+    with pytest.raises(VerificationExecutionError, match="two extra catalog paths"):
+        _run(
+            workspace,
+            "accessible-doorway-ada@0.2.0",
+            {"scenarios": ["customer", str(scenarios)]},
+        )
+
+
 @pytest.mark.parametrize("kind", ["scenarios", "worlds"])
-def test_relative_catalog_path_is_refused(workspace, kind):
-    with pytest.raises(VerificationExecutionError, match="must be an absolute path"):
-        _run(workspace, BUILTIN, {kind: ["relative/catalog"]})
-    assert not workspace["out"].exists()
+def test_relative_catalog_path_without_base_dir_is_refused(kind):
+    from livingproof_verifier.catalog import CatalogError, load_catalog
+
+    with pytest.raises(CatalogError, match="must be an absolute path"):
+        load_catalog({kind: ["relative/catalog"]})
+    with pytest.raises(CatalogError, match="must be an absolute path"):
+        load_catalog({kind: [{"path": "relative/catalog", "override": True}]}, base_dir=None)
+
+
+def test_load_catalog_accepts_explicit_base_dir(tmp_path):
+    from livingproof_verifier.catalog import load_catalog
+
+    base = tmp_path / "custom-base"
+    _private_scenario(base / "scenarios", "accessible-doorway-ada", "customer-hallway")
+    _private_world(base / "worlds", "customer-hallway")
+    loaded = load_catalog({"scenarios": ["scenarios"], "worlds": ["worlds"]}, base_dir=base)
+    assert "accessible-doorway-ada@0.2.0" in loaded.scenarios
+    assert ("customer-hallway", "0.2.0") in loaded.worlds
+
+
+@pytest.mark.parametrize("kind", ["scenarios", "worlds"])
+def test_invalid_relative_catalog_paths_raise_catalog_error(tmp_path, kind):
+    from livingproof_verifier.catalog import CatalogError, load_catalog
+
+    with pytest.raises(CatalogError, match="non-empty path string"):
+        load_catalog({kind: [""]}, base_dir=tmp_path)
+    with pytest.raises(CatalogError, match="invalid path"):
+        load_catalog({kind: ["bad\x00path"]}, base_dir=tmp_path)
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "missing-target")
+    with pytest.raises(CatalogError, match="path does not exist"):
+        load_catalog({kind: ["dangling"]}, base_dir=tmp_path)
 
 
 @pytest.mark.parametrize("kind", ["scenarios", "worlds"])
@@ -172,6 +280,16 @@ def test_missing_catalog_path_is_refused(workspace, kind):
     missing = workspace["root"] / "does-not-exist"
     with pytest.raises(VerificationExecutionError, match="path does not exist"):
         _run(workspace, BUILTIN, {kind: [str(missing)]})
+
+
+@pytest.mark.parametrize("kind", ["scenarios", "worlds"])
+def test_missing_relative_catalog_path_reports_resolved_path(workspace, kind):
+    expected = (workspace["dir"] / "missing-rel").resolve()
+    with pytest.raises(
+        VerificationExecutionError, match=f"path does not exist: {re.escape(str(expected))}"
+    ):
+        _run(workspace, BUILTIN, {kind: ["missing-rel"]})
+    assert not workspace["out"].exists()
 
 
 def test_private_scenario_repeating_a_built_in_id_is_refused_unless_override_is_explicit(workspace):
