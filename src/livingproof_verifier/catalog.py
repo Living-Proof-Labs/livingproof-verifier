@@ -1,23 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Scenario specs and world documents from the built-in catalog and extra absolute paths.
+"""Scenario specs and world documents from the built-in catalog and extra paths.
 
 The built-in catalog is the installed livingproof-scenario-parameters package (scenario
 specs, scenarios/<id>/parameters.json) and the installed livingproof-worlds package
 (worlds, worlds/<id>/<version>/world.json). It stays the default.
 
-A run configuration may add extra absolute paths under the top-level catalog object:
+A run configuration may add extra paths under the top-level catalog object:
 
     "catalog": {
-      "scenarios": ["/opt/customer/scenarios", {"path": "/opt/customer/one/parameters.json"}],
-      "worlds": ["/opt/customer/worlds", {"path": "/opt/customer/w.json", "override": true}]
+      "scenarios": ["catalog/scenarios", {"path": "/opt/customer/one/parameters.json"}],
+      "worlds": ["../shared/worlds", {"path": "/opt/customer/w.json", "override": true}]
     }
 
-Each entry is an absolute file or directory path, or an object {"path": ..., "override":
-true}. A scenario path is a parameters.json file, a scenario directory holding one, or a
-directory of scenario directories (<id>/parameters.json, also found one level deeper, so a
-scenarios/ root or a namespaced <namespace>/<id>/ layout works). A world path is a
-world.json file, a <version> directory holding one, or a directory of worlds
-(<id>/<version>/world.json).
+Each entry is an absolute file or directory path, a path relative to the configuration
+file's directory (or the explicit base_dir passed to load_catalog), or an object
+{"path": ..., "override": true}. When no base directory is available (for example in a
+packaged configuration), relative paths are refused. A scenario path is a parameters.json
+file, a scenario directory holding one, or a directory of scenario directories
+(<id>/parameters.json, also found one level deeper, so a scenarios/ root or a namespaced
+<namespace>/<id>/ layout works). A world path is a world.json file, a <version> directory
+holding one, or a directory of worlds (<id>/<version>/world.json).
 
 Extra entries add to the built-in catalog. An extra scenario <id>@<revision> or world
 <id>@<content_version> that repeats a built-in one, or one from another extra path, is
@@ -76,7 +78,7 @@ class _PathEntry:
     override: bool
 
 
-def _entries(catalog: Any, kind: str) -> list[_PathEntry]:
+def _entries(catalog: Any, kind: str, base_dir: Path | None = None) -> list[_PathEntry]:
     if catalog is None:
         return []
     if not isinstance(catalog, dict):
@@ -92,7 +94,7 @@ def _entries(catalog: Any, kind: str) -> list[_PathEntry]:
     if raw is None:
         return []
     if not isinstance(raw, list):
-        raise CatalogError(f"configuration 'catalog.{kind}' must be a list of absolute paths")
+        raise CatalogError(f"configuration 'catalog.{kind}' must be a list of paths")
     entries: list[_PathEntry] = []
     for index, item in enumerate(raw):
         label = f"catalog.{kind}[{index}]"
@@ -106,13 +108,15 @@ def _entries(catalog: Any, kind: str) -> list[_PathEntry]:
                 raise CatalogError(f"configuration '{label}.override' must be true or false")
             item = item.get("path")
         if not isinstance(item, str) or not item:
-            raise CatalogError(f"configuration '{label}' must be a non-empty absolute path string")
+            raise CatalogError(f"configuration '{label}' must be a non-empty path string")
         path = Path(item)
         if not path.is_absolute():
-            raise CatalogError(
-                f"configuration '{label}' must be an absolute path, got {item!r}; "
-                "relative paths are not resolved against the configuration file"
-            )
+            if base_dir is None:
+                raise CatalogError(
+                    f"configuration '{label}' must be an absolute path when no base directory "
+                    f"is available (for example in a packaged config), got {item!r}"
+                )
+            path = (base_dir / path).resolve()
         if not path.exists():
             raise CatalogError(f"configuration '{label}' path does not exist: {path}")
         entries.append(_PathEntry(path, override))
@@ -279,10 +283,14 @@ def builtin_world_installed(world_id: str, version: str) -> bool:
     return True
 
 
-def load_catalog(catalog: Any) -> Catalog:
-    """Read the extra paths in catalog (the configuration's top-level catalog)."""
+def load_catalog(catalog: Any, base_dir: Path | None = None) -> Catalog:
+    """Read the extra paths in catalog (the configuration's top-level catalog).
+
+    Relative paths are resolved against base_dir (the configuration file's directory when
+    run through run_verification). When base_dir is None, relative paths are refused.
+    """
     result = Catalog()
-    for entry in _entries(catalog, "scenarios"):
+    for entry in _entries(catalog, "scenarios", base_dir=base_dir):
         for spec_path in _scenario_files(entry.path):
             item = _scenario_entry(spec_path)
             previous = result.scenarios.get(item.ref)
@@ -298,7 +306,7 @@ def load_catalog(catalog: Any) -> Catalog:
                     "built-in scenario explicitly"
                 )
             result.scenarios[item.ref] = item
-    for entry in _entries(catalog, "worlds"):
+    for entry in _entries(catalog, "worlds", base_dir=base_dir):
         for world_path in _world_files(entry.path):
             item = _world_entry(world_path)
             previous = result.worlds.get(item.key)

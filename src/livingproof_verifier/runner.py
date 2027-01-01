@@ -4088,7 +4088,7 @@ def run_verification(
 
     base_dir = loaded_config.base_dir
     try:
-        catalog = load_catalog(config.get("catalog"))
+        catalog = load_catalog(config.get("catalog"), base_dir=base_dir)
     except CatalogError as exc:
         raise VerificationExecutionError(f"Cannot load catalog: {exc}") from exc
 
