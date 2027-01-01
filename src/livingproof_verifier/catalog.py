@@ -147,9 +147,15 @@ def _entries(catalog: Any, kind: str, base_dir: Path | None = None) -> list[_Pat
                 if exc.errno == errno.ELOOP:
                     raise CatalogError(
                         f"configuration '{label}' has an invalid path {item!r}: "
-                        f"symlink loop at {check_path}"
+                        f"Symlink loop at {check_path}"
                     ) from exc
-            if check_path.is_symlink():
+            try:
+                is_link = check_path.is_symlink()
+            except OSError as exc:
+                raise CatalogError(
+                    f"configuration '{label}' has an invalid path {item!r}: {exc}"
+                ) from exc
+            if is_link:
                 try:
                     target = os.readlink(check_path)
                 except OSError:

@@ -244,9 +244,13 @@ def test_relative_world_override_object_replaces_builtin(workspace):
     from livingproof_worlds import available_worlds, world_bytes
 
     target = next(
-        entry if isinstance(entry, tuple) else (entry["id"], entry["version"])
-        for entry in available_worlds()
+        (
+            entry if isinstance(entry, tuple) else (entry["id"], entry["version"])
+            for entry in available_worlds()
+        ),
+        None,
     )
+    assert target is not None
     worlds = workspace["dir"] / "world-overrides"
     folder = worlds / target[0] / target[1]
     folder.mkdir(parents=True)
@@ -268,9 +272,14 @@ def test_relative_world_override_object_replaces_builtin(workspace):
         name="world-override-trial",
         world={"id": target[0], "version": target[1]},
     )
-    recorded = (_run_dir(outcome) / "world" / "world.json").read_bytes()
+    run_dir = _run_dir(outcome)
+    recorded = (run_dir / "world" / "world.json").read_bytes()
     assert recorded == override_bytes
     assert recorded != world_bytes(*target)
+    run_doc = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert run_doc["world"]["id"] == target[0]
+    assert run_doc["world"]["version"] == target[1]
+    assert run_doc["world"]["sha256"] == hashlib.sha256(override_bytes).hexdigest()
 
 
 def test_relative_and_absolute_paths_defining_same_world_are_refused(workspace):
@@ -341,12 +350,27 @@ def test_invalid_relative_catalog_paths_raise_catalog_error(tmp_path, kind):
     loop_b = tmp_path / "loop-b"
     loop_a.symlink_to(loop_b)
     loop_b.symlink_to(loop_a)
-    with pytest.raises(CatalogError, match=r"invalid path.*loop"):
+    with pytest.raises(CatalogError, match=r"invalid path.*:\s*Symlink loop"):
         load_catalog({kind: ["loop-a"]}, base_dir=tmp_path)
-    with pytest.raises(CatalogError, match=r"invalid path.*symlink loop"):
+    with pytest.raises(CatalogError, match=r"invalid path.*:\s*Symlink loop"):
+        load_catalog({kind: ["loop-a/child"]}, base_dir=tmp_path)
+    with pytest.raises(CatalogError, match=r"invalid path.*:\s*Symlink loop"):
         load_catalog({kind: [str(loop_a)]}, base_dir=tmp_path)
-    with pytest.raises(CatalogError, match=r"invalid path.*symlink loop"):
+    with pytest.raises(CatalogError, match=r"invalid path.*:\s*Symlink loop"):
         load_catalog({kind: [str(loop_a / "child")]}, base_dir=tmp_path)
+    rel_a = tmp_path / "cyc-a"
+    rel_b = tmp_path / "cyc-b"
+    rel_a.symlink_to("cyc-b")
+    rel_b.symlink_to("cyc-a")
+    with pytest.raises(CatalogError, match=r"invalid path.*:\s*Symlink loop"):
+        load_catalog({kind: ["cyc-a"]}, base_dir=tmp_path)
+    self_link = tmp_path / "self-ref"
+    self_link.symlink_to("self-ref")
+    with pytest.raises(CatalogError, match=r"invalid path.*:\s*Symlink loop"):
+        load_catalog({kind: ["self-ref"]}, base_dir=tmp_path)
+    long_rel = "real/../" * 600 + "missing"
+    with pytest.raises(CatalogError, match=r"invalid path.*File name too long"):
+        load_catalog({kind: [long_rel]}, base_dir=tmp_path)
 
 
 @pytest.mark.parametrize("kind", ["scenarios", "worlds"])
