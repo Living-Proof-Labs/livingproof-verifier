@@ -13,7 +13,8 @@ A run configuration may add extra paths under the top-level catalog object:
     }
 
 Each entry is an absolute file or directory path, a path relative to the configuration
-file's directory (or the explicit base_dir passed to load_catalog), or an object
+file's directory (or the explicit base_dir passed to load_catalog; a relative base_dir
+passed directly resolves against the current working directory), or an object
 {"path": ..., "override": true}. When no base directory is available (for example in a
 packaged configuration), relative paths are refused. A scenario path is a parameters.json
 file, a scenario directory holding one, or a directory of scenario directories
@@ -30,7 +31,9 @@ from a repository or the network.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from importlib.resources import files
@@ -107,7 +110,7 @@ def _entries(catalog: Any, kind: str, base_dir: Path | None = None) -> list[_Pat
             if not isinstance(override, bool):
                 raise CatalogError(f"configuration '{label}.override' must be true or false")
             item = item.get("path")
-        if not isinstance(item, str) or not item:
+        if not isinstance(item, str) or not item.strip():
             raise CatalogError(f"configuration '{label}' must be a non-empty path string")
         if "\x00" in item:
             raise CatalogError(
@@ -115,13 +118,20 @@ def _entries(catalog: Any, kind: str, base_dir: Path | None = None) -> list[_Pat
             )
         try:
             path = Path(item)
+            raw_link: Path | None = None
             if not path.is_absolute():
                 if base_dir is None:
                     raise CatalogError(
                         f"configuration '{label}' must be an absolute path when no base directory "
                         f"is available (for example in a packaged config), got {item!r}"
                     )
-                path = (base_dir / path).resolve()
+                raw_link = base_dir / path
+                try:
+                    path = raw_link.resolve()
+                except RuntimeError as exc:
+                    raise CatalogError(
+                        f"configuration '{label}' has an invalid path {item!r}: {exc}"
+                    ) from exc
             exists = path.exists()
         except CatalogError:
             raise
@@ -130,6 +140,32 @@ def _entries(catalog: Any, kind: str, base_dir: Path | None = None) -> list[_Pat
                 f"configuration '{label}' has an invalid path {item!r}: {exc}"
             ) from exc
         if not exists:
+            check_path = raw_link if raw_link is not None else path
+            try:
+                check_path.stat()
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise CatalogError(
+                        f"configuration '{label}' has an invalid path {item!r}: "
+                        f"Symlink loop at {check_path}"
+                    ) from exc
+            try:
+                is_link = check_path.is_symlink()
+            except OSError as exc:
+                raise CatalogError(
+                    f"configuration '{label}' has an invalid path {item!r}: {exc}"
+                ) from exc
+            if is_link:
+                try:
+                    target = os.readlink(check_path)
+                except OSError:
+                    target = None
+                detail = (
+                    f" (dangling symlink {check_path} -> {target})"
+                    if target is not None
+                    else f" (dangling symlink {check_path})"
+                )
+                raise CatalogError(f"configuration '{label}' path does not exist: {path}{detail}")
             raise CatalogError(f"configuration '{label}' path does not exist: {path}")
         entries.append(_PathEntry(path, override))
     return entries
@@ -299,7 +335,8 @@ def load_catalog(catalog: Any, base_dir: Path | None = None) -> Catalog:
     """Read the extra paths in catalog (the configuration's top-level catalog).
 
     Relative paths are resolved against base_dir (the configuration file's directory when
-    run through run_verification). When base_dir is None, relative paths are refused.
+    run through run_verification; a relative base_dir passed directly resolves against the
+    current working directory). When base_dir is None, relative paths are refused.
     """
     result = Catalog()
     for entry in _entries(catalog, "scenarios", base_dir=base_dir):

@@ -678,6 +678,11 @@ def test_packaged_config_conflicts_and_missing_evaluators(tmp_path: Path, monkey
                 "catalog": {"scenarios": ["relative/scenarios"]},
                 "trial": {"name": "relative-catalog"},
             },
+            "relative-catalog-world": {
+                "format": CONFIG_FORMAT,
+                "catalog": {"worlds": ["relative/worlds"]},
+                "trial": {"name": "relative-catalog-world"},
+            },
         },
     )
     _register_packaged_robot(
@@ -745,6 +750,11 @@ def test_packaged_config_conflicts_and_missing_evaluators(tmp_path: Path, monkey
         match=r"catalog\.scenarios\[0\].*must be an absolute path.*no base directory",
     ):
         run_verification("packaged:bot-a/relative-catalog", out, evaluators=[eval_path])
+    with pytest.raises(
+        VerificationExecutionError,
+        match=r"catalog\.worlds\[0\].*must be an absolute path.*no base directory",
+    ):
+        run_verification("packaged:bot-a/relative-catalog-world", out, evaluators=[eval_path])
     assert not out.exists()
 
 
