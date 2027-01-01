@@ -31,7 +31,7 @@ jobs:
     steps:
       - name: Resolve latest released manual
         id: release
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/resolve-latest-release@26b79d9301517f9a047a3029e3ef38a2f06c9245 # v2.14.2
       - name: Check out verified release tag
         if: steps.release.outputs.has-release == 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -46,7 +46,7 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
       - name: Build released manual from verified tag
         if: steps.release.outputs.has-release == 'true'
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@26b79d9301517f9a047a3029e3ef38a2f06c9245 # v2.14.2
         with:
           mode: release
           version: ${{ steps.release.outputs.version }}
@@ -55,7 +55,7 @@ jobs:
 
       - name: Preserve published versioned reports
         if: steps.release.outputs.has-release == 'true'
-        uses: Living-Proof-Labs/report-action@8bd5b5bf79a805428958d18b1650336489341a07 # v1.13.0
+        uses: Living-Proof-Labs/report-action@db4e37476ccc4b8ddfa0f73531909c0ff878831f # v1.13.3
         with:
           preserve-previous: 'true'
           previous-site: https://docs.livingprooflabs.com/livingproof-verifier/
@@ -68,7 +68,7 @@ jobs:
       - name: Assemble open PR previews over latest release
         id: assemble
         if: steps.release.outputs.has-release == 'true'
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@26b79d9301517f9a047a3029e3ef38a2f06c9245 # v2.14.2
         with:
           main-dir: artifacts/manual/html
           preview-workflow: verify.yml
@@ -83,6 +83,6 @@ jobs:
       - name: Deploy Pages
         if: steps.release.outputs.has-release == 'true' && steps.assemble.outputs.published == 'true'
         id: deployment
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@26b79d9301517f9a047a3029e3ef38a2f06c9245 # v2.14.2
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
