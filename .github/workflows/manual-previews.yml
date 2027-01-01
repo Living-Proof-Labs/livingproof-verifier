@@ -61,7 +61,7 @@ jobs:
           previous-site: https://docs.livingprooflabs.com/livingproof-verifier/
           output: ${{ github.workspace }}/artifacts/manual/html/reports
           upload-artifact: 'false'
-          image: ghcr.io/living-proof-labs/livingproof:17.9.38@sha256:aa55fafd0a217513e0d0e2b043611c279a13d8b15f6c41deebf5c7069b00e36d
+          image: ghcr.io/living-proof-labs/livingproof:17.9.39@sha256:b121121f1bec7bff111e8ca6fe28f76e4da9f4f77b2090c8d7a12212b8200de3
 
       - name: Assemble open PR previews over latest release
         id: assemble

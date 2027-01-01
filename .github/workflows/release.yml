@@ -230,7 +230,7 @@ jobs:
           previous-site: https://docs.livingprooflabs.com/livingproof-verifier/
           output: ${{ runner.temp }}/release-manual/reports
           upload-artifact: 'false'
-          image: ghcr.io/living-proof-labs/livingproof:17.9.38@sha256:aa55fafd0a217513e0d0e2b043611c279a13d8b15f6c41deebf5c7069b00e36d
+          image: ghcr.io/living-proof-labs/livingproof:17.9.39@sha256:b121121f1bec7bff111e8ca6fe28f76e4da9f4f77b2090c8d7a12212b8200de3
       - name: Preserve published versioned reports
         if: steps.download-report.outcome != 'success'
         uses: Living-Proof-Labs/report-action@db4e37476ccc4b8ddfa0f73531909c0ff878831f # v1.13.3
@@ -239,7 +239,7 @@ jobs:
           previous-site: https://docs.livingprooflabs.com/livingproof-verifier/
           output: ${{ runner.temp }}/release-manual/reports
           upload-artifact: 'false'
-          image: ghcr.io/living-proof-labs/livingproof:17.9.38@sha256:aa55fafd0a217513e0d0e2b043611c279a13d8b15f6c41deebf5c7069b00e36d
+          image: ghcr.io/living-proof-labs/livingproof:17.9.39@sha256:b121121f1bec7bff111e8ca6fe28f76e4da9f4f77b2090c8d7a12212b8200de3
       - name: Assemble open PR previews
         uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@e598840887dbfa37acac9847efea57172f0b4c72 # v2.14.3
         with:
