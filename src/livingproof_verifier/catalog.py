@@ -109,15 +109,27 @@ def _entries(catalog: Any, kind: str, base_dir: Path | None = None) -> list[_Pat
             item = item.get("path")
         if not isinstance(item, str) or not item:
             raise CatalogError(f"configuration '{label}' must be a non-empty path string")
-        path = Path(item)
-        if not path.is_absolute():
-            if base_dir is None:
-                raise CatalogError(
-                    f"configuration '{label}' must be an absolute path when no base directory "
-                    f"is available (for example in a packaged config), got {item!r}"
-                )
-            path = (base_dir / path).resolve()
-        if not path.exists():
+        if "\x00" in item:
+            raise CatalogError(
+                f"configuration '{label}' has an invalid path {item!r}: embedded null byte"
+            )
+        try:
+            path = Path(item)
+            if not path.is_absolute():
+                if base_dir is None:
+                    raise CatalogError(
+                        f"configuration '{label}' must be an absolute path when no base directory "
+                        f"is available (for example in a packaged config), got {item!r}"
+                    )
+                path = (base_dir / path).resolve()
+            exists = path.exists()
+        except CatalogError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise CatalogError(
+                f"configuration '{label}' has an invalid path {item!r}: {exc}"
+            ) from exc
+        if not exists:
             raise CatalogError(f"configuration '{label}' path does not exist: {path}")
         entries.append(_PathEntry(path, override))
     return entries

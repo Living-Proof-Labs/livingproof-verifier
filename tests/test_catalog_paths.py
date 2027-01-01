@@ -176,15 +176,20 @@ def test_relative_catalog_paths_resolve_against_config_dir_not_cwd(workspace, mo
     worlds = workspace["root"] / "shared-worlds"
     _private_world(worlds, "customer-hallway")
 
-    # Change cwd to a different directory holding a decoy at the exact same relative path
-    # so resolving against cwd instead of config_file.parent would load the wrong spec.
-    decoy_cwd = workspace["root"] / "other-cwd"
+    # Place cwd one level deeper so ../shared-worlds does not alias the real worlds dir;
+    # resolving either scenarios or worlds against cwd would load the wrong files.
+    decoy_cwd = workspace["root"] / "other" / "cwd"
     decoy_folder = _private_scenario(
         decoy_cwd / "catalog" / "private-hallway", "accessible-doorway-ada", "customer-hallway"
     )
     decoy_spec = json.loads((decoy_folder / "parameters.json").read_text(encoding="utf-8"))
     decoy_spec["parameters"]["command_speed"]["value"] = 0.9
     (decoy_folder / "parameters.json").write_text(json.dumps(decoy_spec), encoding="utf-8")
+    decoy_worlds = workspace["root"] / "other" / "shared-worlds"
+    decoy_world_dir = _private_world(decoy_worlds, "customer-hallway")
+    decoy_world = json.loads((decoy_world_dir / "world.json").read_text(encoding="utf-8"))
+    decoy_world["$comment"] = "decoy"
+    (decoy_world_dir / "world.json").write_text(json.dumps(decoy_world), encoding="utf-8")
     monkeypatch.chdir(decoy_cwd)
 
     outcome = _run(
@@ -254,6 +259,20 @@ def test_load_catalog_accepts_explicit_base_dir(tmp_path):
     loaded = load_catalog({"scenarios": ["scenarios"], "worlds": ["worlds"]}, base_dir=base)
     assert "accessible-doorway-ada@0.2.0" in loaded.scenarios
     assert ("customer-hallway", "0.2.0") in loaded.worlds
+
+
+@pytest.mark.parametrize("kind", ["scenarios", "worlds"])
+def test_invalid_relative_catalog_paths_raise_catalog_error(tmp_path, kind):
+    from livingproof_verifier.catalog import CatalogError, load_catalog
+
+    with pytest.raises(CatalogError, match="non-empty path string"):
+        load_catalog({kind: [""]}, base_dir=tmp_path)
+    with pytest.raises(CatalogError, match="invalid path"):
+        load_catalog({kind: ["bad\x00path"]}, base_dir=tmp_path)
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "missing-target")
+    with pytest.raises(CatalogError, match="path does not exist"):
+        load_catalog({kind: ["dangling"]}, base_dir=tmp_path)
 
 
 @pytest.mark.parametrize("kind", ["scenarios", "worlds"])
