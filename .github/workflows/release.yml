@@ -23,7 +23,7 @@ jobs:
       vars.RELEASES_ENABLED != 'false' && needs.verify.result == 'success'
     permissions:
       contents: write
-    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release.yml@v1.5.35
+    uses: Living-Proof-Labs/release-action/.github/workflows/semantic-release.yml@v1.5.37
     with:
       draft-release: true
   package:
@@ -81,7 +81,7 @@ jobs:
         working-directory: dist
         run: sha256sum --strict -c SHA256SUMS
       - name: Attach assets and publish draft release
-        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@eb13df8d6638d9bcdb81c3514c8cef55da1e0500 # v10.0.67
+        uses: Living-Proof-Labs/collaboration-guidelines/.github/actions/publish-draft-release@3bc9d0680b766ca4dcf22a4394c5b06e2d382523 # v10.0.69
         with:
           asset-policy: strict
           tag: ${{ needs.release.outputs.git-tag }}
@@ -131,7 +131,7 @@ jobs:
           ref: ${{ needs.release.outputs.git-tag }}
           persist-credentials: false
       - id: build
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/build-manual@26b79d9301517f9a047a3029e3ef38a2f06c9245 # v2.14.2
         with:
           mode: release
           version: ${{ needs.release.outputs.version }}
@@ -223,7 +223,7 @@ jobs:
           path: ${{ runner.temp }}/verifier-release-viewer
       - name: Publish versioned release reports
         if: steps.download-report.outcome == 'success'
-        uses: Living-Proof-Labs/report-action@8bd5b5bf79a805428958d18b1650336489341a07 # v1.13.0
+        uses: Living-Proof-Labs/report-action@db4e37476ccc4b8ddfa0f73531909c0ff878831f # v1.13.3
         with:
           viewer-dir: ${{ runner.temp }}/verifier-release-viewer
           report-version: ${{ needs.release.outputs.version }}
@@ -235,7 +235,7 @@ jobs:
           results-version: '4.11.3'
       - name: Preserve published versioned reports
         if: steps.download-report.outcome != 'success'
-        uses: Living-Proof-Labs/report-action@8bd5b5bf79a805428958d18b1650336489341a07 # v1.13.0
+        uses: Living-Proof-Labs/report-action@db4e37476ccc4b8ddfa0f73531909c0ff878831f # v1.13.3
         with:
           preserve-previous: 'true'
           previous-site: https://docs.livingprooflabs.com/livingproof-verifier/
@@ -245,7 +245,7 @@ jobs:
           reporter-version: '5.23.0'
           results-version: '4.11.3'
       - name: Assemble open PR previews
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/publish-pr-previews@26b79d9301517f9a047a3029e3ef38a2f06c9245 # v2.14.2
         with:
           main-dir: ${{ runner.temp }}/release-manual
           preview-workflow: verify.yml
@@ -297,6 +297,6 @@ jobs:
       - name: Deploy manual
         if: steps.freshness.outputs.current == 'true'
         id: deployment
-        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@856253386a6bb337bca892f25aa7b76d5c54e6a5 # v2.13.1
+        uses: Living-Proof-Labs/living-proof-labs.github.io/.github/actions/deploy-pages@26b79d9301517f9a047a3029e3ef38a2f06c9245 # v2.14.2
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
