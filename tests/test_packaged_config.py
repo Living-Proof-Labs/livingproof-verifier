@@ -160,8 +160,8 @@ def _register_packaged_robot(
             "format": CONFIG_FORMAT,
             "trial": {
                 "configuration": "playground",
-                "scenario": "walk-hallway@0.2.0",
-                "world": {"id": "hallway-open", "version": "0.2.0"},
+                "scenario": "walk-hallway@0.3.0",
+                "world": {"id": "hallway-open", "version": "0.9.0"},
             },
         }
     }
@@ -306,7 +306,7 @@ def test_missing_file_config_still_exits_2(tmp_path: Path):
         "packaged:bot/walk-hallway/extra",
         "packaged:../bot/walk-hallway",
         "packaged:Bot/walk-hallway",
-        "packaged:bot/walk-hallway@0.2.0",
+        "packaged:bot/walk-hallway@0.3.0",
         "packaged:bot/walk hallway",
     ],
 )
@@ -350,8 +350,8 @@ def test_packaged_config_cli_happy_path_and_provenance(tmp_path: Path, monkeypat
         "format": CONFIG_FORMAT,
         "trial": {
             "configuration": "playground",
-            "scenario": "walk-hallway@0.2.0",
-            "world": {"id": "hallway-open", "version": "0.2.0"},
+            "scenario": "walk-hallway@0.3.0",
+            "world": {"id": "hallway-open", "version": "0.9.0"},
             "robot": "bot@1.2.3",
             "sim": f"mock@{mock_sim_ver}",
         },
@@ -426,8 +426,8 @@ def test_packaged_config_fills_unversioned_evaluator_packages(tmp_path: Path, mo
                 "format": CONFIG_FORMAT,
                 "trial": {
                     "configuration": "playground",
-                    "scenario": "walk-hallway@0.2.0",
-                    "world": {"id": "hallway-open", "version": "0.2.0"},
+                    "scenario": "walk-hallway@0.3.0",
+                    "world": {"id": "hallway-open", "version": "0.9.0"},
                 },
                 "evaluators": ["acme-eval-pkg"],
             },
@@ -441,8 +441,8 @@ def test_packaged_config_fills_unversioned_evaluator_packages(tmp_path: Path, mo
             "format": CONFIG_FORMAT,
             "trial": {
                 "configuration": "playground",
-                "scenario": "walk-hallway@0.2.0",
-                "world": {"id": "hallway-open", "version": "0.2.0"},
+                "scenario": "walk-hallway@0.3.0",
+                "world": {"id": "hallway-open", "version": "0.9.0"},
                 "robot": "bot@1.2.3",
                 "sim": f"mock@{dist_version('livingproof-sim')}",
             },
@@ -464,8 +464,8 @@ def test_packaged_config_fills_unversioned_evaluator_packages(tmp_path: Path, mo
                 "format": CONFIG_FORMAT,
                 "trial": {
                     "configuration": "playground",
-                    "scenario": "walk-hallway@0.2.0",
-                    "world": {"id": "hallway-open", "version": "0.2.0"},
+                    "scenario": "walk-hallway@0.3.0",
+                    "world": {"id": "hallway-open", "version": "0.9.0"},
                 },
                 "evaluators": [{"package": "acme-eval-pkg", "id": "acme-eval"}],
             }
@@ -478,8 +478,8 @@ def test_packaged_config_fills_unversioned_evaluator_packages(tmp_path: Path, mo
             "format": CONFIG_FORMAT,
             "trial": {
                 "configuration": "playground",
-                "scenario": "walk-hallway@0.2.0",
-                "world": {"id": "hallway-open", "version": "0.2.0"},
+                "scenario": "walk-hallway@0.3.0",
+                "world": {"id": "hallway-open", "version": "0.9.0"},
                 "robot": "bot2@2.0.0",
                 "sim": f"mock@{dist_version('livingproof-sim')}",
             },
@@ -500,7 +500,7 @@ def test_packaged_config_pinned_matching_and_unversioned_scenario(tmp_path: Path
                 "trial": {
                     "configuration": "playground",
                     "scenario": "walk-hallway",
-                    "world": {"id": "hallway-open", "version": "0.2.0"},
+                    "world": {"id": "hallway-open", "version": "0.9.0"},
                     "robot": "bot@1.2.3",
                     "sim": f"mock@{mock_sim_ver}",
                 },
@@ -511,10 +511,10 @@ def test_packaged_config_pinned_matching_and_unversioned_scenario(tmp_path: Path
     outcome = run_verification(
         "packaged:bot/walk-hallway",
         tmp_path / "out",
-        scenario="walk-hallway@0.2.0",
+        scenario="walk-hallway@0.3.0",
     )
     assert outcome.verdict == "PASS"
-    assert outcome.result["scenario"]["version"] == "0.2.0"
+    assert outcome.result["scenario"]["version"] == "0.3.0"
 
 
 def test_packaged_config_unsupported_records_same_provenance(tmp_path: Path, monkeypatch):
@@ -527,8 +527,8 @@ def test_packaged_config_unsupported_records_same_provenance(tmp_path: Path, mon
                 "format": CONFIG_FORMAT,
                 "trial": {
                     "configuration": "playground",
-                    "scenario": "walk-hallway-backward-return@0.1.0",
-                    "world": {"id": "hallway-open", "version": "0.2.0"},
+                    "scenario": "walk-hallway-backward-return@0.2.0",
+                    "world": {"id": "hallway-open", "version": "0.9.0"},
                 },
             }
         },
@@ -548,8 +548,8 @@ def test_packaged_config_unsupported_records_same_provenance(tmp_path: Path, mon
             "format": CONFIG_FORMAT,
             "trial": {
                 "configuration": "playground",
-                "scenario": "walk-hallway-backward-return@0.1.0",
-                "world": {"id": "hallway-open", "version": "0.2.0"},
+                "scenario": "walk-hallway-backward-return@0.2.0",
+                "world": {"id": "hallway-open", "version": "0.9.0"},
                 "robot": "bot@1.2.3",
                 "sim": f"mock@{dist_version('livingproof-sim')}",
             },
@@ -631,8 +631,8 @@ def test_packaged_config_conflicts_and_missing_evaluators(tmp_path: Path, monkey
                 "format": CONFIG_FORMAT,
                 "trial": {
                     "configuration": "playground",
-                    "scenario": "walk-hallway@0.2.0",
-                    "world": {"id": "hallway-open", "version": "0.2.0"},
+                    "scenario": "walk-hallway@0.3.0",
+                    "world": {"id": "hallway-open", "version": "0.9.0"},
                 },
             },
             "pinned-conflict": {
@@ -805,7 +805,7 @@ def test_packaged_config_ignores_whitespace_only_scenario_override(tmp_path: Pat
     run_dir = next((out / "runs").iterdir())
     manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     assert manifest["scenario"]["id"] == "walk-hallway"
-    assert manifest["scenario"]["version"] == "0.2.0"
+    assert manifest["scenario"]["version"] == "0.3.0"
 
     outcome = run_verification(
         "packaged:bot/walk-hallway",
@@ -815,7 +815,7 @@ def test_packaged_config_ignores_whitespace_only_scenario_override(tmp_path: Pat
         scenario="   ",
     )
     assert outcome.verdict == "PASS"
-    assert outcome.result["scenario"]["version"] == "0.2.0"
+    assert outcome.result["scenario"]["version"] == "0.3.0"
 
 
 def test_packaged_config_legacy_robot_import_error(tmp_path: Path, monkeypatch):
@@ -909,8 +909,8 @@ def test_packaged_config_edge_cases_and_evaluator_override(tmp_path: Path, monke
                 "format": CONFIG_FORMAT,
                 "trial": {
                     "configuration": "playground",
-                    "scenario": "walk-hallway@0.2.0",
-                    "world": {"id": "hallway-open", "version": "0.2.0"},
+                    "scenario": "walk-hallway@0.3.0",
+                    "world": {"id": "hallway-open", "version": "0.9.0"},
                 },
                 "evaluators": ["does-not-exist-when-overridden"],
             },
@@ -964,7 +964,7 @@ def test_packaged_config_edge_cases_and_evaluator_override(tmp_path: Path, monke
             scenario="walk-hallway",
             evaluators=[eval_path],
         )
-    for bad_scenario in ("walk-hallway@", "walk-hallway@0.2.0@extra"):
+    for bad_scenario in ("walk-hallway@", "walk-hallway@0.3.0@extra"):
         with pytest.raises(VerificationExecutionError, match="<id> or <id>@<version>"):
             run_verification(
                 "packaged:edge-bot/walk-hallway",

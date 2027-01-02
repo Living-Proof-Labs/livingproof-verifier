@@ -186,7 +186,7 @@ def _install_plugins(
 def _write_config(
     tmp_path: Path,
     *,
-    scenario: str = "walk-hallway-backward-return@0.1.0",
+    scenario: str = "walk-hallway-backward-return@0.2.0",
     world: dict | None = None,
     sim: str | None = "probe@1.2.3",
     provenance: object = UNSET,
@@ -208,7 +208,7 @@ def _write_config(
         encoding="utf-8",
     )
     if world is None:
-        world = {"id": "hallway-open", "version": "0.2.0"}
+        world = {"id": "hallway-open", "version": "0.9.0"}
     trial: dict[str, object] = {
         "scenario": scenario,
         "robot": "probe-robot@2.0.0",
@@ -277,7 +277,7 @@ def test_undeclared_scenario_returns_unsupported_without_running_robot_sim_or_ev
         }
     ]
     assert run_doc["scenario"]["id"] == "walk-hallway-backward-return"
-    assert run_doc["scenario"]["version"] == "0.1.0"
+    assert run_doc["scenario"]["version"] == "0.2.0"
     assert run_doc["world"]["id"] == "hallway-open"
     assert run_doc["provenance"]["robot"]["name"] == "probe-robot"
     assert run_doc["provenance"]["robot"]["version"] == "2.0.0"
@@ -290,7 +290,7 @@ def test_undeclared_scenario_returns_unsupported_without_running_robot_sim_or_ev
     assert "trial" not in evidence_manifest
     assert evidence_manifest["trials"] == {"results": []}
     assert evidence_manifest["preconditions"] == run_doc["preconditions"]
-    assert evidence_manifest["scenario"] == "walk-hallway-backward-return@0.1.0"
+    assert evidence_manifest["scenario"] == "walk-hallway-backward-return@0.2.0"
     artifact_roles = {item["role"] for item in run_doc["artifacts"]}
     assert not ({"observation", "video", "stop-record", "x-boundary-check"} & artifact_roles)
     index_doc = json.loads((out / "index.json").read_text(encoding="utf-8"))
@@ -370,7 +370,7 @@ def test_command_scenario_without_precondition_ignores_manifest_scenarios(
 ):
     logs = _install_plugins(tmp_path, monkeypatch, manifest=_manifest())
     outcome = run_verification(
-        _write_config(tmp_path, scenario="walk-hallway@0.2.0"), tmp_path / "results"
+        _write_config(tmp_path, scenario="walk-hallway@0.3.0"), tmp_path / "results"
     )
     assert outcome.verdict == "PASS"
     assert logs["robot_import"].exists()

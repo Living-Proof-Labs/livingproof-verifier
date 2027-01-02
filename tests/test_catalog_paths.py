@@ -17,7 +17,7 @@ import pytest
 from livingproof_verifier.runner import CONFIG_FORMAT, VerificationExecutionError, run_verification
 from test_scenario import FIXTURES, _install_spy
 
-BUILTIN = "walk-hallway@0.2.0"
+BUILTIN = "walk-hallway@0.3.0"
 
 
 def _builtin_spec() -> bytes:
@@ -34,7 +34,8 @@ def workspace(tmp_path, monkeypatch):
     folder = tmp_path / "config"
     folder.mkdir()
     for name in ("hallway-open", "robot-profile", "configuration-profile"):
-        shutil.copy(FIXTURES / "scenario" / f"{name}.json", folder / f"{name}.json")
+        source = "hallway-open-0.9.0" if name == "hallway-open" else name
+        shutil.copy(FIXTURES / "scenario" / f"{source}.json", folder / f"{name}.json")
     (folder / "eval.json").write_text(
         json.dumps(
             {
@@ -53,8 +54,10 @@ def workspace(tmp_path, monkeypatch):
 def _private_scenario(root: Path, scenario_id: str, world_id: str = "hallway-open") -> Path:
     """A customer scenario directory laid out as <id>/parameters.json, copied as plain files."""
     spec = json.loads(_builtin_spec())
-    spec["scenario"]["id"] = scenario_id
+    spec["scenario"] = {"id": scenario_id, "revision": "0.2.0"}
     spec["world"]["id"] = world_id
+    if world_id != "hallway-open":
+        spec["world"]["content_version"] = "0.2.0"
     folder = root / scenario_id
     folder.mkdir(parents=True)
     (folder / "parameters.json").write_text(json.dumps(spec, indent=1), encoding="utf-8")
