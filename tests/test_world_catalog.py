@@ -32,6 +32,9 @@ SCENARIO_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "scenario"
 HALLWAY_BYTES = (SCENARIO_FIXTURES / "hallway-open.json").read_bytes()
 HALLWAY_DOC = json.loads(HALLWAY_BYTES)
 HALLWAY_SHA256 = hashlib.sha256(HALLWAY_BYTES).hexdigest()
+SUPPORTED_HALLWAY_BYTES = (SCENARIO_FIXTURES / "hallway-open-0.9.0.json").read_bytes()
+SUPPORTED_HALLWAY_DOC = json.loads(SUPPORTED_HALLWAY_BYTES)
+SUPPORTED_HALLWAY_SHA256 = hashlib.sha256(SUPPORTED_HALLWAY_BYTES).hexdigest()
 ROBOT_PROFILE_BYTES = (SCENARIO_FIXTURES / "robot-profile.json").read_bytes()
 CONFIG_PROFILE_BYTES = (SCENARIO_FIXTURES / "configuration-profile.json").read_bytes()
 
@@ -358,7 +361,9 @@ def test_closed_loop_boundary_check_runs_without_world_document(tmp_path, monkey
 def test_closed_loop_crossing_from_catalog_world_ends_trial(
     tmp_path, monkeypatch, step, expected_end
 ):
-    _install_synthetic_worlds(tmp_path, monkeypatch, {("hallway-open", "0.2.0"): HALLWAY_BYTES})
+    _install_synthetic_worlds(
+        tmp_path, monkeypatch, {("hallway-open", "0.9.0"): SUPPORTED_HALLWAY_BYTES}
+    )
     work = tmp_path / f"work_{expected_end}"
     work.mkdir()
     (work / "robot-profile.json").write_bytes(ROBOT_PROFILE_BYTES)
@@ -369,8 +374,8 @@ def test_closed_loop_crossing_from_catalog_world_ends_trial(
         desc,
         {
             "name": f"walk-{expected_end}",
-            "scenario": "walk-hallway@0.2.0",
-            "world": {"id": "hallway-open", "version": "0.2.0"},
+            "scenario": "walk-hallway@0.3.0",
+            "world": {"id": "hallway-open", "version": "0.9.0"},
             "robot_profile": "robot-profile.json",
             "configuration_profile": "configuration-profile.json",
             "duration_s": 0.5,
@@ -471,7 +476,9 @@ def test_unbounded_catalog_world_stays_undeclared_no_boundaries(tmp_path, monkey
 
 @pytest.mark.parametrize("with_sim", [True, False])
 def test_scenario_resolves_from_installed_world_without_document(tmp_path, monkeypatch, with_sim):
-    _install_synthetic_worlds(tmp_path, monkeypatch, {("hallway-open", "0.2.0"): HALLWAY_BYTES})
+    _install_synthetic_worlds(
+        tmp_path, monkeypatch, {("hallway-open", "0.9.0"): SUPPORTED_HALLWAY_BYTES}
+    )
     work = tmp_path / f"work_{with_sim}"
     work.mkdir()
     (work / "robot-profile.json").write_bytes(ROBOT_PROFILE_BYTES)
@@ -482,8 +489,8 @@ def test_scenario_resolves_from_installed_world_without_document(tmp_path, monke
         desc,
         {
             "name": "hallway-scenario",
-            "scenario": "walk-hallway@0.2.0",
-            "world": {"id": "hallway-open", "version": "0.2.0"},
+            "scenario": "walk-hallway@0.3.0",
+            "world": {"id": "hallway-open", "version": "0.9.0"},
             "robot_profile": "robot-profile.json",
             "configuration_profile": "configuration-profile.json",
             "duration_s": 0.2,
@@ -512,17 +519,17 @@ def test_scenario_resolves_from_installed_world_without_document(tmp_path, monke
     run_dir, run_doc = _one_run(work / "out")
     assert run_doc["world"] == {
         "id": "hallway-open",
-        "version": "0.2.0",
-        "sha256": HALLWAY_SHA256,
+        "version": "0.9.0",
+        "sha256": SUPPORTED_HALLWAY_SHA256,
     }
-    assert (run_dir / "world/world.json").read_bytes() == HALLWAY_BYTES
+    assert (run_dir / "world/world.json").read_bytes() == SUPPORTED_HALLWAY_BYTES
     _, manifest = _manifest_for(run_dir, run_doc)
     assert manifest["world"] == {
         "id": "hallway-open",
-        "version": "0.2.0",
-        "sha256": HALLWAY_SHA256,
+        "version": "0.9.0",
+        "sha256": SUPPORTED_HALLWAY_SHA256,
     }
-    assert manifest["scenario"] == "walk-hallway@0.2.0"
+    assert manifest["scenario"] == "walk-hallway@0.3.0"
     assert manifest["parameters"]["command_speed"] == 0.5
     assert manifest["parameters"]["time_limit"] == 27.0
     assert manifest["parameters"]["lateral_limit"] == 0.49
@@ -533,9 +540,9 @@ def test_scenario_resolves_from_installed_world_without_document(tmp_path, monke
         setup_cfg = sims[0].setup_configs[0]
         assert setup_cfg["world"] == {
             "id": "hallway-open",
-            "version": "0.2.0",
-            "spec": HALLWAY_DOC,
-            "sha256": HALLWAY_SHA256,
+            "version": "0.9.0",
+            "spec": SUPPORTED_HALLWAY_DOC,
+            "sha256": SUPPORTED_HALLWAY_SHA256,
         }
         assert setup_cfg["start"] == "spawn-entrance"
 
@@ -905,8 +912,8 @@ def test_missing_livingproof_worlds_fails_without_fallback(tmp_path, monkeypatch
         desc,
         {
             "name": "absent-scenario",
-            "scenario": "walk-hallway@0.2.0",
-            "world": {"id": "hallway-open", "version": "0.2.0"},
+            "scenario": "walk-hallway@0.3.0",
+            "world": {"id": "hallway-open", "version": "0.9.0"},
             "robot_profile": "robot-profile.json",
             "configuration_profile": "configuration-profile.json",
         },
@@ -1012,7 +1019,7 @@ def test_unknown_world_without_available_worlds_still_fails_cleanly(tmp_path, mo
         desc,
         {
             "name": "unknown-no-list",
-            "scenario": "walk-hallway@0.2.0",
+            "scenario": "walk-hallway@0.3.0",
             "robot_profile": str(SCENARIO_FIXTURES / "robot-profile.json"),
             "configuration_profile": str(SCENARIO_FIXTURES / "configuration-profile.json"),
             "world": {"id": "no-such-world", "version": "0.2.0"},

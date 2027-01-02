@@ -20,7 +20,7 @@ from livingproof_verifier.runner import CONFIG_FORMAT, VerificationExecutionErro
 from livingproof_verifier.scenario import resolve_scenario
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "scenario"
-SCENARIO = "walk-hallway@0.2.0"
+SCENARIO = "walk-hallway@0.3.0"
 
 EVALUATOR_MODULE = """
 import argparse, json
@@ -201,7 +201,7 @@ def _setup_workspace(tmp_path: Path, monkeypatch, **trial_extra) -> dict[str, Pa
     log = _install_spy_sim(tmp_path, monkeypatch)
     ws_dir = tmp_path / "ws"
     ws_dir.mkdir()
-    shutil.copy(FIXTURES / "hallway-open.json", ws_dir / "hallway-open.json")
+    shutil.copy(FIXTURES / "hallway-open-0.9.0.json", ws_dir / "hallway-open.json")
     eval_path = ws_dir / "eval.json"
     eval_path.write_text(
         json.dumps(
@@ -256,7 +256,7 @@ def test_g1_walk_hallway_without_profile_paths_matches_vendored_limits(
         robot="unitree-g1@5.0.10",
         configuration="playground",
         sim="spy@0.0.1",
-        world={"document": "hallway-open.json", "id": "hallway-open", "version": "0.2.0"},
+        world={"document": "hallway-open.json", "id": "hallway-open", "version": "0.9.0"},
     )
     outcome = run_verification(ws["config"], ws["out"])
     assert outcome.verdict == "PASS"
@@ -265,7 +265,7 @@ def test_g1_walk_hallway_without_profile_paths_matches_vendored_limits(
     expected = resolve_scenario(
         SCENARIO,
         world={
-            "spec": json.loads((FIXTURES / "hallway-open.json").read_text(encoding="utf-8")),
+            "spec": json.loads((FIXTURES / "hallway-open-0.9.0.json").read_text(encoding="utf-8")),
             "sha256": outcome.result["world"]["sha256"],
         },
         robot_profile=json.loads((FIXTURES / "robot-profile.json").read_text(encoding="utf-8")),

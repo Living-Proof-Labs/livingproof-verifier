@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A scenario's limits, command and time limit are resolved and recorded in the run evidence (#65).
 
-``--scenario walk-hallway@0.2.0`` (or ``trial.scenario``) is resolved from the scenario spec the
+``--scenario walk-hallway@0.3.0`` (or ``trial.scenario``) is resolved from the scenario spec the
 ``livingproof-scenario-parameters`` package ships, the ``trial.world`` document and the robot and
 configuration profile files. The fixtures are the open hallway and the Unitree G1's profiles.
 """
@@ -36,7 +36,7 @@ from livingproof_verifier.scenario import ScenarioError, resolve_scenario
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 RCS = FIXTURES / "rcs"
-SCENARIO = "walk-hallway@0.2.0"
+SCENARIO = "walk-hallway@0.3.0"
 TRIAL = "hallway"
 WALK = {"velocity_command": [0.5, 0, 0]}
 
@@ -132,7 +132,8 @@ def workspace(tmp_path, monkeypatch):
     folder = tmp_path / "config"
     folder.mkdir()
     for name in ("hallway-open", "robot-profile", "configuration-profile"):
-        shutil.copy(FIXTURES / "scenario" / f"{name}.json", folder / f"{name}.json")
+        source = "hallway-open-0.9.0" if name == "hallway-open" else name
+        shutil.copy(FIXTURES / "scenario" / f"{source}.json", folder / f"{name}.json")
     (folder / "eval.json").write_text(
         json.dumps(
             {
@@ -191,7 +192,8 @@ def _recorded_manifest(outcome) -> dict:
 
 
 def _document(name: str) -> dict:
-    return json.loads((FIXTURES / "scenario" / f"{name}.json").read_text(encoding="utf-8"))
+    source = "hallway-open-0.9.0" if name == "hallway-open" else name
+    return json.loads((FIXTURES / "scenario" / f"{source}.json").read_text(encoding="utf-8"))
 
 
 def _resolve(*, world=None, robot=None, configuration=None, ref=SCENARIO):
@@ -207,6 +209,15 @@ def _resolve(*, world=None, robot=None, configuration=None, ref=SCENARIO):
 
 
 # --- the resolution -------------------------------------------------------------------------
+
+
+def test_supported_hallway_fixture_matches_the_released_world():
+    from livingproof_worlds import world_bytes
+
+    # Keep the earlier 0.2.0 floor-edge fixture for contract tests, and check
+    # the newer scenario's exact world bytes rather than relabeling the old one.
+    fixture = FIXTURES / "scenario" / "hallway-open-0.9.0.json"
+    assert fixture.read_bytes() == world_bytes("hallway-open", "0.9.0")
 
 
 def test_walk_hallway_resolves_the_limits_the_issue_states():
@@ -228,7 +239,7 @@ def test_walk_hallway_resolves_the_limits_the_issue_states():
         "fits_width": True,
     }
     assert resolved.world["id"] == "hallway-open"
-    assert resolved.world["version"] == "0.2.0"
+    assert resolved.world["version"] == "0.9.0"
 
 
 def test_limits_follow_the_robot_profile_the_world_and_the_configuration():
@@ -252,8 +263,8 @@ def test_limits_follow_the_robot_profile_the_world_and_the_configuration():
     [
         ("walk-hallway", "must look like <id>@"),
         ("no-such-scenario@0.1.0", "unknown scenario 'no-such-scenario'; installed scenarios: "),
-        ("walk-hallway@9.9.9", "installed at revision 0.2.0, not 9.9.9"),
-        ("../walk-hallway@0.2.0", "must look like <id>@"),
+        ("walk-hallway@9.9.9", "installed at revision 0.3.0, not 9.9.9"),
+        ("../walk-hallway@0.3.0", "must look like <id>@"),
     ],
 )
 def test_an_unknown_scenario_or_revision_is_refused(ref, message):
@@ -264,7 +275,7 @@ def test_an_unknown_scenario_or_revision_is_refused(ref, message):
 def test_a_world_the_scenario_is_not_for_is_refused():
     world = _document("hallway-open")
     world["id"] = "hallway-other"
-    with pytest.raises(ScenarioError, match="is for world hallway-open 0.2.0, not hallway-other"):
+    with pytest.raises(ScenarioError, match="is for world hallway-open 0.9.0, not hallway-other"):
         _resolve(world=world)
 
 
@@ -272,7 +283,7 @@ def test_a_world_the_scenario_is_not_for_is_refused():
     ("missing", "found"),
     [
         ("content_version", "not hallway-open (no content_version)"),
-        ("id", "not (no id) 0.2.0"),
+        ("id", "not (no id) 0.9.0"),
     ],
 )
 def test_a_world_document_missing_its_id_or_content_version_is_named_not_none(missing, found):
@@ -281,7 +292,7 @@ def test_a_world_document_missing_its_id_or_content_version_is_named_not_none(mi
     with pytest.raises(ScenarioError) as raised:
         _resolve(world=world)
     message = str(raised.value)
-    assert message.endswith(f"is for world hallway-open 0.2.0, {found}")
+    assert message.endswith(f"is for world hallway-open 0.9.0, {found}")
     assert "None" not in message
 
 
@@ -331,7 +342,7 @@ def _alias_spec(
     extra_limit: dict | None = None,
     extra_precondition: dict | None = None,
 ) -> dict:
-    """Minimal spec mirroring v0.2 round-trip identity-alias limits on hallway-open 0.2.0."""
+    """Minimal spec mirroring v0.2 round-trip identity-alias limits on hallway-open 0.9.0."""
     turn_limit: dict = {
         "unit": limit_unit,
         "expression": (
@@ -343,7 +354,7 @@ def _alias_spec(
     spec = {
         "format": "livingproof-scenario-parameters/0.2",
         "scenario": {"id": "alias-demo", "revision": "0.1.0"},
-        "world": {"id": "hallway-open", "content_version": "0.2.0"},
+        "world": {"id": "hallway-open", "content_version": "0.9.0"},
         "places": {"start": "spawn-entrance", "route": "passage-centreline"},
         "parameters": {
             "command_speed": {"value": 0.5, "unit": "m/s"},
@@ -617,7 +628,7 @@ def test_the_spec_gives_the_trial_its_command_and_time_limit(workspace):
     assert recorded["parameters"]["fall_height"] == 0.5
     assert recorded["world"] == {
         "id": "hallway-open",
-        "version": "0.2.0",
+        "version": "0.9.0",
         "sha256": world["sha256"],
     }
     assert recorded["id"] == TRIAL
@@ -719,13 +730,13 @@ def test_description_bytes_reads_present_file_and_returns_none_when_absent(tmp_p
     (present / "parameters.json").write_text("{}", encoding="utf-8")
     (present / "description.json").write_bytes(b'{"format":"test"}')
     monkeypatch.setattr("livingproof_verifier.scenario._scenario_dir", lambda _ref: present)
-    assert description_bytes("walk-hallway@0.2.0") == b'{"format":"test"}'
+    assert description_bytes("walk-hallway@0.3.0") == b'{"format":"test"}'
 
     absent = tmp_path / "without-desc"
     absent.mkdir()
     (absent / "parameters.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr("livingproof_verifier.scenario._scenario_dir", lambda _ref: absent)
-    assert description_bytes("walk-hallway@0.2.0") is None
+    assert description_bytes("walk-hallway@0.3.0") is None
 
 
 # --- run.json names the scenario and the world (#89 item 2) ---------------------------------
@@ -748,12 +759,12 @@ def test_run_json_names_the_scenario_and_the_world(workspace):
     world_source = workspace["dir"] / "hallway-open.json"
     assert outcome.result["scenario"] == {
         "id": "walk-hallway",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "sha256": _catalog_spec_sha256(),
     }
     assert outcome.result["world"] == {
         "id": "hallway-open",
-        "version": "0.2.0",
+        "version": "0.9.0",
         "sha256": hashlib.sha256(world_source.read_bytes()).hexdigest(),
     }
 
@@ -794,7 +805,7 @@ def test_a_run_without_a_scenario_names_the_world_its_simulator_read(workspace):
     assert "scenario" not in outcome.result
     assert outcome.result["world"] == {
         "id": "hallway-open",
-        "version": "0.2.0",
+        "version": "0.9.0",
         "sha256": _copies(outcome)["x-world"]["sha256"],
     }
     verify_run(outcome.result_path.parent)
@@ -917,11 +928,11 @@ def test_no_scenario_records_no_scenario(workspace):
     [
         (
             {"world": {"id": "hallway-open", "version": "0.1.0"}},
-            "is for world hallway-open 0.2.0, not hallway-open 0.1.0",
+            "is for world hallway-open 0.9.0, not hallway-open 0.1.0",
         ),
         (
-            {"world": {"id": "no-such-world", "version": "0.2.0"}},
-            "unknown world no-such-world@0.2.0",
+            {"world": {"id": "no-such-world", "version": "0.9.0"}},
+            "unknown world no-such-world@0.9.0",
         ),
         ({"world": None}, "set trial.world.document"),
         ({"robot_profile": None}, "set trial.robot_profile"),
@@ -1026,7 +1037,7 @@ def test_the_scenario_flag_beats_its_environment_variable(workspace):
 def test_an_unresolvable_scenario_is_exit_1_with_nothing_written(workspace):
     result = _invoke(workspace, "--scenario", "walk-hallway@9.9.9")
     assert result.exit_code == 1
-    assert "installed at revision 0.2.0, not 9.9.9" in result.stderr
+    assert "installed at revision 0.3.0, not 9.9.9" in result.stderr
     assert not workspace["out"].exists()
 
 
@@ -1078,7 +1089,7 @@ def test_a_config_without_trial_name_names_the_trial_after_its_inputs(workspace)
     # The fixture config gives explicit profile files, which count as overrides.
     assert re.fullmatch(r"walk-hallway-mock-spy-x[0-9a-f]{8}", name)
     assert manifest_id == name
-    assert "0.2.0" not in name
+    assert "0.3.0" not in name
 
 
 def test_the_same_inputs_give_the_same_name_and_an_override_gives_another(workspace):
@@ -1097,8 +1108,8 @@ def test_a_configured_trial_name_is_kept_unchanged(workspace):
 def test_the_run_names_the_scenario_with_its_version_even_though_the_name_has_none(workspace):
     outcome = _run(workspace, name=None)
     assert outcome.result["scenario"]["id"] == "walk-hallway"
-    assert outcome.result["scenario"]["version"] == "0.2.0"
-    assert "0.2.0" not in outcome.result["trial"]["name"]
+    assert outcome.result["scenario"]["version"] == "0.3.0"
+    assert "0.3.0" not in outcome.result["trial"]["name"]
 
 
 def test_no_trial_name_and_no_scenario_is_a_typed_refusal_with_nothing_written(workspace):
@@ -1151,7 +1162,7 @@ def test_direct_command_closed_loop_records_description_and_review_instructions(
     assert "forward 0.18 m/s, sideways 0 m/s, turn rate 0.5 rad/s" in mission_text
     assert "Planned duration: 2 s." in mission_text
     assert "Planned closed-loop control: 100 calls at 0.02 s period." in mission_text
-    assert "World: hallway-open@0.2.0." in mission_text
+    assert "World: hallway-open@0.9.0." in mission_text
     assert "Robot: mock." in mission_text
     assert "Simulator: spy." in mission_text
     assert "not a measured speed or pass/fail criterion" in mission_text
@@ -1166,7 +1177,7 @@ def test_direct_command_closed_loop_records_description_and_review_instructions(
     assert "velocity_command [0.18, 0, 0.5]" in guide_text
     assert "Planned duration: `2` s" in guide_text
     assert "Planned control loop: `100` calls at `0.02` s period" in guide_text
-    assert "World: `hallway-open@0.2.0`" in guide_text
+    assert "World: `hallway-open@0.9.0`" in guide_text
     assert "MCAP, when recorded" in guide_text
     assert "livingproof-evaluator-" not in guide_text
     assert "Run Integrity" not in guide_text
